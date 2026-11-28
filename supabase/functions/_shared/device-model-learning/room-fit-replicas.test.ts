@@ -1,8 +1,8 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
-import { syntheticConnectedPlant, syntheticConnectedResponse } from "../connected-exchange.fixture.ts";
+import { syntheticConnectedPlant, syntheticConnectedResponse, syntheticConnectedNetwork } from "../connected-exchange.fixture.ts";
 import { advanceConnectedProcessInference, beginConnectedProcessInference, connectedProcessResponse } from "../device-learning/room/connected-process.ts";
 import { beginConnectedRoomFit } from "../device-learning/room/connected-response.ts";
-import { advanceRoomFitReplica, checkpointConnectedFit, finishConnectedFit } from "./room-fit-replicas.ts";
+import { advanceRoomFitReplica, checkpointConnectedFit, finishConnectedFit, restoreConnectedFitPrefix, connectedFitPrefixRows } from "./room-fit-replicas.ts";
 
 Deno.test("a split mid-copy resumes each replica through native pages and publishes the original ordered uncertainty", async () => {
   const model = syntheticConnectedResponse(false);
@@ -62,4 +62,57 @@ Deno.test("a split mid-copy resumes each replica through native pages and publis
   assertEquals(finished.response, connectedProcessResponse(reference));
   assertEquals(parallelResult, finished);
   await assertRejects(() => finishConnectedFit({ kind: "finish", shared, replicas: replicas.slice(1) }, rows.length), Error, "Incomplete");
+});
+
+for (const [adaptive, duration] of [[false, 900], [true, 900], [true, 3600]] as const) Deno.test(`interior ${adaptive ? "adaptive heated" : "constant observed"} ${duration}s fit packets resume with exactly the cold planning belief`,async()=>{
+  const rows=(adaptive ? syntheticConnectedNetwork(1,24).rows : syntheticConnectedPlant(true)).slice(0,49)
+    .map((row,i)=>({...row,start_ms:i*duration*1000,duration_s:duration,
+      ...(i===12?{room_c:null}:{}),...(i===20?{heat_w:null,peer_c:{}}:{})})).filter((_,i)=>i!==7);
+  const model=syntheticConnectedResponse(adaptive),cut=32;
+  if(adaptive)model.thermal.heater={gain_c_per_wh:.001,lag_h:1,gain_reference_outdoor_c:2,gain_outdoor_slope_per_c:0};
+  const result={response:model,model:null,learning:{},issues:[]};
+  const fit=beginConnectedRoomFit({fullRows:rows,trainingRows:rows},{peers:["peer"],observedOnly:true,ratedPowerW:null,basis:model.basis});
+  const initial=beginConnectedProcessInference(model,rows,undefined,24);
+  const turn=await checkpointConnectedFit({...fit,stage:"process_posterior",result,processPosterior:initial},rows);
+  assert(turn.kind==="start_process");
+  const replicas=structuredClone(turn.replicas),prefixes:string[]=[];
+  for(const index of [3,1,0,2]){
+    let replica=replicas[index];
+    while(replica.row<cut){
+      const page=rows.slice(replica.row,cut);
+      const next=await advanceRoomFitReplica({kind:"replica",model:turn.shared.result.response,priors:turn.shared.priors,replica,
+        window:{base64:"",sha256:"",from_at:model.basis.history_from,row_from:replica.row,total_rows:rows.length}},page,5);
+      replica=JSON.parse(JSON.stringify(next.replica));
+    }
+    prefixes[index]=replica.blob;
+    while(!replica.done){
+      const next=await advanceRoomFitReplica({kind:"replica",model:turn.shared.result.response,priors:turn.shared.priors,replica,
+        window:{base64:"",sha256:"",from_at:model.basis.history_from,row_from:replica.row,total_rows:rows.length}},rows.slice(replica.row),5);
+      replica=JSON.parse(JSON.stringify(next.replica));
+    }
+    replicas[index]=replica;
+  }
+  const accepted=(await finishConnectedFit({kind:"finish",shared:turn.shared,replicas},rows.length)).response!;
+  const cold=beginConnectedProcessInference(accepted,rows,undefined,24);
+  const prefix=await restoreConnectedFitPrefix(cold.belief,prefixes,rows[cut-1].start_ms+duration*1000);
+  const finish=(p:ReturnType<typeof beginConnectedProcessInference>)=>{
+    while(!p.complete)p=advanceConnectedProcessInference(rows,p,rows.at(-1)!.start_ms+duration*1000,10);return p;
+  };
+  const resumed=finish(beginConnectedProcessInference(accepted,rows,prefix,24)),reference=finish(cold);
+  assertEquals(resumed.belief,reference.belief);
+  assertEquals(connectedProcessResponse(resumed),connectedProcessResponse(reference));
+  await assertRejects(()=>restoreConnectedFitPrefix(cold.belief,prefixes.slice(1),0),Error,"Incomplete");
+  await assertRejects(()=>restoreConnectedFitPrefix(cold.belief,prefixes,0),Error,"Unsettled");
+  await assertRejects(()=>restoreConnectedFitPrefix(cold.belief,["invalid",...prefixes.slice(1)],0),Error);
+  const unsettled=await checkpointConnectedFit({...fit,stage:"process_posterior",result,processPosterior:initial},rows);
+  assert(unsettled.kind==="start_process");
+  await assertRejects(()=>restoreConnectedFitPrefix(cold.belief,unsettled.replicas.map(r=>r.blob),rows[cut-1].start_ms+duration*1000),Error,"Unsettled");
+});
+
+Deno.test("fit seed cuts form a geometric native-row ladder independent of cadence", () => {
+  assertEquals(connectedFitPrefixRows(0), []);
+  assertEquals(connectedFitPrefixRows(1), []);
+  assertEquals(connectedFitPrefixRows(2), [1]);
+  assertEquals(connectedFitPrefixRows(9), [1, 5, 7, 8]);
+  assertEquals(connectedFitPrefixRows(32), [16, 24, 28, 30, 31]);
 });

@@ -17,6 +17,7 @@ import { planningWarning, type PlanningWarning } from "./planner/planning-warnin
 import { homeLocation } from "./outdoor-forecast.ts";
 import { advancePlanningIrradianceRepair, type PlanningIrradianceCursor } from "./planning-irradiance-repair.ts";
 import { nextConnectedInferenceCheckpoint, type ConnectedInferenceCheckpoint } from "./connected-inference-checkpoints.ts";
+import { restoreConnectedFitPrefix } from "./device-model-learning/room-fit-replicas.ts";
 
 import type { OwnedPlanningDispatch, OwnedPlanningOwner } from "./owned-planning-contract.ts";
 export interface ConnectedPlanningOwner extends OwnedPlanningOwner { customer_id: string }
@@ -53,7 +54,8 @@ interface StoredCapture {
 }
 interface SourceContext { graph: RoomConnectionGraph; binding: string; policy: string; source_revision: number;
   next: { from_at: string; to_at: string } | null }
-interface InferenceCache { through_at: string; row_count: number; belief: ConnectedProcessBelief }
+type InferenceCache = { through_at: string; row_count: number } & (
+  { source: "plan"; belief: ConnectedProcessBelief } | { source: "fit"; replicas: string[] });
 interface InferenceSelection { prefix: InferenceCache | null; candidates_checked: number }
 const HOUR = 3_600_000;
 const FILTER_BUDGET_MS = 600;
@@ -249,12 +251,19 @@ export async function advanceConnectedPlanningCapture(db: ModelDatabase, owner: 
   if (!saved.numeric) return await skipRoom(new Error("Missing immutable connected planning observations"));
   const started = performance.now() - unpackMs;
   if (state.phase === "reuse") {
-    const selected = await rpc<InferenceSelection | null>("select_energy_connected_inference", { ...identity,
-      p_room: state.room, p_identity: state.cache_identity, p_after_row: state.row });
+    const selected = await rpc<InferenceSelection | null>("select_energy_connected_prefix", { ...identity,
+      p_room: state.room, p_identity: state.cache_identity, p_after_row: state.row,
+      p_learner_version: ROOM_LEARNER_VERSION, p_runtime: Deno.version.v8 });
     if (!selected) return { pending: true };
     let resumed: ConnectedProcessProgress | undefined;
     if (selected.prefix) {
-      try { resumed = beginConnectedProcessInference(model, [], selected.prefix.belief); }
+      try {
+        const prefix = selected.prefix;
+        const belief = prefix.source === "fit"
+          ? await restoreConnectedFitPrefix(state.process!.belief, prefix.replicas, Date.parse(prefix.through_at))
+          : prefix.belief;
+        resumed = beginConnectedProcessInference(model, [], belief);
+      }
       catch { console.warn("[ROOM-CAPTURE] rebuilding unreadable derived inference prefix", { job_id: owner.job_id, room: state.room }); }
     }
     console.info(JSON.stringify({ event: "energy_planning_room_prefix", job_id: owner.job_id, room: state.room,

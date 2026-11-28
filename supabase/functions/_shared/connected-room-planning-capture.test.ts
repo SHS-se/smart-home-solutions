@@ -127,7 +127,7 @@ Deno.test("staged planning freezes bounded source blocks and completes through a
           source_revision: 1, next: from >= Date.parse(String(args.p_to)) ? null : {
             from_at: new Date(from).toISOString(), to_at: new Date(Math.min(Date.parse(String(args.p_to)), from + 10 * 86400_000)).toISOString() } }; break;
       }
-      case "select_energy_connected_inference": {
+      case "select_energy_connected_prefix": {
         const cached = (inference.get(Number(args.p_room)) ?? []).filter(c => c.identity === args.p_identity && Number(c.row_count)>Number(args.p_after_row))
           .toSorted((a,b)=>Date.parse(String(b.through_at))-Date.parse(String(a.through_at)));
         const full = numeric as { capture: string; sha256: string; from_at: string };
@@ -135,7 +135,7 @@ Deno.test("staged planning freezes bounded source blocks and completes through a
         let prefix:Record<string,unknown>|null=null,checked=0;
         for(const c of cached){
           checked++;
-          if(Number(c.row_count)<=rows.length && c.numeric_sha256===(await encodeRoomResponseFitCapture(rows.slice(0,Number(c.row_count)),full.from_at)).sha256){prefix=c;break;}
+          if(Number(c.row_count)<=rows.length && c.numeric_sha256===(await encodeRoomResponseFitCapture(rows.slice(0,Number(c.row_count)),full.from_at)).sha256){prefix={...c,source:"plan"};break;}
         }
         data={prefix,candidates_checked:checked};
         break;
@@ -312,7 +312,7 @@ Deno.test("only the active frozen receiver supplies qualification and retained-r
       const db: ModelDatabase = { rpc(name, args) {
         if (name === "load_energy_planning_room_capture") return Promise.resolve({ data: { cursor: 3, state: { ...state, phase },
           frozen_model: available === "valid" ? frozen : available === "corrupt" ? {...frozen,process_belief:{}} : null, blocks: [], numeric }, error: null });
-        if (name === "select_energy_connected_inference") return Promise.resolve({ data: {prefix:null,candidates_checked:0}, error: null });
+        if (name === "select_energy_connected_prefix") return Promise.resolve({ data: {prefix:null,candidates_checked:0}, error: null });
         assertEquals(name, "checkpoint_energy_planning_room_capture");
         assertEquals(args.p_expected_cursor, 3); next = args.p_state as Record<string, unknown>;
         return Promise.resolve({ data: {}, error: null });
@@ -365,7 +365,7 @@ Deno.test("corrupt process packets reacquire source observations instead of rese
       next: { from_at: model.basis.history_from, to_at: snapshot.captured_at } }, error: null });
     if (name === "get_energy_room_operation_facts") return Promise.resolve({ data: [], error: null });
     if (name === "get_energy_room_thermal_interval_capture") return Promise.resolve({ data: compactCapture(rows), error: null });
-    if (name === "select_energy_connected_inference") return Promise.resolve({ data: {prefix:null,candidates_checked:0}, error: null });
+    if (name === "select_energy_connected_prefix") return Promise.resolve({ data: {prefix:null,candidates_checked:0}, error: null });
     assertEquals(name, "checkpoint_energy_planning_room_capture");
     assertEquals(args.p_expected_cursor, cursor++);
     state = args.p_state as Record<string, unknown>;
@@ -396,7 +396,7 @@ Deno.test("an unreadable selected belief retains the admitted process instead of
   let next:Record<string,unknown>|undefined;
   const db:ModelDatabase={rpc(name,args){
     if(name==="load_energy_planning_room_capture")return Promise.resolve({data:{cursor:7,state,numeric:{}},error:null});
-    if(name==="select_energy_connected_inference")return Promise.resolve({data:{prefix:{row_count:8,belief:{}},candidates_checked:1},error:null});
+    if(name==="select_energy_connected_prefix")return Promise.resolve({data:{prefix:{source:"plan",row_count:8,belief:{}},candidates_checked:1},error:null});
     assertEquals(name,"checkpoint_energy_planning_room_capture");next=args.p_state as Record<string,unknown>;
     return Promise.resolve({data:{pending:true},error:null});
   }};

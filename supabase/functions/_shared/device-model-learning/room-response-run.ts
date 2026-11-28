@@ -152,8 +152,8 @@ async function resumeRoomFit(db: ModelDatabase, claim: RoomLearningClaim, clock:
   let numericPacket: string | undefined;
   const checkpoint = async (turn: ConnectedFitTurn): Promise<RoomLearningStep> => {
     const saved = replicaBasis
-      ? await rpc("checkpoint_energy_room_fit_replica", { ...replicaBasis, p_turn: turn })
-      : await rpc("checkpoint_energy_room_fit_turn", { p_expected_cursor: cursor,
+      ? await rpc("checkpoint_energy_room_fit_replica_with_prefixes", { ...replicaBasis, p_turn: turn })
+      : await rpc("checkpoint_energy_room_fit_turn_with_prefixes", { p_expected_cursor: cursor,
         p_turn: numericPacket ? { ...turn, numeric_packet: numericPacket } : turn });
     return { kind: "handled", result: saved === true ? { checkpointed: true } : { superseded: true } };
   };
@@ -241,7 +241,7 @@ async function resumeRoomFit(db: ModelDatabase, claim: RoomLearningClaim, clock:
       if (fit.response) fit.response.evidence = connectedFitEvidence(fit.response.evidence, metadata, rows, envelope.sha256);
       const final = finalizeStoredConnectedRoomResponse(publication, rows, fit);
       trace.finalize_ms = Math.round(performance.now() - finalizeStarted);
-      const published = await rpc("complete_energy_room_fit", { p_expected_cursor: cursor, p_model: final.model, p_run_ledger: null });
+      const published = await rpc("complete_energy_room_fit_with_prefixes", { p_expected_cursor: cursor, p_model: final.model, p_run_ledger: null });
       return { kind: "handled", result: { published: published === true, ...(published === true ? {} : { superseded: true }) } };
     }
     if (numerical && typeof progress.numeric_packet !== "string") numericPacket = await encodeRoomFitNumericalInput(numerical);
@@ -289,6 +289,6 @@ async function resumeRoomFit(db: ModelDatabase, claim: RoomLearningClaim, clock:
   const fit = finalizeMeasuredRoomResponse(prepared, cells);
   const final = finalizeStoredRoomResponse(publication, rows, fit);
   trace.finalize_ms = Math.round(performance.now() - finalizeStarted);
-  const published = await rpc("complete_energy_room_fit", { p_expected_cursor: cursor, p_model: final.model, p_run_ledger: final.ledger });
+  const published = await rpc("complete_energy_room_fit_with_prefixes", { p_expected_cursor: cursor, p_model: final.model, p_run_ledger: final.ledger });
   return { kind: "handled", result: { published: published === true, ...(published === true ? {} : { superseded: true }) } };
 }

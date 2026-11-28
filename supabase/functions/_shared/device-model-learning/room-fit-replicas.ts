@@ -13,6 +13,7 @@ interface SharedProcess {
   result: ConnectedRoomFit & { response: ConnectedRoomResponse };
   priors: Priors;
   numerical_failures: number;
+  seed_rows?: number[];
 }
 
 interface Replica { index: number; row: number; done: boolean; blob: string }
@@ -26,7 +27,7 @@ export type ConnectedFitTurn =
   | { kind: "optimizer"; state: ConnectedFitProgress }
   | { kind: "result"; result: ConnectedRoomFit }
   | { kind: "start_process"; shared: SharedProcess; replicas: Replica[] }
-  | { kind: "replica"; replica: Replica };
+  | { kind: "replica"; replica: Replica; completed_prefix?: { through_ms: number } };
 
 type Clock = [through: number, observations: number, storedHeat: number, identified: boolean];
 type PackedMember = [multiplicity: number, logWeight: number, edgeIds: number[], clockId: number, temperature: number,
@@ -73,10 +74,29 @@ async function packReplica(descriptor: Packet["descriptor"], members: Member[], 
   return await packOwnedPlanningValue(packet);
 }
 
-async function unpackReplica(replica: Replica, index: number) {
+async function unpackReplica(replica: Pick<Replica, "blob">, index: number) {
   const packet = await unpackOwnedPlanningValue<Packet>(replica.blob);
   try { return restoreReplica(packet, index); }
   catch { throw new OwnedPlanningArtifactError("Unreadable connected fit replica"); }
+}
+
+/** Planning may restore an interior fit prefix only after its source hash,
+ * accepted reference, learner and runtime have matched at the storage boundary. */
+export async function restoreConnectedFitPrefix(basis: ConnectedProcessBelief, blobs: readonly string[], throughMs: number): Promise<ConnectedProcessBelief> {
+  if (blobs.length !== CONNECTED_PROCESS_REPLICAS) throw new OwnedPlanningArtifactError("Incomplete connected fit prefix");
+  const parts = await Promise.all(blobs.map((blob, index) => unpackReplica({ blob }, index)));
+  if (parts.some(part => part.work || part.members.some(member => member.posterior.through_ms !== throughMs))) {
+    throw new OwnedPlanningArtifactError("Unsettled connected fit prefix");
+  }
+  return { ...basis, replicas: parts.map(part => part.descriptor), hypotheses: parts.flatMap(part => part.members) };
+}
+
+/** A geometric native-row ladder keeps close restart points without assuming
+ * a cadence or retaining every historical posterior. */
+export function connectedFitPrefixRows(total: number): number[] {
+  const rows: number[] = [];
+  for (let offset = 1; offset < total; offset *= 2) rows.push(total - offset);
+  return rows.reverse();
 }
 
 function restoreReplica(packet: Packet, index: number) {
@@ -129,7 +149,7 @@ export async function checkpointConnectedFit(next: ConnectedFitProgress, rows: R
   }));
   timing.pack_ms = Math.round(performance.now() - started);
   return { kind: "start_process", shared: { result: { ...next.result, response: process.model }, priors,
-    numerical_failures: process.numerical_failures }, replicas };
+    numerical_failures: process.numerical_failures, seed_rows: connectedFitPrefixRows(rows.length) }, replicas };
 }
 
 export async function advanceRoomFitReplica(claim: Extract<ProcessClaim, { kind: "replica" }>, rows: RoomMeanQuarter[],
@@ -153,7 +173,7 @@ export async function advanceRoomFitReplica(claim: Extract<ProcessClaim, { kind:
   const blob = await packReplica(next.belief.replicas[0], next.belief.hypotheses, next.numerical_failures, next.work);
   timing.pack_ms = Math.round(performance.now() - packing);
   return { kind: "replica", replica: { index: replica.index, row, done: next.complete && row === window.total_rows,
-    blob } };
+    blob }, ...(next.complete ? { completed_prefix: { through_ms: next.belief.hypotheses[0].posterior.through_ms } } : {}) };
 }
 
 export async function finishConnectedFit(claim: Exclude<ProcessClaim, { kind: "replica" }>, rows: number): Promise<ConnectedRoomFit> {

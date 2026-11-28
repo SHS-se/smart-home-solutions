@@ -9,7 +9,7 @@ Deno.test("learning endpoint authenticates before claiming or fitting", async ()
     calls.push(name); return Promise.resolve({ data: false, error: null });
   } });
   assertEquals(response.status, 401);
-  assertEquals(calls, ["claim_energy_learning_request"]);
+  assertEquals(calls, ["claim_energy_learning_request_with_prefixes"]);
 });
 Deno.test("a duplicate wake does not start another fit", async () => {
   const calls: string[] = [];
@@ -18,14 +18,14 @@ Deno.test("a duplicate wake does not start another fit", async () => {
   } });
   assertEquals(response.status, 200);
   assertEquals(await response.json(), { claimed: false });
-  assertEquals(calls, ["claim_energy_learning_request"]);
+  assertEquals(calls, ["claim_energy_learning_request_with_prefixes"]);
 });
 Deno.test("read failures remain retriable failures, never statistical rejections or model writes", async () => {
   const calls: { name: string; args: Record<string, unknown> }[] = [];
   const response = await handleDeviceLearning(request(), { rpc(name: string, args: Record<string, unknown>) {
     calls.push({ name, args });
     if (name === "verify_energy_learning_token") return Promise.resolve({ data: true, error: null });
-    if (name === "claim_energy_learning_request") return Promise.resolve({ error: null, data: {
+    if (name === "claim_energy_learning_request_with_prefixes") return Promise.resolve({ error: null, data: {
       id: "synthetic-job", home_id: "synthetic-home", customer_id: "synthetic-customer",
       owner_kind: "room", room_history_to: "2026-01-01T00:00:00Z", owner_key: "synthetic-room", generation: 2, fence: 7, work_class: "source" as const, input: { learner_version: ROOM_LEARNER_VERSION },
     } });
@@ -33,7 +33,7 @@ Deno.test("read failures remain retriable failures, never statistical rejections
     return Promise.resolve({ data: null, error: null });
   } });
   assertEquals(response.status, 500);
-  assertEquals(calls.map(c => c.name), ["claim_energy_learning_request", "capture_energy_room_learning_context", "fail_energy_device_learning", "release_energy_learning_work"]);
+  assertEquals(calls.map(c => c.name), ["claim_energy_learning_request_with_prefixes", "capture_energy_room_learning_context", "fail_energy_device_learning", "release_energy_learning_work"]);
   assertEquals(calls.at(-2)!.args, { p_job_id: "synthetic-job", p_generation: 2, p_fence: 7,
     p_error: "Model capture failed: synthetic read outage" });
   assertEquals(calls.at(-1)!.args, { p_job_id: "synthetic-job", p_generation: 2, p_fence: 7 });
@@ -44,7 +44,7 @@ Deno.test("room admission is released even when failure persistence itself loses
   await assertRejects(() => handleDeviceLearning(request(), { rpc(name: string) {
     calls.push(name);
     if (name === "verify_energy_learning_token") return Promise.resolve({ data: true, error: null });
-    if (name === "claim_energy_learning_request") return Promise.resolve({ data: {
+    if (name === "claim_energy_learning_request_with_prefixes") return Promise.resolve({ data: {
       id: "synthetic-job", home_id: "synthetic-home", customer_id: "synthetic-customer",
       owner_kind: "room", room_history_to: "2026-01-01T00:00:00Z", owner_key: "synthetic-room", generation: 2, fence: 7, work_class: "source" as const, input: { learner_version: ROOM_LEARNER_VERSION },
     }, error: null });
@@ -61,7 +61,7 @@ Deno.test("room admission does not change independent pool and device failure ha
     const response = await handleDeviceLearning(request(), { rpc(name: string) {
       calls.push(name);
       if (name === "verify_energy_learning_token") return Promise.resolve({ data: true, error: null });
-      if (name === "claim_energy_learning_request") return Promise.resolve({ data: {
+      if (name === "claim_energy_learning_request_with_prefixes") return Promise.resolve({ data: {
         id: "synthetic-job", home_id: "synthetic-home", customer_id: "synthetic-customer",
         owner_kind: kind, owner_key: "synthetic-owner", generation: 2, fence: 7, work_class: "device", input: {},
       }, error: null });
@@ -84,7 +84,7 @@ Deno.test("a room without a heating context uses its generation horizon and curr
         return { eq() { return this; }, range() { return Promise.resolve({ data: [], error: null }); } };
       }
       if (name === "verify_energy_learning_token") return Promise.resolve({ data: true, error: null });
-      if (name === "claim_energy_learning_request") return Promise.resolve({ data: {
+      if (name === "claim_energy_learning_request_with_prefixes") return Promise.resolve({ data: {
         id: "synthetic-job", home_id: "synthetic-home", customer_id: "synthetic-customer",
         owner_kind: "room", owner_key: "synthetic-room", generation: 2, fence: 7,
         room_history_to: new Date(cutoff).toISOString(), work_class: "source" as const, input: { learner_version: ROOM_LEARNER_VERSION },
@@ -123,7 +123,7 @@ Deno.test("capability reads use the learning token and never claim work", async 
   assertEquals((await handleDeviceLearning(probe({ action: "capabilities" }, "invalid"), db)).status, 401);
   assertEquals((await handleDeviceLearning(probe({ action: "capabilities" }), db)).status, 401);
   assertEquals((await handleDeviceLearning(probe({ job_id: "job" }), db)).status, 401);
-  assertEquals(calls, [...Array(3).fill("verify_energy_learning_token"), "claim_energy_learning_request"]);
+  assertEquals(calls, [...Array(3).fill("verify_energy_learning_token"), "claim_energy_learning_request_with_prefixes"]);
 });
 
 Deno.test("incompatible and missing numerical checkpoints yield before discovery or reset", async () => {
@@ -131,7 +131,7 @@ Deno.test("incompatible and missing numerical checkpoints yield before discovery
     const calls: string[] = [];
     const response = await handleDeviceLearning(request(), { rpc(name: string) {
       calls.push(name);
-      if (name === "claim_energy_learning_request") return { data: {
+      if (name === "claim_energy_learning_request_with_prefixes") return { data: {
         id: "job", home_id: "home", customer_id: "customer", owner_key: "room", owner_kind: "room", generation: 2, fence: 7,
         room_history_to: "2026-01-01T00:00:00Z", work_class: "numerical",
         input: { learner_version: incompatible ? "future" : ROOM_LEARNER_VERSION },
@@ -139,7 +139,7 @@ Deno.test("incompatible and missing numerical checkpoints yield before discovery
       return { data: true, error: null };
     } });
     assertEquals(await response.json(), incompatible ? { incompatible: true } : { superseded: true });
-    assertEquals(calls, ["claim_energy_learning_request", "release_energy_learning_work"]);
+    assertEquals(calls, ["claim_energy_learning_request_with_prefixes", "release_energy_learning_work"]);
   }
 });
 
@@ -149,7 +149,7 @@ Deno.test("slice timing preserves the database's queue delay on a handled numeri
   try {
     console.info = (message: string) => { event = JSON.parse(message); };
     await handleDeviceLearning(request(), { rpc(name: string) {
-      return { data: name === "claim_energy_learning_request" ? { id: "job", home_id: "home", customer_id: "customer",
+      return { data: name === "claim_energy_learning_request_with_prefixes" ? { id: "job", home_id: "home", customer_id: "customer",
         owner_key: "room", owner_kind: "room", generation: 1, fence: 2, room_history_to: "2026-01-01T00:00:00Z",
         work_class: "numerical", queue_ms: 417, input: { learner_version: ROOM_LEARNER_VERSION } } : true, error: null };
     } });
@@ -175,7 +175,7 @@ Deno.test("replica deliveries checkpoint, fail, repair and release only their sc
     const calls: { name: string; args: Record<string, unknown> }[] = [];
     const response = await handleDeviceLearning(request(), { rpc(name: string, args: Record<string, unknown>) {
       calls.push({ name, args });
-      if (name === "claim_energy_learning_request") return { data: {
+      if (name === "claim_energy_learning_request_with_prefixes") return { data: {
         id: "synthetic-job", home_id: "synthetic-home", customer_id: "synthetic-customer", owner_key: "room", owner_kind: "room",
         generation: 2, fence: 7, room_history_to: "2026-01-01T00:00:00Z", work_class: "numerical",
         delivery_id: delivery.delivery_id, replica_delivery: delivery, input: { learner_version: ROOM_LEARNER_VERSION },
@@ -184,13 +184,13 @@ Deno.test("replica deliveries checkpoint, fail, repair and release only their sc
           window: { base64: mode === "bad_capture" ? "corrupt" : capture.base64, sha256: capture.sha256,
             from_at: model.basis.history_from, row_from: 0, total_rows: rows.length } } },
       }, error: null };
-      return { data: true, error: name === "checkpoint_energy_room_fit_replica" && mode === "lost_reply" ? { message: "Synthetic lost reply" } : null };
+      return { data: true, error: name === "checkpoint_energy_room_fit_replica_with_prefixes" && mode === "lost_reply" ? { message: "Synthetic lost reply" } : null };
     } });
     assertEquals(response.status, mode === "lost_reply" ? 500 : 200);
     assertEquals(calls.at(-1), { name: "release_energy_learning_delivery", args: { p_job_id: "synthetic-job", p_generation: 2,
       p_fence: 7, p_delivery_id: delivery.delivery_id } });
-    assertEquals(calls.some(c => ["fail_energy_device_learning", "release_energy_learning_work", "checkpoint_energy_room_fit_turn", "reset_energy_room_fit"].includes(c.name)), false);
-    const written = calls.find(c => c.name === (mode.startsWith("bad_") ? "reset_energy_room_fit_replica" : "checkpoint_energy_room_fit_replica"))!;
+    assertEquals(calls.some(c => ["fail_energy_device_learning", "release_energy_learning_work", "checkpoint_energy_room_fit_turn_with_prefixes", "reset_energy_room_fit"].includes(c.name)), false);
+    const written = calls.find(c => c.name === (mode.startsWith("bad_") ? "reset_energy_room_fit_replica" : "checkpoint_energy_room_fit_replica_with_prefixes"))!;
     assertEquals(written.args.p_process_epoch, delivery.process_epoch);
     assertEquals(written.args.p_expected_sequence, delivery.sequence);
     assertEquals(written.args.p_revision, delivery.revision);

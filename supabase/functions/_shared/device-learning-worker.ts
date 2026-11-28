@@ -47,7 +47,7 @@ export async function handleDeviceLearning(request: Request, db: any, now: () =>
     }
     if (typeof job_id !== "string" || !job_id) return Response.json({ error: "invalid_job_id" }, { status: 400 });
     const claimStarted = performance.now();
-    const result = await db.rpc("claim_energy_learning_request", { p_job_id: job_id, p_worker: capability,
+    const result = await db.rpc("claim_energy_learning_request_with_prefixes", { p_job_id: job_id, p_worker: capability,
       p_token: token, p_delivery_id: delivery_id ?? null });
     claimMs = Math.round(performance.now() - claimStarted);
     if (result.error) throw new Error(result.error.message);

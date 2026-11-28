@@ -102,7 +102,7 @@ export function connectedCaptureReplay(input: ConnectedCpuCheckpoint) {
               to_at: new Date(Math.min(Date.parse(String(args.p_to)), Date.parse(String(args.p_from)) + 10 * 86400_000)).toISOString() },
           };
           break;
-        case "select_energy_connected_inference": data = {prefix:null,candidates_checked:0}; break;
+        case "select_energy_connected_prefix": data = {prefix:null,candidates_checked:0}; break;
         case "save_energy_connected_prefix": data = true; break;
         case "get_energy_room_operation_facts":
           data = [];

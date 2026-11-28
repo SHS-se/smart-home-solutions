@@ -55,7 +55,7 @@ function fixture(operationBasis?: "customer_assertion" | "source_capability", ob
       let data: unknown = null;
       switch (name) {
         case "verify_energy_learning_token": data = true; break;
-        case "claim_energy_learning_request": {
+        case "claim_energy_learning_request_with_prefixes": case "claim_energy_learning_request": {
           // SQL drops stale scratch before returning the same claim for cold discovery.
           const bound = (progress?.metadata as { capture?: { binding?: string } } | undefined)?.capture?.binding;
           if (progress && (progress.base_revision !== (model?.model_revision ?? 0) || (bound && bound !== context.binding))) {
@@ -113,7 +113,7 @@ function fixture(operationBasis?: "customer_assertion" | "source_capability", ob
           data = true; break;
         }
         case "reset_energy_room_fit": resets++; progress = null; capture = null; data = true; break;
-        case "complete_energy_room_fit": {
+        case "complete_energy_room_fit_with_prefixes": {
           assertEquals(progress?.cursor, ROOM_RESPONSE_CELL_COUNT);
           assertEquals(args.p_expected_cursor, ROOM_RESPONSE_CELL_COUNT);
           const metadata = progress!.metadata as { policy_fingerprint: string };
