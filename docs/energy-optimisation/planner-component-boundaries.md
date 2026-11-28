@@ -25,7 +25,10 @@ refactor does not create a new priority or spending policy.
 | `planner/models/room/connected-exchange.ts` | Native-mean observation/state contract, positive stochastic exchange, causal posterior and coefficient prediction | Database, tariffs, actuator permissions |
 | `device-learning/room/connected-response.ts` | Joint stable receiving-response identification and bounded exchange-process identification | Commands, prices, changing accepted body parameters during planning capture |
 | `connected-room-planning-capture.ts` | Fenced, immutable source acquisition, qualification and resumable derived state in the authenticated planning worker | Learning a replacement heater/body response or changing intent |
-| `owned-planning-worker.ts` | One authenticated, fenced capture/preparation/catalog/replica/barrier/solve action and direct checkpoint | Publishing plans, changing physical or preference policy |
+| `owned-planning-worker.ts` | One authenticated, fenced capture/preparation/catalog/search/certification/solve action and direct checkpoint | Publishing plans, changing physical or preference policy |
+| `planning-irradiance-repair.ts` | One bounded analysis-only solar-source repair opportunity before capture freezes | Fitting, filling with forecast irradiance, waiting for provider coverage |
+| `room-network-repair-contract.ts` | Pure continuation, artifact and result contracts | Executable planning, fitting or persistence imports |
+| `room-network-repair.ts` | Frozen candidate lifecycle and explicit execution-local artifact ownership, shared by local and hosted callers | Search objectives, thermal equations or fitting |
 | `room-forecast-catalog.ts` | Exact JSON record encoding, UTF-8 byte offsets and compressed artifact transport | Probability normalization, hypothesis selection or covariance semantics |
 | `rules-planning-client.ts`, `energy-planning-jobs.ts` | Compact bounded worker waves, durable household ownership and atomic publication | Inference kernels or repeated posterior transport through ingestion |
 | `planner/models/pool/state.ts` | Reconstruction of thermal memory from actual compressor energy | Parameter fitting or releasing commitments |
@@ -33,7 +36,9 @@ refactor does not create a new priority or spending policy.
 | Rust `models/{battery,ev,pool,room}` | Pure device transitions and actuator simulation | Tariffs, policy, database or search |
 | Rust `solver/{policy,room_policy}` | Existing economic/comfort preferences | Learning or physical response coefficients |
 | Rust `solver/room_heating` | Bellman search, action enumeration and memoization | Its own copy of thermostat physics |
-| Rust `models/room_network`, `solver/room_network` | Simultaneous room evolution, ordered proposals and authoritative whole-network command replay | Fitting, source selection or a separate thermostat implementation |
+| Rust `models/room_network`, `solver/room_network` | Simultaneous room evolution, ordered seed proposals and authoritative whole-network command replay | Fitting, source selection or a separate thermostat implementation |
+| Rust `models/room_network_operator` | Exact affine interval and endpoint operators derived from simultaneous thermal transitions, plus reverse sensitivities | Commands, prices, fitting or independent thermal equations |
+| Rust `solver/room_network_search` | Bounded coupled Boolean command search over complete programs and frozen guidance scenarios | Final certification samples, coefficient changes or global optimality claims |
 | `rules-planner.ts` | Existing ordered orchestration and publication | Fitting or mutating a caller's captured basis |
 | `rules-planning-capture.ts` | Detached unsolved observations, intent, accepted commands and policy | Search or fitting on admission |
 | `device-model-store.ts` | One atomic calibration bundle with per-model revisions | Weather caching or model selection |
@@ -86,13 +91,18 @@ recency window, inferred contact state or confidence-based service gate.
 Likelihood is conditional on measured native neighbour means; it is not evidence
 of genuine future network forecast accuracy. The latter requires independent
 coupled-plant and chronological closed-loop validation. Predictive mean rates
-are used only by the conditional proposal engine. Final command qualification
-uses joint stochastic rate paths and signed thermal disturbances, retaining
-initial state/rate covariance and per-edge reset uncertainty. Common paths are
-shared by proposed, literal and feasible-seed vectors; uncertainty is integrated
-after positive-part comfort shortfall and closed-loop thermostat decisions.
-Finite-path feasibility is a numerical replay statistic, not a universal
-physical guarantee. Existing execution safety remains authoritative.
+supply the initial ordered proposal; coupled command repair then evaluates
+complete programs over independently frozen guidance scenarios. Final command
+qualification uses separate joint stochastic rate paths and signed thermal
+disturbances, retaining initial state/rate covariance and per-edge reset
+uncertainty. Common certification paths are shared by the proposed, literal and
+mandatory vectors. Cold exposure is averaged after taking each path's positive
+shortfall, rather than taking shortfall from an averaged temperature. The upper
+comfort comparison instead uses probability-weighted expected interval-end
+temperatures against the configured band and the expected full literal and
+mandatory trajectories. One individual thermal path does not veto a program;
+electrical feasibility remains pathwise. These are finite-sample estimates,
+not universal physical guarantees. Existing execution safety remains authoritative.
 
 When capture-time neighbour readings are late, starting-state reconstruction
 uses the frozen indoor observations and keyed receiving models. A matching
@@ -112,11 +122,15 @@ persisting inferred temperatures as measurements.
 Observed passive rooms, and controlled rooms with no identified heater response,
 can supply a passive receiving equation. An unidentifiable gain is represented
 by `heater: null`, without inventing a gain. Only measured heater support permits
-modeled preheating. When that support exists but actuator facts are incomplete,
-the room keeps literal comfort commands. Its available heaters' empirical watts
-drive the same weather-dependent gain and delayed heat store in each proposal and
-joint forecast. Retained switch commands fix relay draw. Unavailable actuators
-retain their empirical electrical demand and receive no additional heat credit.
+modeled preheating. When native thermostat facts are missing, the room retains
+compatible accepted commands and empirical electrical demand, with a visible
+estimate diagnostic. That unverified draw receives no powered-heat credit in
+neighbour forecasts, except in intervals with a compatible retained ON command.
+When heating operation is independently known but the room
+uses empirical demand, those watts drive the same weather-dependent gain and
+delayed heat store in each proposal and joint forecast. Retained switch commands
+fix relay draw. Unavailable actuators retain their empirical electrical demand
+and receive no additional heat credit.
 An observed thermostat in Off mode retains its sensor, target and hardware limits.
 Its latch starts idle. A reviewed heating setpoint with a Controlling or
 Control Verification owner can schedule future heat when the thermostat
@@ -139,14 +153,67 @@ intervals accepted by the final observation filter count toward support. The
 heater needs at least 24 such hours with known heating direction and measured
 power above 50 W.
 
-The native room search remains an ordered conditional proposal engine. After
-each proposal the full affected network is replayed from the same captured
-origin, including retained commands, actuator latches and delayed heat. The
-accepted result replaces all affected thermostat powers and temperatures, not
-just the currently proposed room. Capacity, prior-room comfort and the existing
-literal deadline/cost comparator are checked on those coupled consequences.
-An affected component that cannot be modeled retains empirical comfort/demand
-with a visible diagnostic; unrelated household services keep planning.
+The ordered conditional engine supplies a complete scalar seed. Native coupled
+repair owns the whole Boolean command program, including every room from the
+start. Its exact interval operators include heater-to-neighbour-to-self feedback
+and delayed heat. Forward evaluation and reverse sensitivities guide single,
+paired and block edits. A single proposal agenda mixes ordinary edits with
+compensating coupled exchanges in bounded batches. The whole scalar seed retains
+its exact command basis; sparse insertion intentions rebase on the latest retained
+program and protect their requested ON/OFF bits. Operator-only target sensitivities
+offer minimal and whole-room compensations without a recursive repair episode.
+An exact command ledger avoids spending the shared evaluation allowance twice on
+the same program. Only a complete replay passing the existing guidance policies
+can replace the retained program. The literal lane continues independently.
+Rejected trials cannot replace an incumbent, and the
+literal and mandatory references never ratchet with successful edits.
+
+Search freezes at most three complete candidates in its own best-first order
+before independent certification begins. Each candidate receives a fresh
+certification identity and round; replica continuations and completed counters
+from another program cannot be reused. The first qualified candidate outranks
+every remaining candidate, so certifying lower-priority programs cannot change
+the choice and is skipped. Rejection preserves the original reference result.
+The selected program supplies its jointly replayed commands, powers, endpoint
+and interval-mean forecasts together, never a splice of room-specific results.
+Per-room total expected cold exposure, already-satisfied quarters, ordered-prefix
+cost/paid recovery, electrical limits and held commands remain qualification
+requirements. Search allowances bound computation; remaining cold exposure and
+work exhaustion are diagnostics, not proof of a best attainable plan. An affected
+component that cannot be modeled retains empirical comfort/demand with a visible
+diagnostic; unrelated household services keep planning.
+
+Before any household source block freezes, capture protocol v6 gives each
+received native irradiance gap one bounded opportunity to obtain historical
+analysis. Only the analysis-only archive may repair null, source-qualified
+irradiance observations. Mixed forecast caches and inferred values cannot supply
+canonical history. Parent, capture cursor and optional runtime/slice fences protect
+both the read and repair, and a prior freeze closes this write opportunity.
+Unavailable analysis advances the repair cursor with a diagnostic; it does not
+stop planning or wait within the capture. Subsequent captures retry normally.
+The existing source proof decides which inference prefix can still be reused.
+Physical fitting mathematics and the accepted learner identity are unchanged.
+
+Coupled-search operators and trajectory records are immutable job-owned pages in
+`private.energy_room_search_pages`, separate from probability catalog indexes.
+Numerical checkpoints carry active states, adjoints, edit cursors, complete
+programs and page references, rather than repeating operator matrices. Local
+execution supplies an explicit in-memory artifact store; hosted execution uses
+the fenced SQL owner and the same pure lifecycle. The local artifact owner also
+retains native-validated probability headers separately, keyed by the full
+immutable forecast identity. Local continuation reuses those CDFs without
+serializing the receiving populations through native header compilation again.
+A changed input identity compiles fresh headers. These headers do not enter
+mutable numerical checkpoints or prepared forecast products. The search-only Wasm instance
+may retain at most 16 MiB of endpoint operators and 1 MiB of auxiliary immutable
+records. SQL remains authoritative: a cold miss requests the same record and
+must produce the same program. Cache eviction changes transport and work
+partitioning, never physical or numerical policy. Search requests bounded
+windows of up to 64 quarters, with a roughly 1 MiB cold-operator allowance.
+Within a slice, decoded immutable pages are shared read-only and discarded with
+the request. The exact command memo stores maximal index ranges, avoiding repeated
+indices without probabilistic hashes or lossy compression. Sparse intentions form
+their command delta directly; they do not copy every room's relay rows.
 
 Source correction and source-freshness qualification can alter an old numerical
 prefix. Derived state therefore uses the complete qualified capture, with
@@ -679,11 +746,14 @@ immediate response has no delayed state. Rust receives the conversion and compil
 transitions, not fitting policy. Missing history still supplies bounded stored
 warmth, and family changes do not drop the room service.
 
-Solar repair seeks missing, source-qualified observation ranges using an index.
-Thermal evidence corrections do not invalidate completed solar coverage. A bounded
-pass advances through later gaps; unavailable provider hours remain missing and
-retry at the existing daily learning cadence. They do not keep completed numeric
-refits immediately runnable, and new thermal evidence cannot slide the retry date.
+Daily learning's solar repair seeks missing, source-qualified observation ranges
+using an index. Thermal evidence corrections do not invalidate completed solar
+coverage. A bounded pass advances through later gaps; unavailable provider hours
+remain missing and retry at the existing daily learning cadence. They do not keep
+completed numeric refits immediately runnable, and new thermal evidence cannot
+slide that retry date. Planning's separate pre-freeze analysis pass may repair
+canonical null observations without requesting a body refit or changing this
+learning-job cadence.
 
 ## Counter-processing authority at ingestion
 
@@ -720,21 +790,24 @@ the customer's evidence, not a fitted-error threshold or numerical energy cap.
 
 ## Shared-room proposal qualification
 
-The native room scheduler generates one proposal and replays literal scheduled
-targets with the existing minute actuator kernel. Fixed room targets, native
-targets and switch commands constrain both schedules identically. Both start
-with the measured room temperature, HVAC latches and stored heat. Weather-band
-transitions and supported running draw remain the captured physical basis.
+The native room scheduler freezes complete candidate programs and replays them
+with immutable literal and mandatory references through the same thermal and
+actuator kernels. Fixed targets and held switch commands constrain every program
+identically. All start with the same captured temperature, latches and stored
+heat, under the same weather, exchange and innovations. Whole-quarter heater
+commands apply equally to switches and native Setpoint equipment.
 
 The solver compares total priced electricity, including solar opportunity cost,
-and degree-hours below literal scheduled targets as separate quantities.
-A proposal with more shortfall yields to the literal schedule. A proposal that
-costs more is kept only when it is short in no quarter the literal schedule
-meets and meets at least one quarter the literal schedule misses, such as
-preheating for a comfort deadline.
-The selected schedule supplies commands, member power and room temperature
-together. This requires one forward projection in addition to the existing
-search. Model fitting and statistical qualification stay in the room learner.
+and expected degree-hours below boundary comfort minima as separate quantities.
+A proposal cannot worsen any room's total exposure or introduce a missed quarter
+that the literal program satisfies, regardless of whether it is cheaper. Extra
+spending is permitted for a strict reduction of expected cold exposure, including
+partial recovery; it need not completely close one quarter's gap. The expected
+upper-temperature comparison uses the configured maximum and the complete
+literal/mandatory trajectories, including delayed and neighbour-transferred heat.
+Electrical checks remain pathwise. The final selected program supplies matching
+commands, member power and room endpoint/interval-mean forecasts together. Physical
+fitting and its statistical qualification stay in the room learner.
 
 This comparison currently uses the published response. It does not establish
 that its temperature or consumption forecasts are accurate. Sparse fitted

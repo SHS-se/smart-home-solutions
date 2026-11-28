@@ -1,6 +1,8 @@
+import { compileRoomSearchIntent } from "../supabase/functions/_shared/planner-wasm/core.ts";
+import { syntheticBooleanRoomForecast } from "../supabase/functions/_shared/room-network-search.fixture.ts";
 import { HOUSEHOLD } from '../src/lib/planner-bench/household.ts';
 import { builderRecipe } from "../supabase/functions/_shared/planner-wasm/ready-problem.ts";
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import { causalCase, command, forecastProblem, problem } from "../tests/planner-wasm.fixture.ts";
 import { loadWasmCandidate, readyProblem } from "../bench/wasm-planner.ts";
 import recipe from "../planner-core/recipe.json" with { type: "json" };
@@ -71,3 +73,92 @@ for (const { name, input } of roomVectors) {
     quarters: input.quarters as RoomQuarter[] }), JSON.parse(new TextDecoder().decode(result.stdout)).plan);
 }
 console.log("Native and Wasm room commands and physical trajectories match exactly.");
+
+// Independent synthetic connected plants. Deterministic physics and stochastic
+// cross-platform sampling have separate numerical validation contracts below.
+const numerical = nativePlanner();
+async function nativeCoupled(input: unknown, action: string) {
+  const process = new Deno.Command(`${root}/planner-core/target/release/shs-planner-core`, {
+    args: [action], stdin: "piped", stdout: "piped", stderr: "inherit",
+  }).spawn();
+  const writer = process.stdin.getWriter();
+  await writer.write(new TextEncoder().encode(JSON.stringify(input))); await writer.close();
+  const result = await process.output();
+  if (!result.success) throw new Error(`Native coupled reference failed: ${action}`);
+  return JSON.parse(new TextDecoder().decode(result.stdout));
+}
+function guidanceRequest(coupled: ReturnType<typeof syntheticBooleanRoomForecast>, identity: string) {
+  return { network: coupled.network,
+    node_headers: coupled.beliefs.map(belief => numerical.roomNetworkHeader({belief})), seed: coupled.seed,
+    identity, selected_hypotheses: coupled.beliefs.flatMap((belief, node) =>
+      belief.hypotheses.map((hypothesis, index) => ({node,index,json:JSON.stringify(hypothesis)}))), max_work: 1000000 };
+}
+async function exactCoupledSearch(network: ReturnType<typeof syntheticBooleanRoomForecast>["network"],
+  guidance: ReturnType<typeof numerical.roomNetworkGuidance>) {
+  // Both engines consume the exact same immutable physical operators. This
+  // checks binary choices, physical replay, lossless pages and integer work
+  // independently of platform rounding in the preceding stochastic sampler.
+  const searchInput = { network, catalog: guidance.catalog, pages: guidance.put_pages, max_work: 1000000 };
+  const {network: fullNetwork,...windowInput} = searchInput;
+  assertEquals(await nativeCoupled({...windowInput,intent:compileRoomSearchIntent(fullNetwork)},"--room-network-search"),
+    {kind:"advanced",result:numerical.roomNetworkSearch(searchInput)});
+}
+const deterministic = syntheticBooleanRoomForecast(4);
+for (const belief of deterministic.beliefs) {
+  belief.thermal_noise_c2_per_h = 0;
+  for (const hypothesis of belief.hypotheses) {
+    hypothesis.incoming = hypothesis.incoming.map(edge => edge.kind === "constant" ? edge :
+      {kind:"constant",from:edge.from,per_h:Math.exp(edge.mean_log_per_h)});
+    hypothesis.posterior.log_rates = [];
+    hypothesis.posterior.covariance = [[0,0],[0,0]];
+  }
+}
+const deterministicInput = guidanceRequest(deterministic,"independent-synthetic-native-wasm-constant");
+const deterministicGuidance = numerical.roomNetworkGuidance(deterministicInput);
+assertEquals(await nativeCoupled(deterministicInput,"--room-network-guidance"),{kind:"advanced",result:deterministicGuidance});
+await exactCoupledSearch(deterministic.network,deterministicGuidance);
+console.log("Native and Wasm deterministic coupled operators, commands, pages and search work match exactly.");
+
+const stochastic = syntheticBooleanRoomForecast(4);
+const stochasticInput = guidanceRequest(stochastic,"independent-synthetic-native-wasm-stochastic");
+const stochasticGuidance = numerical.roomNetworkGuidance(stochasticInput);
+const nativeStochastic = await nativeCoupled(stochasticInput,"--room-network-guidance") as {
+  kind: string; result: typeof stochasticGuidance;
+};
+assertEquals(nativeStochastic.kind,"advanced");
+const {put_pages: nativePages,...nativeMetadata} = nativeStochastic.result;
+const {put_pages: wasmPages,...wasmMetadata} = stochasticGuidance;
+assertEquals(nativeMetadata,wasmMetadata);
+assertEquals(nativePages.length,wasmPages.length);
+function unpackCoefficientVector(value: unknown): number[] {
+  assert(typeof value === "string","Expected a lossless packed coefficient vector");
+  const bytes = Uint8Array.from(atob(value), character => character.charCodeAt(0));
+  assertEquals(bytes.byteLength % 8,0);
+  const view = new DataView(bytes.buffer);
+  return Array.from({length:bytes.byteLength / 8},(_,i) => view.getFloat64(i * 8,true));
+}
+const coefficientFields = ["temperature","heat_carry","heat_gain","offset"] as const;
+let maximumCoefficientDifference = 0;
+for (let page = 0; page < nativePages.length; page++) {
+  assertEquals(nativePages[page].key,wasmPages[page].key);
+  const nativeValue = {...nativePages[page].value as Record<string,unknown>};
+  const wasmValue = {...wasmPages[page].value as Record<string,unknown>};
+  for (const field of coefficientFields) {
+    const a = unpackCoefficientVector(nativeValue[field]), b = unpackCoefficientVector(wasmValue[field]);
+    assertEquals(a.length,b.length);
+    for (let i = 0; i < a.length; i++) {
+      assert(Number.isFinite(a[i]) && Number.isFinite(b[i]));
+      const difference = Math.abs(a[i] - b[i]);
+      // Philox addresses are exact. Box–Muller's ln/sqrt/sin/cos can round
+      // differently across native libm and Wasm. This bound is only for the
+      // new cross-platform stochastic test, never a planner policy tolerance.
+      const tolerance = 32 * Number.EPSILON * Math.max(Math.abs(a[i]),Math.abs(b[i]),Number.MIN_VALUE);
+      assert(difference <= tolerance,`Stochastic operator ${nativePages[page].key}/${field}[${i}]: ${a[i]} versus ${b[i]}`);
+      maximumCoefficientDifference = Math.max(maximumCoefficientDifference,difference);
+    }
+    delete nativeValue[field]; delete wasmValue[field];
+  }
+  assertEquals(nativeValue,wasmValue);
+}
+await exactCoupledSearch(stochastic.network,stochasticGuidance);
+console.log(`Native and Wasm stochastic guidance coefficients agree within 32 machine epsilons (max absolute difference ${maximumCoefficientDifference}); shared-operator search matches exactly.`);

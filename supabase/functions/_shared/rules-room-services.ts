@@ -1,3 +1,4 @@
+import { createRoomPlanningArtifacts, type RoomPlanningArtifacts } from "./room-network-repair.ts";
 import type { RoomNetworkWork } from "./room-network-contract.ts";
 import { roomOutdoorSeries } from "./room-outdoor.ts";
 import { prepareConnectedRoomStage, advanceConnectedRoomBarrier, compileConnectedRoomForecast, compileConnectedRoomCatalog, proposalDependencies, type ConnectedRoomCatalog, type ConnectedRoomProposalNetwork, type ConnectedRoomForecastRequest } from "./rules-connected-room-services.ts";
@@ -42,6 +43,7 @@ export interface RoomPrices {
 export interface RoomPlanningInputs {
   snapshot: OptimisationSnapshot;
   proposal_network?: ConnectedRoomProposalNetwork;
+  artifact_store?: RoomPlanningArtifacts;
   retained: Retained;
   headroom?: number[];
   prices?: RoomPrices;
@@ -60,7 +62,7 @@ export interface RoomPreparationProgress {
 }
 
 export function prepareRoomServices(snapshot: OptimisationSnapshot, retained: Retained = [], headroom?: number[], prices?: RoomPrices, trace?: PlanningTrace): RoomServices {
-  const inputs={snapshot,retained,headroom,prices};
+  const inputs={snapshot,retained,headroom,prices,artifact_store:createRoomPlanningArtifacts()};
   let progress=prepareRoomBatch(inputs,trace,null,Infinity);
   while(progress.network_work || progress.forecast_pending)progress=prepareRoomBatch(inputs,trace,progress,Infinity);
   return progress.services;
@@ -221,7 +223,7 @@ export type Retained = Array<{ device_commands?: Record<string, DeviceCommand>; 
 
 const shortfall = (zone: Zone, quarters: number) => planningWarning("comfort_shortfall", zone.key,
   `${zone.name}: ${quarters} quarters may be outside the requested comfort band.`,
-  "The best attainable room schedule is included and household planning continues.", { quarters });
+  "The room schedule may miss requested comfort after bounded search; household planning continues.", { quarters });
 
 /** Native target actions and the resulting demand are solved together. */
 function scheduleRoom(snapshot: OptimisationSnapshot, zone: Zone, members: Member[], relays: Member[],
@@ -261,6 +263,7 @@ function prepareEmpiricalRoom(snapshot: OptimisationSnapshot, zone: Zone, retain
   const n=snapshot.slots.length;
   const members=snapshot.device_models.filter(member=>zone.device_keys.includes(member.key));
   const limitedFit=roomResponseEvidenceLimited(zone.model_warnings);
+  const unknownThermostat = members.some(m => m.control_type === "setpoint" && m.thermostat == null);
   const offThermostat = members.some(m => m.control_type === "setpoint" && m.thermostat?.hvac_action === "off" &&
     !schedulableRoomThermostat(m, snapshot.operating_scope));
   const empiricalBaseline = limitedFit || offThermostat;
@@ -305,7 +308,9 @@ function prepareEmpiricalRoom(snapshot: OptimisationSnapshot, zone: Zone, retain
     offThermostat ? `${zone.name}: a thermostat is in Off mode. Its comfort target is retained for when heating resumes.`
       : limitedFit ? `${zone.name}: too few measured heating observations to plan preheating.`
       : `${zone.name}: the thermal or native thermostat forecast has incomplete evidence.`,
-    unconfirmedPeerHeat
+    unknownThermostat
+      ? "Compatible accepted heating intervals remain active; other intervals hold existing settings. Electricity is estimated from measured history. Without native thermostat facts, neighbour forecasts include powered heat only in compatible accepted ON intervals."
+      : unconfirmedPeerHeat
       ? "Comfort commands remain active. Electricity is estimated from history. Neighbour forecasts allow for passive exchange and omit additional heat from this room’s heater."
       : offThermostat ? "Electricity is estimated from measured history. The forecast excludes new heat from thermostats in Off mode."
       : "Compatible accepted heating intervals remain active; other intervals hold existing settings. Household consumption is estimated from measured history."));

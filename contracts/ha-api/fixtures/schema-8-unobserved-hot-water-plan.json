@@ -12,7 +12,7 @@
       "boiler": true,
       "ev": false
     },
-    "model_version": "rules-planner-v35:81e61996f42c489a3f4f5bbe3ff095a9e2848ab02dfe06acdba1c05b144b026b",
+    "model_version": "rules-planner-v35:91302ad9d7442d0a51128ceb0c6f330af610144e2cbba28b8723e5921c5a797f",
     "decision_diagnostics_version": 2,
     "plan_id": "9c8cbe63-5b50-4f4c-a0e5-a7bc4d945c43",
     "snapshot_id": "9c8cbe63-5b50-4f4c-a0e5-a7bc4d945c43",

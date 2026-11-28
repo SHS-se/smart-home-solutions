@@ -1,3 +1,4 @@
+import type { RoomRepairSummary } from "./room-network-repair.ts";
 import { PlanningError } from "./planning-errors.ts";
 import type { CapturedRulesInput } from "./rules-planning-capture.ts";
 import { RULES_MODEL_VERSION } from "./rules-planner-identity.ts";
@@ -47,12 +48,12 @@ export function prepareOwnedRulesProposals(capture: CapturedRulesInput, network:
  * commands and demand into the existing room-first household preparation. */
 export function applyCapturedConnectedForecast(capture: CapturedRulesInput, progress: RoomPreparationProgress,
   context: ConnectedRoomCatalog["context"], output: NativeRoomNetworkOutput,
-  counts: { trajectories: number; replayed_paths: number; replicates: Array<{ trajectories: number }> }, trace?: PlanningTrace) {
+  counts: { trajectories: number; replayed_paths: number; replicates: Array<{ trajectories: number }> }, trace?: PlanningTrace, search?: RoomRepairSummary) {
   if (progress.snapshot_id !== capture.snapshot.snapshot_id || progress.next_room !== (capture.snapshot.thermal_zones?.length ?? 0)) {
     throw new PlanningError("Connected forecast does not match completed room proposals", "invalid_snapshot", 400, "retry");
   }
   const { roomInputs, finish } = prepareRulesPlanningBasis(capture, capture.reference, capture.approved_policy, capture.independent_references);
-  applyConnectedRoomForecast(roomInputs, progress.services, context, output, counts);
+  applyConnectedRoomForecast(roomInputs, progress.services, context, output, counts, search);
   return finish(progress.services);
 }
 

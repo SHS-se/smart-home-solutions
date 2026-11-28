@@ -1,3 +1,4 @@
+import { createRoomPlanningArtifacts } from "./room-network-repair.ts";
 import { connectedRoomSnapshot as fixture } from "./room-network.fixture.ts";
 import {
   assert,
@@ -81,22 +82,23 @@ Deno.test("synthetic adaptive posterior changes native room commands and electri
 });
 
 Deno.test("later neighbour commands replay earlier thermostat demand and preserve final literal qualification", () => {
-  const s = fixture(true), p = prices(s), headroom = Array(16).fill(4000);
+  const s = fixture(true), p = prices(s), headroom = Array(16).fill(4000), artifact_store = createRoomPlanningArtifacts();
   const first = prepareRoomBatch({
     snapshot: s,
     retained: [],
     headroom,
     prices: p,
+    artifact_store,
   });
   const earlier = first.services.room_power["synthetic-a"].slice();
   let final = prepareRoomBatch(
-    { snapshot: s, retained: [], headroom, prices: p },
+    { snapshot: s, retained: [], headroom, prices: p, artifact_store },
     undefined,
     first,
   );
   while (final.network_work || final.forecast_pending) {
     final = prepareRoomBatch(
-      { snapshot: s, retained: [], headroom, prices: p },
+      { snapshot: s, retained: [], headroom, prices: p, artifact_store },
       undefined,
       final,
     );
@@ -255,6 +257,7 @@ Deno.test("a malformed connected component resets its earlier thermal forecasts 
     retained: [],
     headroom,
     prices: p,
+    artifact_store: createRoomPlanningArtifacts(),
   });
   assert(first.services.temperature["synthetic-a"].every(Number.isFinite));
   s.room_network!.nodes[1].model.thermal.outdoor_per_h = NaN;
@@ -309,7 +312,9 @@ Deno.test("connected exchange does not bypass sparse-heater evidence", () => {
 Deno.test("fixed empirical peer heat follows available devices, retained switches and forecast weather in either room order", () => {
   const s = fixture(true);
   const room = s.thermal_zones![1], member = s.device_models[1];
-  delete member.thermostat;
+  // The scalar room forecast is unavailable, while native heating operation
+  // remains known. Missing native facts are tested separately below.
+  room.model = null;
   const relay = { ...member, key: "synthetic-peer-relay", control_type: "switch_schedule" as const, load_type: "fixed_full_load" as const,
     active_power_w: 600, relay_on: false, forecast_w_by_slot: s.slots.map(() => 80) };
   room.device_keys.push(relay.key);
@@ -343,6 +348,53 @@ Deno.test("fixed empirical peer heat follows available devices, retained switche
     assertEquals(services.commands[member.key][index].type, "unavailable");
   }
   assertEquals(original.progress.network_plans, reversed.progress.network_plans);
+});
+
+Deno.test("synthetic unknown empirical thermostat facts reserve electricity and credit only identified retained heat", () => {
+  const cases = ["undefined", "null", "idle", "heating", "off"] as const;
+  const temperatures = new Map<string, Array<number | null>>();
+  for (const facts of cases) {
+    const s = fixture(true, .2), peer = s.thermal_zones![1], member = s.device_models[1];
+    peer.model = null; // Empirical commands/demand, independently identified connected response.
+    const native = structuredClone(member.thermostat!);
+    if (facts === "undefined") delete member.thermostat;
+    else if (facts === "null") member.thermostat = null;
+    else member.thermostat = { ...native, hvac_action: facts, can_activate_heat: false };
+    const active = s.device_models[0];
+    const retained = s.slots.map((_, i) => ({ device_commands: {
+      [active.key]: { type: "heating_schedule" as const, heating: false },
+      ...(i < 2 ? { [member.key]: { type: "heating_schedule" as const, heating: i === 0 } } : {}),
+    } }));
+    const expectedElectricity = s.slots.map((_, i) => i === 0 ? member.active_power_w! : i === 1 ? 0 : 500);
+    const {progress, forecast} = prepareRoomProposals({snapshot: s, retained, headroom: s.slots.map(() => 4000), prices: prices(s)}, undefined, null, Infinity);
+    const knownHeating = facts === "idle" || facts === "heating";
+    const unknownNative = facts === "undefined" || facts === "null";
+    const creditedHeat = unknownNative ? expectedElectricity.map((watts, i) => i < 2 ? watts : 0) : expectedElectricity;
+    assertEquals(forecast!.nativeInput.network.fixed_heaters, knownHeating || unknownNative ? [{node: 1, watts: creditedHeat}] : []);
+    if (unknownNative) {
+      const noHeldHeat = retained.map(row => ({device_commands: {[active.key]: row.device_commands[active.key]}}));
+      const noHeld = prepareRoomProposals({snapshot: s, retained: noHeldHeat, headroom: s.slots.map(() => 4000), prices: prices(s)}, undefined, null, Infinity);
+      assertEquals(noHeld.forecast!.nativeInput.network.fixed_heaters, [], "missing facts without a held command never credit powered heat");
+      assertEquals(noHeld.progress.services.power[member.key], s.slots.map(() => 500));
+    }
+    assertEquals(forecast!.nativeInput.network.headroom_w, expectedElectricity.map(watts => 4000 - watts));
+    const result = prepareRoomServices(s, retained, s.slots.map(() => 4000), prices(s));
+    assertEquals(result.power[member.key], expectedElectricity);
+    assertEquals(result.room_power[peer.key], expectedElectricity);
+    assertEquals(result.commands[member.key].slice(0, 2), retained.slice(0, 2).map(row => row.device_commands[member.key]));
+    assertEquals(result.room_power[s.thermal_zones![0].key], s.slots.map(() => 0));
+    assertEquals(s.slots.map((_, i) => Object.values(result.power).reduce((sum, watts) => sum + watts[i], 0)), expectedElectricity,
+      "empirical electricity is counted once and never copied into a scheduled service ledger");
+    if (facts === "undefined" || facts === "null") assert(progress.services.warnings.some(warning =>
+      warning.scope === peer.key && warning.code === "room_estimate" && warning.consequence.includes("only in compatible accepted ON intervals")));
+    temperatures.set(facts, result.temperature[s.thermal_zones![0].key]);
+  }
+  assertEquals(temperatures.get("undefined"), temperatures.get("null"));
+  assert(temperatures.get("undefined")!.at(-1)! > temperatures.get("off")!.at(-1)!,
+    "the explicit retained ON interval supplies identified heat even when native facts are absent");
+  assertEquals(temperatures.get("idle"), temperatures.get("heating"));
+  assert(temperatures.get("idle")!.at(-1)! > temperatures.get("undefined")!.at(-1)!,
+    "only independently known heating facts may warm a peer's forecast from empirical electrical draw");
 });
 
 Deno.test("a sparse connected peer retains literal comfort and excludes its heater from the joint heat input", () => {

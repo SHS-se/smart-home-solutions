@@ -1,6 +1,7 @@
+import { advanceRoomRepair, roomRepairCertificate, completeRoomRepairCertificate, roomRepairSummary, type RoomRepairSummary } from "./room-network-repair.ts";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { roomOutdoorSeries } from "./room-outdoor.ts";
-import { roomHeater } from "./planner/room-heater.ts";
+import { roomHeater, roomHeaterState } from "./planner/room-heater.ts";
 import { commandOwner, unavailableOwner } from "./rules-commitments.ts";
 import { connectedRoomHeaterSupported, roomResponseEvidenceLimited } from "./planner/room-response.ts";
 import {
@@ -99,21 +100,31 @@ function compileNetwork(
     included = new Set(zones.map((room) => room.key));
   // An empirical room's comfort commands are already fixed, including rooms
   // later in proposal order. Charge their electricity only in the service ledger.
+  // Missing native thermostat facts do not identify heating operation. A
+  // compatible held interval still identifies ON/OFF in that interval; other
+  // empirical electrical estimates must not become powered heat.
   const fixedHeaters = allZones.flatMap(room => {
     const index = nodeIndex.get(room.key);
     if (included.has(room.key) || index === undefined || !connectedRoomHeaterSupported(nodes[index].model) ||
         roomResponseEvidenceLimited(room.model_warnings)) return [];
     const members = snapshot.device_models.filter(member => room.device_keys.includes(member.key) &&
-      (member.control_type === "setpoint" && (member.thermostat?.hvac_action !== "off" ||
+      (member.control_type === "setpoint" && (member.thermostat == null || member.thermostat.hvac_action !== "off" ||
         schedulableRoomThermostat(member, snapshot.operating_scope)) ||
         member.control_type === "switch_schedule" && member.category === "heating"));
     if (!members.length) return [];
+    let knownHeatBasis = false;
     const watts = snapshot.slots.map((slot, i) => members.reduce((sum, member) => {
+      const held = retained[i]?.device_commands?.[member.key];
+      if (member.control_type === "setpoint" && member.thermostat == null) {
+        const heater = roomHeater(member);
+        if (!heater || roomHeaterState(heater, held) === undefined) return sum;
+      }
+      knownHeatBasis = true;
       if (unavailableOwner(snapshot, commandOwner(snapshot, member), slot.start)) return sum;
-      const draw = empiricalHeaterWatts(member, i, retained[i]?.device_commands?.[member.key], outdoor[i]);
+      const draw = empiricalHeaterWatts(member, i, held, outdoor[i]);
       return Number.isFinite(draw) ? sum + draw : sum;
     }, 0));
-    return [{node: index, watts}];
+    return knownHeatBasis ? [{node: index, watts}] : [];
   });
   const headroom = inputs.headroom?.slice() ?? Array(n).fill(Number.MAX_VALUE),
     surplus = prices?.surplus_w.slice() ?? Array(n).fill(0);
@@ -338,7 +349,7 @@ function storePlans(
           "comfort_shortfall",
           room.zone.key,
           `${room.zone.name}: ${misses} quarters may be outside the requested comfort band.`,
-          "The best attainable room schedule is included and household planning continues.",
+          "The room schedule may miss requested comfort after bounded search; household planning continues.",
           { quarters: misses },
         ),
       );
@@ -418,8 +429,14 @@ export function applyConnectedRoomForecast(
   context: ConnectedRoomCatalog["context"],
   output: NativeRoomNetworkOutput,
   statistics: { trajectories: number; replayed_paths: number; replicates: Array<{ trajectories: number }> },
+  search?: RoomRepairSummary,
 ) {
   storePlans(context, output, result, inputs.retained);
+  if (search) result.warnings = result.warnings.map(warning => warning.code === "comfort_shortfall"
+    ? { ...warning, evidence: { ...warning.evidence, search_revision: search.revision, search_attempts: search.attempted,
+      search_accepted_improvements: search.accepted_improvements, search_guidance_cold_c_h: search.remaining_cold_degree_hours,
+      search_allowance_exhausted: search.allowance_exhausted ? "yes" : "no", search_certified_candidates: search.certified_candidates,
+      search_frozen_candidates: search.frozen_candidates, search_selection: search.selection } } : warning);
   const completed = { ...context.forecast, trajectories: statistics.trajectories,
     replayed_paths: statistics.replayed_paths,
     replicate_trajectories: statistics.replicates.map(replica => replica.trajectories) };
@@ -443,44 +460,73 @@ export function advanceConnectedRoomBarrier(
   const { identity, forecast } = context;
   if (forecast.replicates !== 4 || previous && previous.replicas.length !== 4) throw new Error("Invalid frozen forecast replicas");
   const planner = nativePlanner(trace), started = performance.now();
-  const headers = nativeInput.beliefs.map(belief => planner.roomNetworkHeader({ belief }, trace));
+  const artifacts = inputs.artifact_store;
+  if (!artifacts) throw new Error("Connected room preparation requires its explicit artifact owner");
+  let headers = artifacts.getNodeHeaders(identity);
+  if (!headers) {
+    headers = nativeInput.beliefs.map(belief => planner.roomNetworkHeader({ belief }, trace));
+    artifacts.writeNodeHeaders(identity, headers);
+  }
   const deterministic = headers.every(header => header.deterministic);
-  const replicas: Array<NativeRoomNetworkReplicaWork | null> = previous?.replicas.slice() ?? Array(4).fill(null);
   const capturedTarget = connectedForecastTarget(forecast);
   const target = deterministic ? 1 : capturedTarget;
+  const header = { network: nativeInput.network, node_headers: headers, seed: forecast.seed, target };
+  let repair = previous?.repair;
+  let activeIdentity = previous?.active_identity;
+  let replicas = previous?.replicas.slice() ?? Array(4).fill(null);
   let cursor = previous?.cursor ?? 0, lastDuration = 0;
   const maxWork = initialOnly ? 1 : Math.max(1, Math.min(131072, Math.floor(24576 * (9 / nativeInput.network.nodes.length) ** 2)));
   for (;;) {
-    const localTarget = deterministic ? 1 : target / 4;
-    if (!Number.isSafeInteger(localTarget) || localTarget < 1) throw new Error("Invalid balanced forecast target");
-    const count = deterministic ? 1 : 4;
-    const nextReplica = replicas.findIndex((work, index) => index < count && (!work || work.statistics.trajectories < localTarget));
-    if (nextReplica < 0) {
-      const merged = planner.roomNetworkMerge({ network: nativeInput.network, identity, seed: forecast.seed,
-        replicas: replicas.slice(0, count).map(work => work!) }, trace);
-      const output = planner.roomNetworkFinalize({ network: nativeInput.network, work: merged.work }, trace);
-      applyConnectedRoomForecast(inputs, result, context, output, merged.statistics);
-      return;
-    } else {
-      const replica = nextReplica as NativeRoomReplica, work = replicas[replica], complete = work?.statistics.trajectories ?? 0;
-      const selections = planner.roomNetworkSelect({ node_headers: headers, seed: forecast.seed, replica,
-        local_draws: Array.from({ length: Math.min(8, localTarget - complete) }, (_, i) => complete + i) }, trace);
-      const selected = new Map<string, NativeRoomNetworkSelectedHypothesis>();
-      for (const draw of selections) for (const [node, index] of draw.hypothesis_indexes.entries()) {
-        if (index === null) continue;
-        const key = `${node}:${index}`;
-        if (!selected.has(key)) selected.set(key, { node, index, json: JSON.stringify(nativeInput.beliefs[node].hypotheses[index]) });
-      }
-      const begin = performance.now();
-      const advanced = planner.roomNetworkReplicaAdvance({ network: nativeInput.network, node_headers: headers,
-        seed: forecast.seed, identity, replica, target_local_draws: localTarget, max_work: maxWork,
-        ...(work ? { work } : {}), selected_hypotheses: [...selected.values()] }, trace);
-      replicas[replica] = advanced.work;
+    if (!repair || repair.phase === "guidance" || repair.phase === "search") {
+      const hypotheses = (repair?.hypotheses ?? []).map(({ node, index }) =>
+        ({ node, index, json: JSON.stringify(nativeInput.beliefs[node].hypotheses[index]) }));
+      const next = advanceRoomRepair(header, identity, repair, artifacts.read(repair?.requests ?? []), hypotheses, trace);
+      artifacts.write(next.put_pages);
+      repair = next.work;
       cursor++;
-      lastDuration = performance.now() - begin;
+    } else {
+      if (repair.phase === "complete") {
+        if (!repair.result) throw new Error("Missing qualified room repair output");
+        applyConnectedRoomForecast(inputs, result, context, repair.result.output, repair.result.counts, roomRepairSummary(repair));
+        return;
+      }
+      const certificate = roomRepairCertificate(header, repair);
+      if (activeIdentity !== certificate.identity) {
+        activeIdentity = certificate.identity;
+        replicas = Array(4).fill(null);
+      }
+      const localTarget = deterministic ? 1 : target / 4;
+      if (!Number.isSafeInteger(localTarget) || localTarget < 1) throw new Error("Invalid balanced forecast target");
+      const count = deterministic ? 1 : 4;
+      const nextReplica = replicas.findIndex((work, index) => index < count && (!work || work.statistics.trajectories < localTarget));
+      if (nextReplica < 0) {
+        const merged = planner.roomNetworkMerge({ network: certificate.network, identity: certificate.identity, seed: forecast.seed,
+          replicas: replicas.slice(0, count).map(work => work!) }, trace);
+        repair = completeRoomRepairCertificate(repair, { output: planner.roomNetworkFinalize({ network: certificate.network, work: merged.work }, trace),
+          counts: { trajectories: merged.statistics.trajectories, replayed_paths: merged.statistics.replayed_paths,
+            replicates: merged.statistics.replicates.map(({trajectories}) => ({trajectories})) } });
+        cursor++;
+      } else {
+        const replica = nextReplica as NativeRoomReplica, work = replicas[replica], complete = work?.statistics.trajectories ?? 0;
+        const selections = planner.roomNetworkSelect({ node_headers: headers, seed: forecast.seed, replica,
+          local_draws: Array.from({ length: Math.min(8, localTarget - complete) }, (_, i) => complete + i) }, trace);
+        const selected = new Map<string, NativeRoomNetworkSelectedHypothesis>();
+        for (const draw of selections) for (const [node, index] of draw.hypothesis_indexes.entries()) {
+          if (index === null) continue;
+          const key = `${node}:${index}`;
+          if (!selected.has(key)) selected.set(key, { node, index, json: JSON.stringify(nativeInput.beliefs[node].hypotheses[index]) });
+        }
+        const begin = performance.now();
+        const advanced = planner.roomNetworkReplicaAdvance({ network: certificate.network, node_headers: headers,
+          seed: forecast.seed, identity: certificate.identity, replica, target_local_draws: localTarget, max_work: maxWork,
+          ...(work ? { work } : {}), selected_hypotheses: [...selected.values()] }, trace);
+        replicas[replica] = advanced.work;
+        cursor++;
+        lastDuration = performance.now() - begin;
+      }
     }
     if (initialOnly || performance.now() - started + lastDuration >= 600) {
-      return { revision: ROOM_NETWORK_WORK_REVISION, cursor, target_trajectories: target, replicas };
+      return { revision: ROOM_NETWORK_WORK_REVISION, cursor, target_trajectories: target, replicas, repair, active_identity: activeIdentity };
     }
   }
 }

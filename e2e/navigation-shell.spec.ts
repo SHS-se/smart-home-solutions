@@ -594,7 +594,7 @@ test.describe('staff navigation shell', () => {
     await expect(panel.getByTestId('assessed-heating-runs')).toHaveText('58');
     await expect(panel.getByRole('button', { name: 'Äldre förlopp' })).toHaveCount(0);
     await expect(panel.getByRole('button', { name: 'Nyare förlopp' })).toHaveCount(0);
-    await expect(panel.getByText('Planeraren använder den här enda responsen vid varje prognostiserad utetemperatur.')).toBeVisible();
+    await expect(panel.getByText('Modellen lär sig rummets respons från uppmätt elanvändning, temperatur och väder. Värmarens verkningsgrad ingår i responsen.')).toBeVisible();
     await expect(panel.getByText(/Modell: 2 °C\/kWh/)).toBeVisible();
     await expect(panel.getByText(/Svalnar inte utan värme över/)).toBeVisible();
     await expect(panel.getByText('Effekt som håller rummets temperatur (uppskattning)')).toBeVisible();

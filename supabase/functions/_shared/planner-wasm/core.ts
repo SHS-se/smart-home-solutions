@@ -1,3 +1,4 @@
+import type { NativeRoomGuidanceInput, NativeRoomGuidanceAdvanced, NativeRoomSearchInput, NativeRoomSearchAdvanced } from "../room-network-contract.ts";
 import type { NativeRoomNetworkInput, NativeRoomNetworkOutput, NativeRoomNetworkProposal, NativeRoomNetworkAdvanceInput, NativeRoomNetworkAdvanced, NativeRoomNetworkWork, NativeRoomNetworkBelief, NativeRoomNetworkNodeHeader, NativeRoomNetworkDrawSelection, NativeRoomReplica, NativeRoomNetworkReplicaAdvanceInput, NativeRoomNetworkReplicaAdvanced, NativeRoomNetworkReplicaWork, NativeRoomNetworkMerged } from "../room-network-contract.ts";
 import { z } from "zod";
 import type { NativeCommand, ReadyProblem } from "./ready-problem.ts";
@@ -155,7 +156,7 @@ const roomNetworkProposalOutcome = z.discriminatedUnion("kind",[
 ]);
 const roomNetworkOutcome = z.discriminatedUnion("kind", [
   z.object({kind: z.literal("failed"), issue: z.string()}),
-  z.object({kind: z.literal("planned"), plan: roomNetworkProjection.extend({literal:roomPlan.array()})}),
+  z.object({kind: z.literal("planned"), plan: roomNetworkProjection.extend({literal:roomPlan.array(),selection:z.enum(["proposal","literal","mandatory"])})}),
 ]);
 
 // The native result has just crossed JSON.parse. Check its owned numerical
@@ -179,11 +180,12 @@ const roomNetworkAdvancedOutcome=z.discriminatedUnion("kind",[
   z.object({kind:z.literal("advanced"),result:z.object({
     reached_target:z.boolean(),statistics:numericRoomNetworkStatistics.nullable(),
     assessment:z.object({deadline_resolved:z.boolean(),unresolved_deadline_prefixes:z.number().int().nonnegative(),proposal_rejection:z.discriminatedUnion("kind",[
+      z.object({kind:z.literal("upper_temperature"),room:z.number().int().nonnegative(),slot:z.number().int().nonnegative(),temperature_c:z.number().finite(),maximum_c:z.number().finite()}),
       z.object({kind:z.literal("new_miss"),room:z.number().int().nonnegative()}),
       z.object({kind:z.literal("horizon_shortfall"),room:z.number().int().nonnegative(),horizon_shortfall_difference_c_h:z.number().finite(),twice_standard_error_c_h:z.number().finite().nonnegative()}),
       z.object({kind:z.literal("prefix_cost"),room:z.number().int().nonnegative(),cost_difference:z.number().finite(),twice_standard_error:z.number().finite().nonnegative(),new_miss:z.boolean(),no_improvement:z.boolean()}),
     ]).nullable()}),
-    work:z.object({revision:z.literal("joint_regime_replicas_philox_v3"),identity:z.string(),seed:z.tuple([z.number().int(),z.number().int()]),replicate_count:z.number().int().positive(),cursor:z.number().int().nonnegative(),slot:z.number().int().nonnegative(),minute:z.number().int().nonnegative(),deterministic:z.boolean(),statistics:packedRoomNetworkStatistics}).passthrough(),
+    work:z.object({revision:z.literal("joint_regime_replicas_philox_v4"),identity:z.string(),seed:z.tuple([z.number().int(),z.number().int()]),replicate_count:z.number().int().positive(),cursor:z.number().int().nonnegative(),slot:z.number().int().nonnegative(),minute:z.number().int().nonnegative(),deterministic:z.boolean(),statistics:packedRoomNetworkStatistics}).passthrough(),
   })}),
 ]);
 
@@ -199,6 +201,33 @@ const headerOutcome=nativeReady(nodeHeader);
 const selectionOutcome=nativeReady(z.object({local_draw:z.number().int().nonnegative(),global_draw:z.number().int().nonnegative(),hypothesis_indexes:z.number().int().nonnegative().nullable().array()}).array());
 const replicaOutcome=nativeReady(z.object({work:replicaWork,reached_target:z.boolean(),needs_global_draw:z.number().int().nonnegative().nullable()}));
 const mergeOutcome=nativeReady(z.object({work:canonicalResult.shape.work,statistics:numericRoomNetworkStatistics,assessment:canonicalResult.shape.assessment}));
+
+/** Search receives immutable command intent; physical equations are in its operator pages. */
+export function compileRoomSearchIntent(network: NativeRoomNetworkInput) {
+  const program = (plan: RoomHeatingPlan) => ({ relays_on: plan.relays_on, room_targets_c: plan.room_targets_c ?? [] });
+  if (!network.literal) throw new Error("Room search requires its frozen literal program");
+  return {
+    node_count: network.nodes.length,
+    rooms: network.rooms.map(room => ({ node: room.node, quarters: room.input.quarters.map(q => ({
+      required_c: q.required_c, maximum_c: q.maximum_c, maximum_w: q.maximum_w,
+      relay_w: q.relay_w, fixed_relays: q.fixed_relays,
+    })) })),
+    fixed_heaters: network.fixed_heaters ?? [], hours: network.hours, headroom_w: network.headroom_w,
+    import_sek_per_kwh: network.import_sek_per_kwh, export_sek_per_kwh: network.export_sek_per_kwh, surplus_w: network.surplus_w,
+    literal: network.literal.map(program), ...(network.accepted ? { accepted: network.accepted.map(program) } : {}),
+  };
+}
+const searchPage=z.object({key:z.string(),value:z.unknown()});
+const searchWork=z.object({revision:z.string(),identity:z.string(),cursor:z.number().int().nonnegative()}).passthrough();
+const searchCatalog=z.object({identity:z.string(),scenarios:z.object({initial_state:z.number().finite().array(),weight:z.number().finite().nonnegative(),operator_prefix:z.string()}).array()});
+const guidanceOutcome=z.discriminatedUnion("kind",[z.object({kind:z.literal("failed"),issue:z.string()}),
+ z.object({kind:z.literal("advanced"),result:z.object({work:searchWork,complete:z.boolean(),put_pages:searchPage.array(),
+ requests_hypotheses:z.object({node:z.number().int().nonnegative(),index:z.number().int().nonnegative()}).array(),catalog:searchCatalog})})]);
+const searchOutcome=z.discriminatedUnion("kind",[z.object({kind:z.literal("failed"),issue:z.string()}),
+ z.object({kind:z.literal("advanced"),result:z.object({work:searchWork,complete:z.boolean(),put_pages:searchPage.array(),requests:z.string().array(),
+ candidates:z.object({plans:roomPlan.array(),objective:z.number().finite(),trajectory_prefix:z.string()}).array(),
+ witness:z.object({attempted:z.number().int().nonnegative(),rejected_electrical:z.number().int().nonnegative(),rejected_nominal_upper:z.number().int().nonnegative(),
+ accepted_improvements:z.number().int().nonnegative(),remaining_cold_degree_hours:z.number().finite(),allowance_exhausted:z.boolean()})})})]);
 
 const roomOutcome = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("failed"), issue: z.string() }),
@@ -241,7 +270,8 @@ function plannerMemory(
     "buffer" in value && value.buffer instanceof ArrayBuffer;
 }
 
-/** Fresh native memory per invocation for live planning and independent reference checks. */
+/** Execution state stays in explicit inputs. Search alone retains bounded,
+ * immutable operator/page caches; cold instances request the same source pages. */
 export function createWasmPlanner(bytes: Uint8Array, monotonicMs = () => performance.now()) {
   const module = new WebAssembly.Module(new Uint8Array(bytes));
   return { ...createPlanner(module, false, monotonicMs),
@@ -266,17 +296,19 @@ export function createWasmReplayPlanner(bytes: Uint8Array) {
 function createPlanner(module: WebAssembly.Module, reuseProjections: boolean, monotonicMs: () => number) {
   const imports = { shs_clock: { monotonic_ms: monotonicMs } };
   let projectionInstance: WebAssembly.Instance | undefined;
+  let searchInstance: WebAssembly.Instance | undefined;
   let projectionFailure: Error | undefined;
   function invoke<T>(
     inputValue: unknown,
-    exportName: "planner_solve" | "planner_project" | "planner_complete" | "planner_room" | "planner_room_network" | "planner_room_literal" | "planner_room_network_forecast" | "planner_room_network_finalize" | "planner_room_network_header" | "planner_room_network_select" | "planner_room_network_replica" | "planner_room_network_merge",
+    exportName: "planner_room_guidance" | "planner_room_search" | "planner_solve" | "planner_project" | "planner_complete" | "planner_room" | "planner_room_network" | "planner_room_literal" | "planner_room_network_forecast" | "planner_room_network_finalize" | "planner_room_network_header" | "planner_room_network_select" | "planner_room_network_replica" | "planner_room_network_merge",
     parse: (value: unknown) => T,
     trace?: PlanningTrace,
   ) {
     const retained = reuseProjections && exportName === "planner_project";
     if (retained && projectionFailure) throw projectionFailure;
-    const instance = planningStage(trace, "wasm_instantiate", () => retained
-      ? projectionInstance ??= new WebAssembly.Instance(module, imports)
+    const instance = planningStage(trace, "wasm_instantiate", () => exportName === "planner_room_search"
+      ? searchInstance ??= new WebAssembly.Instance(module, imports)
+      : retained ? projectionInstance ??= new WebAssembly.Instance(module, imports)
       : new WebAssembly.Instance(module, imports));
     const {
       memory,
@@ -333,6 +365,24 @@ function createPlanner(module: WebAssembly.Module, reuseProjections: boolean, mo
     }
   }
   return {
+    roomNetworkGuidance(input:NativeRoomGuidanceInput,trace?:PlanningTrace):NativeRoomGuidanceAdvanced {
+      const {outcome}=invoke(input,"planner_room_guidance",value=>guidanceOutcome.parse(value),trace);
+      if(outcome.kind==="failed")throw new Error(outcome.issue);
+      return outcome.result as NativeRoomGuidanceAdvanced;
+    },
+    roomNetworkSearch(input:NativeRoomSearchInput,trace?:PlanningTrace):NativeRoomSearchAdvanced {
+      try {
+        const {network,...request}=input;
+        const {outcome}=invoke({ ...request, intent: compileRoomSearchIntent(network) },"planner_room_search",value=>searchOutcome.parse(value),trace);
+        if(outcome.kind==="failed")throw new Error(outcome.issue);
+        return outcome.result as NativeRoomSearchAdvanced;
+      } catch (error) {
+        // A trap or malformed artifact invalidates this allocator/cache only.
+        // The error propagates; the fenced owner retains its numerical checkpoint.
+        searchInstance = undefined;
+        throw error;
+      }
+    },
     roomNetworkLiteral(input: NativeRoomNetworkInput, trace?: PlanningTrace): RoomHeatingPlan[] {
       const {outcome} = invoke(input, "planner_room_literal", value => nativeReady(roomPlan.array()).parse(value), trace);
       if (outcome.kind === "failed") throw new Error(outcome.issue);

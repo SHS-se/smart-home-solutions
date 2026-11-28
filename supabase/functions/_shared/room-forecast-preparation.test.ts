@@ -50,7 +50,17 @@ Deno.test("frozen proposal context applies the same qualified commands and deman
     applyConnectedRoomForecast(input, progress!.services, frozen.context, output, advanced.work.statistics);
     break;
   }
-  assertEquals(progress!.services, prepareRoomServices(local.snapshot, local.retained, local.headroom, local.prices));
+  const localServices = prepareRoomServices(local.snapshot, local.retained, local.headroom, local.prices);
+  const { warnings: manualWarnings, ...manualPhysical } = progress!.services;
+  const { warnings: localWarnings, ...localPhysical } = localServices;
+  assertEquals(manualPhysical, localPhysical, "manual certification and the coupled owner publish the same commands, demand and physical forecasts");
+  // The manually certified frozen vector did not run command search. The local
+  // owner additionally reports its search evidence; keep all original warnings
+  // and their comfort-quarter counts identical rather than inventing that work.
+  assertEquals(localWarnings.map(warning => ({ ...warning, evidence: warning.evidence
+    ? Object.fromEntries(Object.entries(warning.evidence).filter(([key]) => !key.startsWith("search_"))) : undefined })), manualWarnings);
+  assert(localWarnings.filter(warning => warning.code === "comfort_shortfall").every(warning =>
+    warning.evidence?.search_revision === "coupled_room_repair_v1"));
   assertEquals(snapshot.room_network!.forecast, local.snapshot.room_network!.forecast);
   assertEquals(snapshot.room_network!.forecast.replicate_trajectories, [1,0,0,0]);
   assertEquals(snapshot.room_network!.forecast.replayed_paths, 1);

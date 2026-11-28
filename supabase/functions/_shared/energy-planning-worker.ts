@@ -55,6 +55,9 @@ export async function handleEnergyPlanningStep(request: Request, planningSecret:
       throw new PlanningError(body.stage === "prepare" ? "Captured rules planner version changed" : "Prepared rules planner version changed", "planner_upgraded", 409, "recapture");
     }
     if (body.stage === "prepare") {
+      if (body.input.snapshot.room_network?.nodes.length || body.input.snapshot.room_network_capture) {
+        throw new PlanningInputError("Connected room planning requires its fenced job-owned artifact store");
+      }
       const result = trace.run("plan_preparation", () => prepareCapturedRoomBatch(body.input, body.room_progress ?? null, trace), {
         model_version: body.input.model_version, slots: body.input.snapshot.slots.length,
       });

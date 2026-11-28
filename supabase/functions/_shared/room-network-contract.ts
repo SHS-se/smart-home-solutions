@@ -1,8 +1,9 @@
+import type { RoomRepairWork } from "./room-network-repair-contract.ts";
 import artifact from "./planner-wasm/artifact.json" with { type: "json" };
 import type { ConnectedRoomForecastIdentity } from "./planner/models/room/network.ts";
 import { PlanningError } from "./planning-errors.ts";
 export const ROOM_NETWORK_WORK_REVISION =
-  "joint_regime_replicas_philox_v3" as const;
+  "joint_regime_replicas_philox_v4" as const;
 
 /** Native continuation is executable numerical state, scoped to its frozen input. */
 export interface NativeRoomNetworkStatistics {
@@ -29,6 +30,8 @@ export interface NativeRoomNetworkWork {
   statistics: NativeRoomNetworkPackedStatistics;
 }
 export interface RoomNetworkWork {
+  repair?: RoomRepairWork;
+  active_identity?: string;
   revision: typeof ROOM_NETWORK_WORK_REVISION;
   cursor: number;
   target_trajectories: number;
@@ -88,6 +91,7 @@ export interface NativeRoomNetworkProposal {
   mean_temperature_c: number[][];
 }
 export interface NativeRoomNetworkOutput extends NativeRoomNetworkProposal {
+  selection: "proposal" | "literal" | "mandatory";
   literal: RoomHeatingPlan[];
 }
 
@@ -207,6 +211,8 @@ export interface NativeRoomNetworkAdvanced {
     deadline_resolved: boolean;
     unresolved_deadline_prefixes: number;
     proposal_rejection: null | {
+      kind: "upper_temperature"; room: number; slot: number; temperature_c: number; maximum_c: number;
+    } | {
       kind: "new_miss";
       room: number;
     } | {
@@ -249,4 +255,33 @@ export function connectedRoomForecastIdentity(): ConnectedRoomForecastIdentity {
     wasm_sha256: artifact.wasm_sha256,
     runtime,
   };
+}
+
+/** Immutable search artifacts are stored once by the fenced job or local store. */
+export interface NativeRoomSearchPage { key: string; value: unknown }
+export interface NativeRoomSearchScenario { initial_state: number[]; weight: number; operator_prefix: string }
+export interface NativeRoomSearchCatalog { identity: string; scenarios: NativeRoomSearchScenario[] }
+/** Rust owns phase-specific coordinates; callers inspect only the durable header. */
+export interface NativeRoomSearchWork { [key: string]: unknown; revision: string; identity: string; cursor: number }
+export interface NativeRoomGuidanceInput {
+  network: NativeRoomNetworkInput; node_headers: NativeRoomNetworkNodeHeader[];
+  seed: [number, number]; identity: string; work?: NativeRoomSearchWork;
+  selected_hypotheses: NativeRoomNetworkSelectedHypothesis[]; max_work: number; max_elapsed_ms?: number;
+}
+export interface NativeRoomGuidanceAdvanced {
+  work: NativeRoomSearchWork; complete: boolean; put_pages: NativeRoomSearchPage[];
+  requests_hypotheses: Array<{ node: number; index: number }>; catalog: NativeRoomSearchCatalog;
+}
+export interface NativeRoomSearchInput {
+  network: NativeRoomNetworkInput; catalog: NativeRoomSearchCatalog; work?: NativeRoomSearchWork;
+  pages: NativeRoomSearchPage[]; max_work: number; max_elapsed_ms?: number;
+}
+export interface NativeRoomSearchCandidate { plans: RoomHeatingPlan[]; objective: number; trajectory_prefix: string }
+export interface NativeRoomSearchWitness {
+  attempted: number; rejected_electrical: number; rejected_nominal_upper: number;
+  accepted_improvements: number; remaining_cold_degree_hours: number; allowance_exhausted: boolean;
+}
+export interface NativeRoomSearchAdvanced {
+  work: NativeRoomSearchWork; complete: boolean; put_pages: NativeRoomSearchPage[];
+  requests: string[]; candidates: NativeRoomSearchCandidate[]; witness: NativeRoomSearchWitness;
 }

@@ -6,6 +6,7 @@ import { nativePlanner } from "./planner-wasm/runtime.ts";
 import { advanceOwnedPlanningWorker } from "./owned-planning-worker.ts";
 import { packOwnedPlanningValue, unpackOwnedPlanningValue } from "./owned-planning-codec.ts";
 import { PlanningTrace } from "./planning-trace.ts";
+import { beginRoomRepair, roomRepairCertificate, type RoomRepairWork } from "./room-network-repair.ts";
 import { connectedIntegrationAccuracy } from "./planner/models/room/ensemble-accuracy.ts";
 import { syntheticJointRoomForecast } from "./room-network-forecast.fixture.ts";
 import type {
@@ -348,7 +349,18 @@ Deno.test("64 noisy stochastic draws publish the native paired command choice an
   input.target_trajectories = 64;
   for (const belief of input.beliefs) belief.hypotheses[1].posterior.temperature_c += 8;
   input.network.accepted![0].targets_c.forEach(row => row[0] = 30);
-  const planner = nativePlanner(), workers = replicas(input, 100000, [0,1,2,3]);
+  const planner = nativePlanner();
+  // This fixture starts at independent certification of one frozen complete
+  // candidate. It does not tune that program using the certification draws.
+  const repair: RoomRepairWork = { ...beginRoomRepair(`${input.identity}:catalog`), phase: "certify",
+    candidates: [{ plans: structuredClone(input.network.accepted!), objective: 0, trajectory_prefix: "synthetic-frozen-best" }],
+    witness: { attempted: 0, rejected_electrical: 0, rejected_nominal_upper: 0, accepted_improvements: 0,
+      remaining_cold_degree_hours: 0, allowance_exhausted: false } };
+  const node_headers = input.beliefs.map(belief => planner.roomNetworkHeader({belief}));
+  const certificate = roomRepairCertificate({ network: input.network, seed: input.seed, target: 64, node_headers }, repair);
+  input.identity = certificate.identity;
+  input.network = certificate.network;
+  const workers = replicas(input, 100000, [0,1,2,3]);
   const {network, seed, identity} = input;
   const merged = planner.roomNetworkMerge({network, seed, identity, replicas: workers});
   const expected = planner.roomNetworkFinalize({network, work: merged.work});
@@ -367,16 +379,22 @@ Deno.test("64 noisy stochastic draws publish the native paired command choice an
     node_headers: input.beliefs.map(belief => planner.roomNetworkHeader({belief}))});
   const rows = await Promise.all(workers.map(async work => ({replica:work.replica, work:await packOwnedPlanningValue(work)})));
   const dispatch = {phase: "qualify", cursor: 9, round: 1, target: 64, replicas: []};
-  let qualified: string | undefined;
+  let qualified: string | undefined, completedRepair: string | undefined;
+  const repair_work = await packOwnedPlanningValue(repair);
   await advanceOwnedPlanningWorker({rpc(name, args) {
-    if (name === "load_energy_owned_planning_stage") return Promise.resolve({data:{dispatch,slice_fence:1,identity,header,replicas:rows},error:null});
+    if (name === "load_energy_owned_planning_stage") return Promise.resolve({data:{dispatch,slice_fence:1,identity,header,replicas:rows,repair_work},error:null});
     assertEquals(name, "checkpoint_energy_owned_planning_stage");
-    const update = args.p_update as {phase: string; qualified: string};
+    const update = args.p_update as {phase: string; qualified: string; repair_work: string};
     assertEquals(update.phase, "qualify");
     qualified = update.qualified;
+    completedRepair = update.repair_work;
     return Promise.resolve({data:dispatch,error:null});
   }}, {home_id:"synthetic",job_id:"synthetic",fence:1}, {kind:"advance"});
-  assert(qualified);
+  assert(qualified && completedRepair);
+  const completed = await unpackOwnedPlanningValue<RoomRepairWork>(completedRepair);
+  assertEquals(completed.phase, "complete");
+  assertEquals(completed.candidates, repair.candidates, "independent certification does not mutate the frozen program or its priority");
+  assertEquals(completed.candidate, 0);
   assertEquals(await unpackOwnedPlanningValue(qualified), {output:expected,
     counts:{trajectories:64, replayed_paths:128, replicates:[0,1,2,3].map(() => ({trajectories:16}))}});
 });

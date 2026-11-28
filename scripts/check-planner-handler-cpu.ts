@@ -49,7 +49,7 @@ const PREPARATION_BUDGET_MS = 1000;
 const BASELINE_REFERENCE_MS = 340;
 const REFERENCE_ROUNDS = 400;
 
-type Sample = { cpu_ms: number; elapsed_ms: number; wasm_memory_bytes?: number; max_rss_kib?: number; total_cpu_ms?: number; total_elapsed_ms?:number; requests?: number; trajectories?: number; replayed_paths?:number; group_cpu_ms?: number[] };
+type Sample = { cpu_ms: number; elapsed_ms: number; wasm_memory_bytes?: number; max_rss_kib?: number; total_cpu_ms?: number; total_elapsed_ms?:number; requests?: number; trajectories?: number; replayed_paths?:number; group_cpu_ms?: number[]; rpc_request_bytes?: number; rpc_response_bytes?: number };
 
 const measure = async (work: () => Promise<unknown> | unknown): Promise<Sample> => {
   const before = cpuUsage();
@@ -357,8 +357,12 @@ async function connectedReplicaSample(mode: "sequential" | "wave" | "resumed" = 
       }
     }
   });
-  for (const {replay} of actions) await replay.check(mode === "resumed");
-  return groups.length ? {...sample, group_cpu_ms: groups} : sample;
+  let rpc_request_bytes=0,rpc_response_bytes=0;
+  for (const {replay} of actions) {
+    const transport=await replay.check(mode === "resumed");
+    rpc_request_bytes+=transport.requestBytes;rpc_response_bytes+=transport.responseBytes;
+  }
+  return {...sample,rpc_request_bytes,rpc_response_bytes,...(groups.length?{group_cpu_ms:groups}:{})};
 }
 
 /** Actual durable stage, including RPC JSON, gzip/numeric decode, qualification,
@@ -655,6 +659,9 @@ if(Deno.args.includes("--connected-admission-fixture")) {
   console.log(JSON.stringify({stage:"connected-scaled-resumes",baseline_peak_group_cpu_ms:peakGroupCpu}));
   assert(peakGroupCpu<PREPARATION_BUDGET_MS,`Resumed connected group used ${peakGroupCpu.toFixed(1)} baseline ms; budget is ${PREPARATION_BUDGET_MS} ms`);
   const replicaInputs=await connectedReplicaCpuInputs();
+  // Includes independent-guidance generation and paged coupled search on the
+  // widest and stiff72-hour inputs, through their actual owned HTTP handler.
+  // Every old replica phase remains covered under the same baseline budget.
   const replicaSamples=Object.fromEntries(CONNECTED_REPLICA_CPU_PHASES.map(phase=>[phase,[] as number[]])) as Record<ConnectedReplicaCpuPhase,number[]>;
   for(let run=0;run<RUNS;run++)for(const phase of CONNECTED_REPLICA_CPU_PHASES) {
     const sample=await coldSample(`connected-replica-${phase}`,replicaInputs[phase]);

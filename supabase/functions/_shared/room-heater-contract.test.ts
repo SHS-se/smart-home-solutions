@@ -83,4 +83,12 @@ Deno.test("retained inverter heat uses the same weather draw in peer physics and
   const capture = prepareRoomProposals({snapshot:s,retained:held}, undefined, null, Infinity);
   assertEquals(capture.progress.services.power[member.key][0], 1200);
   assertEquals(capture.forecast!.nativeInput.network.fixed_heaters![0].watts[0], 1200);
+  assertEquals(capture.forecast!.nativeInput.network.fixed_heaters![0].watts.slice(1), s.slots.slice(1).map(() => 0),
+    "a held ON instruction does not establish heat in later uncovered intervals");
+  const off = prepareRoomProposals({snapshot:s,retained:[{device_commands:{[member.key]:{type:"heating_schedule",heating:false}}}]}, undefined, null, Infinity);
+  assertEquals(off.progress.services.power[member.key][0], 0);
+  assertEquals(off.forecast!.nativeInput.network.fixed_heaters![0].watts, s.slots.map(() => 0));
+  const unknown = prepareRoomProposals({snapshot:s,retained:[]}, undefined, null, Infinity);
+  assertEquals(unknown.progress.services.power[member.key], member.forecast_w_by_slot);
+  assertEquals(unknown.forecast!.nativeInput.network.fixed_heaters, []);
 });

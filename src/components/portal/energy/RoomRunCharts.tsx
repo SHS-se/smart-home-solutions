@@ -289,8 +289,8 @@ function LegacyRoomRunCharts({ view }: { view: RoomResponseView }) {
     {view.response && <>
       <ModelSummary view={view} />
       <p className="text-xs text-muted-foreground">{t(
-        'Planeraren använder den här enda responsen vid varje prognostiserad utetemperatur.',
-        'The planner uses this one response at every forecast outdoor temperature.',
+        'Modellen lär sig rummets respons från uppmätt elanvändning, temperatur och väder. Värmarens verkningsgrad ingår i responsen.',
+        'The model learns the room’s response from measured electricity use, temperature and weather. Heater efficiency is included in that response.',
       )}</p>
     </>}
     <h4 className="font-semibold">{t('Uppvärmningsförlopp efter utetemperatur', 'Heating runs by outdoor temperature')}</h4>
@@ -317,8 +317,8 @@ function LegacyRoomRunCharts({ view }: { view: RoomResponseView }) {
       <section className="min-w-0 space-y-1">
         <h5 className="font-medium">{heaterTitle}</h5>
         <p className="text-xs text-muted-foreground">{t(
-          'Temperaturökning per kWh som värmaren tillför. Modellen beräknar värmeförlusterna separat och använder samma värmerespons vid alla utetemperaturer.',
-          'Temperature rise per kWh delivered by the heater. The model calculates heat losses separately and uses the same heating response at every outdoor temperature.',
+          'Inlärd temperaturrespons per förbrukad kWh el. Modellen beräknar värmeförlusterna separat.',
+          'Learned temperature response per kWh of electricity consumed. The model calculates heat losses separately.',
         )}</p>
         <RunScatter label={heaterTitle} unit="°C/kWh" dots={chart.heaterDots} line={heaterLine}
           xDomain={chart.xDomain} yDomain={chart.yHeat} selected={selected} onSelect={select} />

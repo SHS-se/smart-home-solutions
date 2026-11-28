@@ -76,18 +76,28 @@ Deno.test("joint trajectories are invariant to minute continuation boundaries", 
   );
 });
 
-Deno.test("hot-room counterfactuals preserve each checkpoint, physical outcome and feasibility decision", () => {
-  // Computed with the original unconditional minute-by-minute counterfactual
-  // replay at bb137df. Each digest includes every physical continuation and
-  // final command output, including packed Float64 totals and replica statistics.
-  // Policy assessment is tested separately: partial recovery now permits cost.
+// Policy/protocol fields changed by the user's expected-temperature decision.
+// Keep every numerical continuation, innovation, power and temperature in the
+// independent physics fingerprint, against the original 75471fa artifact.
+function physicalTrace(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(physicalTrace);
+  if (value !== null && typeof value === "object") return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => !["revision", "assessment", "feasible", "infeasible", "selection"].includes(key))
+    .map(([key, entry]) => [key, physicalTrace(entry)]));
+  return value;
+}
+
+Deno.test("hot-room physical continuations match the pre-policy-change artifact exactly", () => {
+  // Independently generated synthetic inputs replayed with the original
+  // 75471fa artifact. The expected-temperature policy is asserted separately;
+  // no physical value is removed from this fingerprint.
   const equal = [
-    "9ee0512f721c03510eb4034f429901534d925b150cf177daf9821a1251299a3b",
-    "16f1fbad049851cc51499eb60baa0c76e9d8596bb0eb25175f6602aeef616542",
+    "4adbf11d15b08515dea8b1a0cc79fe4497da73a1eaf4150f07d0c025a461bc48",
+    "ad0d414d9bfaeb4600e1b46bf67594b4166560ca50d37ff8da010e11d8f9a70a",
   ];
   const rejected = [
-    "bd3133833da11e1ffcadda3b3b02ac2b239a98b0e9dd1b87c5ddad9eaebafddb",
-    "23dd8ea1959d633677e48a85fa7aa8e34d6eee6daddd4a7e26d28add704c563c",
+    "7ac6cae3878fa7dfd27083f3deb9f44b75df9a9eaef579470660c2617bb3e16e",
+    "f6725434cdc775a6abb400d65a584646bb4c1af8ea2cd04a342f553bc1b83abb",
   ];
   for (const cause of ["equal", "overheat", "headroom"] as const) {
     const input = syntheticJointRoomForecast(2, .25, .5, .01);
@@ -108,14 +118,15 @@ Deno.test("hot-room counterfactuals preserve each checkpoint, physical outcome a
       let work: NativeRoomNetworkAdvanceInput["work"];
       for (;;) {
         const advanced = planner.roomNetworkAdvance({ ...input, work, max_minute_steps: budget });
-        trace.update(JSON.stringify({...advanced, assessment: undefined}));
+        trace.update(JSON.stringify(physicalTrace(advanced)));
         work = advanced.work;
         if (advanced.reached_target) break;
         work = JSON.parse(JSON.stringify(work));
       }
       const output = planner.roomNetworkFinalize({ network: input.network, work });
-      trace.update(JSON.stringify(output));
-      assertEquals(work.statistics.infeasible, [cause === "equal" ? 0 : 8, 0, 0]);
+      trace.update(JSON.stringify(physicalTrace(output)));
+      assertEquals(work.statistics.infeasible, [cause === "headroom" ? 8 : 0, 0, 0]);
+      assertEquals(output.selection, cause === "equal" ? "proposal" : "literal");
       assertEquals(output.plans[0].targets_c, [[5], [5]]);
       assertEquals(trace.digest("hex"), (cause === "equal" ? equal : rejected)[run]);
     }

@@ -12,14 +12,14 @@ pub struct Room {
     pub(crate) input: RoomInput,
 }
 #[derive(Deserialize)]
-struct FixedHeater {
-    node: usize,
-    watts: Vec<f64>,
+pub(crate) struct FixedHeater {
+    pub(crate) node: usize,
+    pub(crate) watts: Vec<f64>,
 }
 #[derive(Deserialize)]
 pub struct Input {
     #[serde(default)]
-    fixed_heaters: Vec<FixedHeater>,
+    pub(crate) fixed_heaters: Vec<FixedHeater>,
     pub(crate) nodes: Vec<Node>,
     pub(crate) rooms: Vec<Room>,
     pub(crate) stage: usize,
@@ -59,6 +59,7 @@ pub struct ProposalOutput {
 }
 #[derive(Serialize)]
 pub struct Output {
+    pub selection: String,
     pub plans: Vec<Plan>,
     pub temperature_c: Vec<Vec<f64>>,
     pub mean_temperature_c: Vec<Vec<f64>>,

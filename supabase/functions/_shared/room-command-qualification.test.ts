@@ -29,7 +29,7 @@ function complete(input: NativeRoomNetworkAdvanceInput) {
   while (!x.reached_target) x = p.roomNetworkAdvance({...input, work: x.work});
   return {work: x.work, plan: p.roomNetworkFinalize({network: input.network, work: x.work})};
 }
-Deno.test('interval commands cannot add overheating on a warm possible start, with immediate or delayed heat', () => {
+Deno.test('interval commands cannot add expected overheating on an uncertain warm start, with immediate or delayed heat', () => {
   for (const lag of [0, .05]) {
     const input = intervalRoom(lag), h = input.beliefs[0].hypotheses[0];
     h.log_weight = Math.log(.5);
@@ -37,7 +37,8 @@ Deno.test('interval commands cannot add overheating on a warm possible start, wi
     input.beliefs[0].hypotheses.push(hot);
     assertEquals(input.network.accepted![0].relays_on, [[true]]);
     const {work, plan} = complete(input);
-    assert(work.statistics.infeasible[0] > 0);
+    assertEquals(work.statistics.infeasible, [0, 0, 0]);
+    assertEquals(plan.selection, "literal");
     assertEquals(plan.plans[0].relays_on, [[false]]);
     assertAlmostEquals(plan.temperature_c[0][0], 21, 1e-9);
   }
@@ -49,7 +50,8 @@ Deno.test('optional heat from an earlier quarter is still avoidable when its del
   n.accepted = nativePlanner().roomNetwork(n).plans;
   assertEquals(n.accepted[0].relays_on, [[true], [false]]);
   const {work, plan} = complete(input);
-  assert(work.statistics.infeasible[0] > 0);
+  assertEquals(work.statistics.infeasible, [0, 0, 0]);
+  assertEquals(plan.selection, "literal");
   assertEquals(plan.plans[0].relays_on, [[false], [false]]);
 });
 Deno.test('mandatory heating, initial stored warmth and warm uncertainty remain available above the comfort maximum', () => {

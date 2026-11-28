@@ -1,8 +1,10 @@
 # Planning within Supabase CPU limits
 
-Current implementation: 6 October 2026, commit `0db98cc`.
-See the [measured improvements and scaling handoff](replanning-handoff-2026-10.md)
-for evidence and future investigation priorities.
+The durable household execution path was introduced on 6 October 2026, commit
+`0db98cc`. Current connected-room stages are described below; dated measurements
+refer to the release they measured. See the
+[measured improvements and scaling handoff](replanning-handoff-2026-10.md) for
+earlier evidence and scaling investigation.
 
 Household replanning uses two Edge Functions. `energy-optimisation-ingest`
 authenticates the device, writes telemetry and prepares one frozen input. It
@@ -11,12 +13,15 @@ status polls then advance bounded batches through ingest and the secret-only
 `energy-optimisation-plan-step` endpoint. No new hosting or HA-hosted solver was
 introduced.
 
-Each poll claims a home-scoped 60-second lease and fence, downloads the immutable
-input and ordered completed-auction/ranking ledger once, and makes at most eight
-worker calls within a 25-second exchange budget. Worker calls use a cooperative
-900ms elapsed-time allowance. The batch appends new results and saves its active
-cursor atomically, then returns pending. A completed solve records the assembling
-phase; a fresh poll reconstructs, assembles and publishes the plan.
+Each poll claims a home-scoped 60-second lease and fence. Connected jobs drain
+at most 24 compact job-owned worker calls within a 25-second exchange budget;
+the large immutable execution input and numerical artifacts stay with their
+stage owners. Guidance and coupled search use cooperative 150 ms native slices;
+forecast replicas use 125 ms to reserve decoding and checkpoint headroom when
+four sibling actions share an isolate. Source inference has its own bounded continuation. The
+worker checkpoints progress atomically and returns compact dispatch metadata.
+The household solve and assembly each receive a separate invocation, and the
+parent publishes only the completed, sealed result.
 
 The job has no overall 120-second deadline or 512-call limit. Those former
 household limits rejected valid work that was still advancing. Per-exchange
@@ -93,12 +98,12 @@ replan state together instead of one after another.
 
 ## Room preparation within the hosted CPU limit
 
-The hosted planner prepares one room per request before solving the household.
-Each request uses the same frozen capture. It reconstructs the remaining import
-headroom and solar surplus by subtracting the completed rooms' forecast demand
-in the original planning order. The last preparation request assembles the
-household problem. A separate request runs the native search, and a final
-request refines and assembles that selection for publication.
+The hosted planner prepares one ordered room seed per request using the same
+frozen capture. It reconstructs the remaining import headroom and solar surplus
+by subtracting completed rooms' demand in the original planning order. Connected
+rooms then enter separate catalog, coupled-search and independent-certification
+actions before household problem assembly. The household solve and the final
+refinement/assembly each receive a separate request.
 
 The caller checks the snapshot identity and requires the room cursor to advance
 by one during proposals. At the final connected-network barrier the room cursor
@@ -202,8 +207,10 @@ reused while the original admission JSON remains authoritative for publication
 and hashing. Capture and runtime cursors advance in one transaction under both
 writer fences, removing the extra runtime-checkpoint round trip per slice.
 The numerical prefix-cache identity is independent of the wire revision.
-The capture protocol changes to v5; incompatible derived preparation restarts
-inside the admitted attempt without changing accepted instructions.
+Capture protocol v6 adds a bounded analysis-only irradiance repair pass before
+any household source block freezes. Incompatible derived preparation restarts
+inside the admitted attempt without changing accepted instructions or physical
+fitting mathematics. The accepted learner identity is unchanged.
 
 Room numerical data follows the stage that consumes it:
 
@@ -214,7 +221,10 @@ Room numerical data follows the stage that consumes it:
 | Capture completion | Room keys, dependency lists and initial temperatures. SQL restores the selected full nodes into the frozen execution input. |
 | Ordered room proposals | Current node geometry, state and exact ordered peer dependencies. |
 | Native catalog compilation | One receiving population at a time. The existing catalog pages retain its exact numerical records. |
-| Forecast qualification and household solve | The compiled native network, replica results and completed room schedules. |
+| Coupled search guidance | Bounded selected hypothesis records and active sampled state; completed interval operators become immutable job pages. |
+| Coupled command search | Compact command intent, active states/adjoints, complete programs and requested immutable operator/trajectory windows. |
+| Independent candidate certification | One frozen complete program, the immutable network/catalog and fresh replica checkpoints for that candidate's identity and round. |
+| Household solve | The qualified complete room program and matching forecasts/demand. |
 | Snapshot sealing | Small snapshot fields and one original node at a time for the same JSON snapshot hash. |
 
 The full execution input remains database-owned for replay and publication.
@@ -240,7 +250,18 @@ request contains only job/home/fence and an action; ingestion reads persisted
 metadata and imports no inference or fitting kernels. The worker loads and
 checkpoints one bounded stage directly. Source completion freezes execution
 arguments before native preparation. No source snapshot or posterior population
-is returned through ingestion on each action. The source actions are:
+is returned through ingestion on each action.
+
+Before source actions freeze anything, a serialized repair cursor visits
+received native irradiance gaps. Each bounded window gets one opportunity to use
+`historicalIrradiancePoints`, the analysis-only archive. A source-qualified,
+null-only repair RPC checks the home/job/parent fence, capture cursor, optional
+runtime/slice fence and absence of frozen blocks or completed nodes. It cannot
+copy forecast irradiance into observations. Missing or unavailable analysis
+advances the cursor and records a diagnostic; planning never waits for coverage.
+Newer unpublished analysis hours are reported as ordinary late data. A later
+capture retries and the existing prefix proof incorporates any source correction
+without refitting the thermal body. The source actions then are:
 
 1. Freeze valid source blocks from the fitted archive or a prior capture inside
    PostgreSQL. Source policy, graph, binding and correction clocks must match.
@@ -296,8 +317,9 @@ alone does not form the final energy ledger. The completed capture freezes the
 algorithm, accuracy policy, seed, artifact/runtime identity, outer trajectory
 counts, replica counts and actual replayed-path count for exact downloaded replay.
 
-The owned runtime advances through capture, ordered preparation, catalog,
-integration, qualification, solve, assembly and ready stages. Native code compiles
+The owned runtime advances through capture, ordered seed preparation, catalog,
+coupled search, independent integration/qualification, solve, assembly and ready
+stages. Native code compiles
 probability headers and selects hypothesis indexes. Exact UTF-8 hypothesis records
 are stored in independently compressed, approximately 64 KiB pages with explicit
 byte offsets; an oversized record gets its own page. Selected reads decompress
@@ -305,7 +327,56 @@ only their pages, without pruning hypotheses or rebuilding probability weights
 in SQL. Immutable network/context and opaque numerical checkpoints travel as gzip
 payloads between the database and worker.
 
-Each native replica invocation starts a 150 ms clock before decoding its input
+Coupled command repair keeps all rooms in one complete Boolean program. Native
+code compiles exact affine operators from the authoritative simultaneous thermal
+transition, including delayed heat and heater-to-neighbour-to-self feedback.
+A separate native guidance domain supplies four outer draws with conditional
+reset strata; the final certification domain is not used to tune candidates.
+The search uses exact endpoint operators and reverse sensitivities for single,
+paired and block edits. A full scalar-seed repair lane targets electrical and
+expected upper-temperature excess while the literal lane continues. Heat additions
+blocked by an upper limit enter that same repair lane from the latest retained
+program, allowing a compensating heater reduction elsewhere. Ranked individual
+quarters remain eligible even when a longer prefix shares a blocked first quarter.
+All repair trials consume the same search allowance. Only complete
+programs passing those guidance checks enter the frozen best-first candidate
+set; rejected trials do not replace a retained program. Final independent
+certification still applies the full comfort, cost and electrical requirements.
+
+Operators and endpoint traces are stored once as opaque immutable records in
+`private.energy_room_search_pages`, not as hypothesis indexes. Search checkpoints
+carry active physical states, adjoints, gradients, edit cursors and program/page
+references. Matrix and reference arrays are not echoed with every checkpoint.
+The native API receives compact command intent and asks for bounded windows of
+up to 64 quarters; cold operator reads have a roughly 1 MiB allowance. A retained
+search-only Wasm instance caches at most 16 MiB of endpoint operators and 1 MiB of
+auxiliary immutable records. The database remains authoritative. Cold misses,
+eviction and isolate restarts retrieve the same pages and produce the same
+program; cache state is neither an executable checkpoint nor a source of truth.
+Local execution owns an explicit in-memory artifact store and drives the same
+native search and frozen-candidate lifecycle. It separately retains validated
+native probability headers by the full computed forecast identity, matching the
+hosted catalog's one-time compilation. Bounded local continuations reuse those
+headers; changed inputs compile a new set. Header cache entries are neither
+serialized continuation state nor live values in prepared forecast products.
+
+Guidance and search use a cooperative 150 ms native clock, with bounded work and
+page requests. A search work unit advances one quarter batch over the active
+scenario/edit population. Work allowances are computational limits, not model
+validity thresholds or evidence of global optimality. Search reports attempted
+changes, rejected constraints, remaining cold exposure and allowance exhaustion.
+No warning describes a finite search result as the best attainable schedule.
+
+Before certification, search freezes at most three complete programs in its own
+best-first order. Starting another program changes the execution identity,
+increments the certification round and atomically clears all replica checkpoints,
+completed counts and leases while retaining the immutable catalog and search
+pages. A failed candidate cannot erase the retained reference result. The first
+qualified candidate outranks all remaining programs, so lower-priority
+certification is unnecessary. This ordering is frozen before certification; it
+is not adapted to those independent draws.
+
+Each native replica invocation starts a 125 ms clock before decoding its input
 and has a hard ceiling of 131,072 work units. It checks the clock after a
 completed minute or a batch of up to 64 reset events has advanced the cursor.
 The clock lives only in the request, so resumption uses the checkpointed physical
@@ -334,8 +405,13 @@ cannot checkpoint. The balanced barrier merges completed replicas in index order
 New forecasts freeze the v3 estimation policy at capture: 64 stochastic
 trajectories across four independent replicas, or one exact trajectory for
 deterministic physics with zero counts for the other replicas. The native
-comfort, cost and electrical comparisons still select the command vector from
-those joint physical paths. Publication does not wait for repeated doubling to
+comfort, cost and electrical comparisons select the complete command vector from
+those joint physical paths. Cold exposure remains the expectation of positive
+pathwise shortfall. Upper comfort is checked on probability-weighted expected
+interval-end temperatures against the configured band and the expected complete
+literal/mandatory references, including delayed and neighbour-transferred heat.
+An individual thermal path does not veto the schedule; electrical checks remain
+pathwise. Publication does not wait for repeated doubling to
 stabilize every future temperature or energy mean to a display tolerance.
 These are finite-sample estimates; a borderline decision can differ from one
 made with more samples. Actual trajectory, conditional-path and replica counts
@@ -345,7 +421,7 @@ whole-job timeout.
 
 The parent loads the completed execution input and result once for atomic
 publication. Publication, supersession and terminal failure delete compiled
-catalog and replica scratch immediately. Successful publication moves exact
+catalog, immutable search pages and replica scratch immediately. Successful publication moves exact
 execution arguments into the existing single current-input record per home and
 removes the execution scratch after validation. Historical run summaries do not
 acquire full posterior archives. Local downloaded replay uses the same indexed
@@ -388,8 +464,9 @@ whose installed heater has no identified gain, can participate as a passive
 thermal node without gaining actuator authority.
 
 The handler CPU gate exercises cold staged source, qualification, process,
-filter and assembly calls using synthetic history, including checkpoint
-serialization. Its existing budgets remain unchanged. Local scaled measurements
+filter, guidance, coupled search, independent certification and assembly calls
+using synthetic history, including widest/stiff resumed cases and artifact and
+checkpoint serialization. Its existing budgets remain unchanged. Local scaled measurements
 are a regression check, not proof that every hosted request fits Supabase's
 strict two-second CPU limit; qualification population size and checkpoint
 transport remain explicit scaling costs.

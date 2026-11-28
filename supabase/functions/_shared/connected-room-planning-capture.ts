@@ -14,6 +14,8 @@ import { thermalQuarter } from "./thermal-training.ts";
 import { assembleConnectedRoomNodes, finalizeConnectedRoomNodes } from "./room-network-capture.ts";
 import { applyConnectedRoomCapture, completeOwnedRoomCapture, type CompletedRoomHeader } from "./room-model-capture.ts";
 import { planningWarning, type PlanningWarning } from "./planner/planning-warnings.ts";
+import { homeLocation } from "./outdoor-forecast.ts";
+import { advancePlanningIrradianceRepair, type PlanningIrradianceCursor } from "./planning-irradiance-repair.ts";
 
 import type { OwnedPlanningDispatch, OwnedPlanningOwner } from "./owned-planning-contract.ts";
 export interface ConnectedPlanningOwner extends OwnedPlanningOwner { customer_id: string }
@@ -36,6 +38,7 @@ interface CaptureState {
   process_response?: ConnectedRoomResponse;
   nodes?: ConnectedRoomPlanningNode[];
   warnings: PlanningWarning[];
+  irradiance_repair?: PlanningIrradianceCursor;
 }
 type StoredCaptureState = Omit<CaptureState, "process"> & { process_packet?: string };
 interface EncodedBlock { from_at: string; to_at: string; capture: string; sha256: string }
@@ -58,7 +61,7 @@ const FILTER_ROWS = 128;
 // the model digest. Bump on any incompatible derived-state semantic change.
 // Numerical cache identity is independent of opaque checkpoint transport.
 const CONNECTED_INFERENCE_IMPLEMENTATION = `${ROOM_RESPONSE_IMPLEMENTATION}:${ROOM_LEARNER_VERSION}:planning_capture_v4`;
-export const CONNECTED_CAPTURE_IMPLEMENTATION = `${ROOM_RESPONSE_IMPLEMENTATION}:${ROOM_LEARNER_VERSION}:planning_capture_v5`;
+export const CONNECTED_CAPTURE_IMPLEMENTATION = `${ROOM_RESPONSE_IMPLEMENTATION}:${ROOM_LEARNER_VERSION}:planning_capture_v6`;
 
 /** One bounded action in the existing planning attempt. Standalone checkpoints
  * release their lease; the owned worker retains it for the parent's bounded wave.
@@ -77,11 +80,13 @@ export async function advanceConnectedPlanningCapture(db: ModelDatabase, owner: 
   const saved = await rpc<StoredCapture | null>("load_energy_planning_room_capture", { ...identity, p_node_delta: true, ...(options.ownedSlice && {p_project_completed:true}) });
   if (!saved) return { pending: true };
   const through = roomPlanClock(snapshot).start_ms, toAt = new Date(through).toISOString();
+  let irradianceRepair: PlanningIrradianceCursor | undefined;
   const startRoom = (index: number, warnings: PlanningWarning[]): CaptureState => {
     const model = pending.rooms[index]?.connected_exchange;
     const from_at = new Date(Math.min(Date.parse(model?.basis.history_from ?? toAt), through)).toISOString();
     return { version: 1, implementation: CONNECTED_CAPTURE_IMPLEMENTATION, runtime: Deno.version.v8, room: index, phase: index < pending.rooms.length ? "source" : "complete",
-      from_at, next_from_at: from_at, policy: null, row: 0, warnings };
+      from_at, next_from_at: from_at, policy: null, row: 0, warnings,
+      ...(irradianceRepair ? { irradiance_repair: irradianceRepair } : {}) };
   };
   const checkpoint = async (next: CaptureState & { completed_nodes?: ConnectedRoomPlanningNode[] }, raw: unknown = null, numeric: unknown = null, proof: unknown = null) => {
     const packStarted = performance.now();
@@ -103,11 +108,44 @@ export async function advanceConnectedPlanningCapture(db: ModelDatabase, owner: 
     const { process_packet, ...header } = saved.state;
     state = header; processPacket = process_packet;
   } else state = startRoom(0, []);
+  irradianceRepair = state.irradiance_repair;
   // Optimizer coordinates and covariance are executable state. A deployment
   // restarts this derived preparation inside the same admitted attempt.
   if (state.version !== 1 || state.implementation !== CONNECTED_CAPTURE_IMPLEMENTATION || state.runtime !== Deno.version.v8 ||
     !Number.isSafeInteger(state.room) || state.room < 0 || state.room > pending.rooms.length) {
+    irradianceRepair = undefined;
     return checkpoint({ ...startRoom(0, []), nodes: [] });
+  }
+  // Repair every native room before freezing the first receiver: peer/weather
+  // evidence in an earlier receiver must not change during a later room's pass.
+  if (state.room === 0 && state.phase === "source" && !irradianceRepair?.complete) {
+    const location = homeLocation(snapshot);
+    if (location) {
+      try {
+        const repaired = await advancePlanningIrradianceRepair(db, owner,
+          irradianceRepair ?? { room: 0, after: null, complete: false }, saved.cursor, toAt, location, options.ownedSlice);
+        if (!repaired) return { pending: true };
+        irradianceRepair = repaired.cursor;
+        const warnings = state.warnings.slice();
+        if (repaired.missing) {
+          const missing = repaired.missing;
+          const code = missing.late ? "room_state_boundary_late" : "room_state_boundary_estimate";
+          if (!warnings.some(w => w.code === code && w.scope === missing.room_key)) warnings.push(planningWarning(
+            code, missing.room_key, "Historical solar input is incomplete; planning uses available observations.",
+            "Unknown solar warmth receives no assumed credit. Later received analysis repairs the next capture.", { reason: missing.reason }));
+        }
+        return checkpoint({ ...state, irradiance_repair: irradianceRepair, warnings });
+      } catch (error) {
+        // Optional source acquisition never removes a room or holds the plan.
+        irradianceRepair = { room: 0, after: null, complete: true };
+        return checkpoint({ ...state, irradiance_repair: irradianceRepair, warnings: [...state.warnings,
+          planningWarning("room_state_boundary_estimate", "rooms", "Historical solar input could not be refreshed; planning continues.",
+            "Available room observations and conservative thermal-state estimates remain in use.",
+            { reason: error instanceof Error ? error.message : String(error) })] });
+      }
+    }
+    irradianceRepair = { room: 0, after: null, complete: true };
+    state.irradiance_repair = irradianceRepair;
   }
   // SQL reads the scalar room/phase/row header only. Preserve the complete
   // ordered population and continuation in one lossless opaque packet.

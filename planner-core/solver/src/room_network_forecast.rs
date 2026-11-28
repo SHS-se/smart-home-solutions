@@ -1,5 +1,6 @@
 //! Resumable joint trajectories. Commands are fixed; uncertainty affects physical
 //! temperatures, thermostat latches and electricity together, never a power margin.
+pub mod guidance;
 use crate::room_heating::Plan;
 use crate::room_network::{
     commands, project_minute, Input as NetworkInput, MinuteOutput, NetworkState, Output,
@@ -14,7 +15,8 @@ use shs_planner_models::room_uncertainty::{covariance_root, normal, thermal_nois
 use std::collections::HashMap;
 
 const SETS: usize = 3;
-pub const REVISION: &str = "joint_regime_replicas_philox_v3";
+pub const REVISION: &str = "joint_regime_replicas_philox_v4";
+pub const UPPER_TEMPERATURE_EPS: f64 = 1e-9;
 #[derive(Clone, Deserialize, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Dynamics {
@@ -60,6 +62,21 @@ pub struct Input {
     pub target_trajectories: usize,
     pub max_minute_steps: usize,
     pub work: Option<Work>,
+}
+/// Borrowed physical sampling context; sampling domains cannot alter the capture.
+struct DrawContext<'a> {
+    network: &'a NetworkInput,
+    beliefs: &'a [NodeBelief],
+    seed: [u32; 2],
+}
+impl Input {
+    fn draw_context(&self) -> DrawContext<'_> {
+        DrawContext {
+            network: &self.network,
+            beliefs: &self.beliefs,
+            seed: self.seed,
+        }
+    }
 }
 #[derive(Clone, Deserialize, Serialize)]
 pub struct Replicate {
@@ -165,6 +182,12 @@ pub struct Assessment {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Rejection {
+    UpperTemperature {
+        room: usize,
+        slot: usize,
+        temperature_c: f64,
+        maximum_c: f64,
+    },
     NewMiss {
         room: usize,
     },
@@ -181,6 +204,35 @@ pub enum Rejection {
         no_improvement: bool,
     },
 }
+/// The upper-band comparison is on expected endpoint temperatures. Literal
+/// and mandatory references retain unavoidable heat under identical forcing.
+fn expected_upper_rejection(
+    network: &NetworkInput,
+    means: &[f64],
+    literal_feasible: bool,
+) -> Option<Rejection> {
+    let (slots, rooms, _, stride) = dimensions(network);
+    for (room, input) in network.rooms.iter().enumerate() {
+        for (slot, quarter) in input.input.quarters.iter().enumerate() {
+            let index = (rooms + input.node) * slots + slot;
+            let maximum_c = quarter.maximum_c.max(means[2 * stride + index]);
+            let maximum_c = if literal_feasible {
+                maximum_c.max(means[stride + index])
+            } else {
+                maximum_c
+            };
+            if means[index] > maximum_c + UPPER_TEMPERATURE_EPS {
+                return Some(Rejection::UpperTemperature {
+                    room,
+                    slot,
+                    temperature_c: means[index],
+                    maximum_c,
+                });
+            }
+        }
+    }
+    None
+}
 fn horizon_shortfall_difference(values: &[f64], input: &NetworkInput, room: usize) -> f64 {
     let (slots, rooms, nodes, stride) = dimensions(input);
     (0..slots)
@@ -192,7 +244,7 @@ fn horizon_shortfall_difference(values: &[f64], input: &NetworkInput, room: usiz
 }
 /// The literal comparator owns these deadline predicates. Numerical integration
 /// certifies the same booleans; it never substitutes a shortfall deadband.
-fn deadline_flags(proposed: f64, literal: f64) -> (bool, bool) {
+pub(crate) fn deadline_flags(proposed: f64, literal: f64) -> (bool, bool) {
     (
         proposed > 1e-6 && literal <= 1e-6,
         literal > 1e-6 && proposed <= 1e-6,
@@ -275,6 +327,11 @@ fn assessment(input: &NetworkInput, work: &Work) -> Assessment {
         .iter()
         .map(|value| value / stats.trajectories as f64)
         .collect();
+    if let Some(rejection) = expected_upper_rejection(input, &means, stats.infeasible[1] == 0) {
+        result.proposal_rejection = Some(rejection);
+        result.deadline_resolved = true;
+        return result;
+    }
     for room in 0..rooms {
         let difference = horizon_shortfall_difference(&means, input, room);
         let error = replicate_error(stats, |values| {
@@ -441,10 +498,10 @@ fn initial(input: &NetworkInput) -> NetworkState {
     }
 }
 fn start_path(
-    input: &Input,
+    input: &DrawContext<'_>,
     trajectory: usize,
 ) -> Result<(Path, Option<InitialTrajectory>), String> {
-    let mut state = initial(&input.network);
+    let mut state = initial(input.network);
     let mut hypotheses = Vec::new();
     let mut logs = Vec::new();
     let mut centers = Vec::new();
@@ -647,8 +704,8 @@ fn start_path(
         Ok((path_from_initial(input, initial), pending))
     }
 }
-fn path_from_initial(input: &Input, initial: InitialTrajectory) -> Path {
-    let (_, rooms, nodes, _) = dimensions(&input.network);
+fn path_from_initial(input: &DrawContext<'_>, initial: InitialTrajectory) -> Path {
+    let (_, rooms, nodes, _) = dimensions(input.network);
     let states = vec![initial.state; SETS];
     Path {
         incoming_nodes: initial.incoming_nodes,
@@ -703,7 +760,7 @@ struct InnovationAdvance {
     work: usize,
 }
 fn innovations(
-    input: &Input,
+    input: &DrawContext<'_>,
     path: &mut Path,
     trajectory: usize,
     slot: usize,
@@ -839,22 +896,10 @@ fn finish_quarter(input: &Input, path: &mut Path, slot: usize, work: &mut Work) 
         }
         for j in 0..rooms {
             let room = &input.network.rooms[j];
-            let q = &room.input.quarters[slot];
             let temperature = path.states[set].temperatures[room.node];
-            // Full-prefix reference paths retain initial heat and common
-            // innovations. Extra optimized heat may arrive later or through a
-            // neighbour, even when this quarter's own command is OFF. Literal
-            // whole-quarter heat remains the comfort baseline: rejecting it for
-            // ordinary overshoot would substitute all-OFF and worsen comfort.
-            if path.feasible[set]
-                && temperature
-                    > q.maximum_c
-                        .max(path.states[1].temperatures[room.node])
-                        .max(path.states[2].temperatures[room.node])
-                        + 1e-9
-            {
-                path.feasible[set] = false;
-            }
+            // User-approved expected-temperature policy is evaluated only after
+            // probability-weighted trajectories are combined. Electrical
+            // feasibility remains pathwise; a thermal tail is not a veto.
             add_value(
                 work,
                 set * stride + j * slots + slot,
@@ -1057,7 +1102,7 @@ fn run(
                 };
                 input.beliefs = beliefs;
             }
-            let (path, pending) = start_path(&input, trajectory)?;
+            let (path, pending) = start_path(&input.draw_context(), trajectory)?;
             work.path = Some(path);
             work.pending = pending;
         }
@@ -1077,7 +1122,7 @@ fn run(
                 minute: prepared,
                 work: reset_work,
             } = innovations(
-                &input,
+                &input.draw_context(),
                 &mut path,
                 global_draw(work.replica, work.statistics.trajectories)?,
                 slot,
@@ -1196,7 +1241,7 @@ fn run(
                 finish_path(&mut work, path);
                 work.slot = 0;
                 if let Some(pending) = work.pending.take() {
-                    work.path = Some(path_from_initial(&input, pending));
+                    work.path = Some(path_from_initial(&input.draw_context(), pending));
                 }
             } else {
                 path.starts = path.states.clone();
@@ -1237,6 +1282,8 @@ pub fn choose(network: &NetworkInput, work: &Work) -> Result<Output, String> {
         return Err("Joint forecast has no complete numerical result".into());
     }
     let means: Vec<_> = work.statistics.total.iter().map(|v| v / count).collect();
+    let expected_upper_ok =
+        expected_upper_rejection(network, &means, work.statistics.infeasible[1] == 0).is_none();
     let mut dominates = true;
     for room in 0..rooms {
         if horizon_shortfall_difference(&means, network, room) > 1e-8 {
@@ -1267,19 +1314,21 @@ pub fn choose(network: &NetworkInput, work: &Work) -> Result<Output, String> {
             dominates = false;
         }
     }
-    let selected =
-        if work.statistics.infeasible[0] == 0 && (work.statistics.infeasible[1] > 0 || dominates) {
-            0
-        } else if work.statistics.infeasible[1] == 0 {
-            1
-        } else if work.statistics.infeasible[2] == 0 {
-            2
-        } else {
-            return Err(
-                "Joint room feasible incumbent is inconsistent with its mandatory counterfactual"
-                    .into(),
-            );
-        };
+    let selected = if work.statistics.infeasible[0] == 0
+        && expected_upper_ok
+        && (work.statistics.infeasible[1] > 0 || dominates)
+    {
+        0
+    } else if work.statistics.infeasible[1] == 0 {
+        1
+    } else if work.statistics.infeasible[2] == 0 {
+        2
+    } else {
+        return Err(
+            "Joint room feasible incumbent is inconsistent with its mandatory counterfactual"
+                .into(),
+        );
+    };
     let commands = network
         .accepted
         .clone()
@@ -1358,6 +1407,7 @@ pub fn choose(network: &NetworkInput, work: &Work) -> Result<Output, String> {
         })
         .collect();
     Ok(Output {
+        selection: ["proposal", "literal", "mandatory"][selected].into(),
         plans,
         temperature_c: temperatures,
         mean_temperature_c: mean_temperature,
@@ -1430,6 +1480,34 @@ struct ReplicaProvider {
     headers: Vec<NodeHeader>,
     replica: usize,
     selected: HashMap<(usize, usize), Hypothesis>,
+}
+impl ReplicaProvider {
+    fn new(
+        headers: Vec<NodeHeader>,
+        replica: usize,
+        records: Vec<SelectedHypothesis>,
+    ) -> Result<Self, String> {
+        let mut selected = HashMap::new();
+        for record in records {
+            if record.node >= headers.len() || record.index >= headers[record.node].count {
+                return Err("Selected hypothesis is outside catalog".into());
+            }
+            let hypothesis: Hypothesis = serde_json::from_str(&record.json)
+                .map_err(|e| format!("Invalid selected hypothesis: {e}"))?;
+            validate_hypothesis(&hypothesis)?;
+            if selected
+                .insert((record.node, record.index), hypothesis)
+                .is_some()
+            {
+                return Err("Duplicate selected hypothesis record".into());
+            }
+        }
+        Ok(Self {
+            headers,
+            replica,
+            selected,
+        })
+    }
 }
 fn global_draw(replica: Option<usize>, local: usize) -> Result<usize, String> {
     let draw = match replica {
@@ -1736,28 +1814,8 @@ fn replica_advance(
     if input.node_headers.iter().all(|h| h.deterministic) && input.replica != 0 {
         return Err("Deterministic forecast belongs to replica zero".into());
     }
-    let mut selected = HashMap::new();
-    for record in input.selected_hypotheses {
-        if record.node >= input.node_headers.len()
-            || record.index >= input.node_headers[record.node].count
-        {
-            return Err("Selected hypothesis is outside catalog".into());
-        }
-        let hypothesis: Hypothesis = serde_json::from_str(&record.json)
-            .map_err(|e| format!("Invalid selected hypothesis: {e}"))?;
-        validate_hypothesis(&hypothesis)?;
-        if selected
-            .insert((record.node, record.index), hypothesis)
-            .is_some()
-        {
-            return Err("Duplicate selected hypothesis record".into());
-        }
-    }
-    let provider = ReplicaProvider {
-        headers: input.node_headers,
-        replica: input.replica,
-        selected,
-    };
+    let provider =
+        ReplicaProvider::new(input.node_headers, input.replica, input.selected_hypotheses)?;
     let deadline = input
         .max_elapsed_ms
         .map(|ms| move || elapsed_ms() >= f64::from(ms));
@@ -1914,7 +1972,7 @@ pub fn select_json(bytes: &[u8]) -> Vec<u8> {
     api(bytes, select)
 }
 #[cfg(target_arch = "wasm32")]
-fn slice_clock() -> impl Fn() -> f64 {
+pub(crate) fn slice_clock() -> impl Fn() -> f64 {
     #[link(wasm_import_module = "shs_clock")]
     extern "C" {
         fn monotonic_ms() -> f64;
@@ -1924,7 +1982,7 @@ fn slice_clock() -> impl Fn() -> f64 {
     move || unsafe { monotonic_ms() - started }
 }
 #[cfg(not(target_arch = "wasm32"))]
-fn slice_clock() -> impl Fn() -> f64 {
+pub(crate) fn slice_clock() -> impl Fn() -> f64 {
     let started = std::time::Instant::now();
     move || started.elapsed().as_secs_f64() * 1000.
 }

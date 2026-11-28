@@ -13,6 +13,7 @@ import { connectedForecastTarget, type NativeRoomNetworkNodeHeader, type NativeR
   type NativeRoomNetworkReplicaWork, type NativeRoomNetworkSelectedHypothesis } from "./room-network-contract.ts";
 import { OWNED_PLANNING_REVISION, type OwnedPlanningAction, type OwnedPlanningDispatch,
   type OwnedPlanningOwner, type OwnedPlanningResponse } from "./owned-planning-contract.ts";
+import { advanceRoomRepair, roomRepairCertificate, completeRoomRepairCertificate, roomRepairSummary, type RoomRepairWork, type RoomSearchPage } from "./room-network-repair.ts";
 import { hashOwnedSnapshot, type OwnedSnapshotHashHeader } from "./owned-snapshot-hash.ts";
 import { RULES_MODEL_VERSION } from "./rules-planner-identity.ts";
 import { PlanningError } from "./planning-errors.ts";
@@ -29,7 +30,7 @@ interface Stage extends OwnedPlanningResponse {
   slice_fence?: number; customer_id: string; identity: string | null;
   catalog_next: number; node_count: number; input?: CapturedRulesInput;
   use_admitted_input?: boolean; model_version?: string; capture_input_packet?: string | null;
-  qualified?: string | null;
+  qualified?: string | null; repair_work?: string | null; catalog_identity?: string | null;
   proposal_network?: ConnectedRoomProposalNetwork; forecast?: ConnectedRoomForecastIdentity;
   catalog_source?: { key: string; node: ConnectedRoomPlanningNode | null };
   payload: string | null; context: string | null; header: string | null;
@@ -64,7 +65,7 @@ async function advanceOwnedPlanningAction(db: ModelDatabase, owner: OwnedPlannin
   const rpc = async <T>(name: string, args: Record<string, unknown> = {}): Promise<T> => {
     const { data, error } = await db.rpc(name, { ...scope, ...args });
     if (error) {
-      if (name === "read_energy_forecast_records" && error.message.includes("Missing forecast catalog record")) {
+      if (["read_energy_forecast_records", "read_energy_room_guidance_records", "read_energy_room_search_pages"].includes(name) && /Missing (forecast catalog record|derived room search page)/.test(error.message)) {
         throw new OwnedPlanningArtifactError("Missing derived forecast catalog record");
       }
       throw new Error(`${name}: ${error.message}`);
@@ -96,9 +97,10 @@ async function advanceOwnedPlanningAction(db: ModelDatabase, owner: OwnedPlannin
     }
     const advanced = planner.roomNetworkReplicaAdvance({ ...header, identity: saved.identity, replica: action.replica,
       target_local_draws: saved.target_local_draws,
-      // Two sibling actions can share an isolate. Yield at a durable boundary
-      // with time left for the second action and checkpoint compression.
-      max_elapsed_ms: 150, max_work: 131072,
+      // Sibling actions share cumulative isolate CPU. Reserve headroom for
+      // decoding, encoding and checkpoints even when four actions overlap;
+      // this changes request partitions, never trajectories or their arithmetic.
+      max_elapsed_ms: 125, max_work: 131072,
       work, selected_hypotheses: hypotheses }, trace);
     const dispatch = await rpc<OwnedPlanningDispatch | null>("checkpoint_energy_forecast_replica", {
       p_replica: action.replica, p_slice_fence: saved.slice_fence, p_cursor: saved.cursor,
@@ -173,19 +175,49 @@ async function advanceOwnedPlanningAction(db: ModelDatabase, owner: OwnedPlannin
     const pages = encodeForecastCatalogPages(belief.hypotheses).map(page => ({ ...page, bytes: ownedPlanningBase64(page.bytes) }));
     const complete = saved.catalog_next + 1 === saved.node_count;
     const deterministic = complete && header.node_headers.every(node => node.deterministic);
-    return await checkpoint({ phase: complete ? "integrate" : "catalog", node: saved.catalog_next,
+    return await checkpoint({ phase: complete ? "search" : "catalog", node: saved.catalog_next,
       count: belief.hypotheses.length, pages, identity_before_records: framing.slice(0, start), identity_after_records: framing.slice(start),
-      header: await packOwnedPlanningValue(header),
-      ...(complete ? { replica_count: deterministic ? 1 : 4, target: deterministic ? 1 : header.target } : {}) });
+      header: await packOwnedPlanningValue({ ...header, target: deterministic ? 1 : header.target }) });
+  }
+  if (phase === "search") {
+    if (!saved.catalog_identity) throw new OwnedPlanningArtifactError("Missing room search catalog identity");
+    const header = await unpackOwnedPlanningValue<Header>(saved.header!);
+    const work = saved.repair_work ? await unpackOwnedPlanningValue<RoomRepairWork>(saved.repair_work) : undefined;
+    let pages: RoomSearchPage[] = [];
+    let hypotheses: NativeRoomNetworkSelectedHypothesis[] = [];
+    const guard = { p_cursor: saved.dispatch.cursor, p_slice_fence: saved.slice_fence, p_identity: saved.catalog_identity };
+    if (work?.requests.length) {
+      const packets = await rpc<Array<{ key: string; packet: string }> | null>("read_energy_room_search_pages", { ...guard, p_keys: work.requests });
+      if (!packets) return { dispatch: null };
+      pages = await Promise.all(packets.map(async page => ({ key: page.key, value: await unpackOwnedPlanningValue(page.packet) })));
+    }
+    if (work?.hypotheses.length) {
+      const selected = await rpc<NativeRoomNetworkSelectedHypothesis[] | null>("read_energy_room_guidance_records", { ...guard, p_records: work.hypotheses });
+      if (!selected) return { dispatch: null };
+      hypotheses = selected;
+    }
+    const next = advanceRoomRepair(header, saved.catalog_identity, work, pages, hypotheses, trace);
+    const search_pages = await Promise.all(next.put_pages.map(async page => ({ key: page.key, packet: await packOwnedPlanningValue(page.value) })));
+    const repair_work = await packOwnedPlanningValue(next.work);
+    if (next.work.phase === "certify") {
+      const certificate = roomRepairCertificate(header, next.work);
+      return await checkpoint({ phase: "integrate", identity: certificate.identity,
+        header: await packOwnedPlanningValue(certificate), repair_work, search_pages,
+        replica_count: header.node_headers.every(node => node.deterministic) ? 1 : 4, target: header.target });
+    }
+    return await checkpoint({ phase: "search", repair_work, search_pages });
   }
   if (phase === "qualify") {
     if (saved.qualified == null) {
       const result = await qualifyOwnedRoomForecast(saved, trace);
-      return await checkpoint({ phase: "qualify", qualified: await packOwnedPlanningValue(result) });
+      if (!saved.repair_work) throw new OwnedPlanningArtifactError("Missing frozen room candidate lifecycle");
+      const work = completeRoomRepairCertificate(await unpackOwnedPlanningValue<RoomRepairWork>(saved.repair_work), result);
+      if (work.phase !== "complete") return await checkpoint({ phase: "search", repair_work: await packOwnedPlanningValue(work) });
+      return await checkpoint({ phase: "qualify", qualified: await packOwnedPlanningValue(work.result), repair_work: await packOwnedPlanningValue(work) });
     }
     const qualified = await unpackOwnedPlanningValue<QualifiedForecast>(saved.qualified);
     const context = await unpackOwnedPlanningValue<Context>(saved.context!);
-    const prepared = applyCapturedConnectedForecast(saved.input!, context.progress, context.forecast, qualified.output, qualified.counts, trace);
+    const prepared = applyCapturedConnectedForecast(saved.input!, context.progress, context.forecast, qualified.output, qualified.counts, trace, saved.repair_work ? roomRepairSummary(await unpackOwnedPlanningValue<RoomRepairWork>(saved.repair_work)) : undefined);
     return await checkpoint({ phase: "solve", forecast_counts: resolvedForecastCounts(saved.forecast, prepared.rooms.network_forecast), payload: await packOwnedPlanningValue(prepared) });
   }
   if (phase === "solve") {

@@ -1931,6 +1931,8 @@ async function completedCaptureDatabase() {
   await db.exec(await migration('20261127121000_owned_planning_room_projections'));
   await db.exec(await migration('20261127122000_stream_owned_snapshot_hash'));
   await db.exec(await migration('20261128011000_bound_planning_capture_handoff'));
+  await db.exec('ALTER TABLE private.energy_planning_runtime ADD COLUMN IF NOT EXISTS capture_input_packet bytea');
+  await db.exec(await migration('20261128144000_owned_room_search'));
   return db;
 }
 
@@ -1975,7 +1977,7 @@ Deno.test('owned SQL worker publishes immutable completed arguments and download
       if (!String(url).includes('/rpc/')) return Response.json([]);
       calls.push(name); bytes.db_request+=new TextEncoder().encode(String(init?.body??'')).length;
       if(name==='publish_energy_planning_job') publication=body;
-      if(name==='read_energy_forecast_records') catalogIdentity=body.p_identity;
+      if(name==='read_energy_room_guidance_records') catalogIdentity=body.p_identity;
       if(name==='checkpoint_energy_owned_planning_stage') {
         const update=body.p_update;
         const progress=update.phase==='prepare'&&update.payload ? await unpackOwnedPlanningValue<{forecast_pending?:true;next_room:number}>(update.payload) : null;

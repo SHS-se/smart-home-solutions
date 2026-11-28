@@ -12,6 +12,7 @@ mod policy;
 pub mod room_heating;
 pub mod room_network;
 pub mod room_network_forecast;
+pub mod room_network_search;
 mod room_policy;
 mod witnesses;
 use serde::{Deserialize, Serialize};
@@ -715,6 +716,26 @@ pub unsafe extern "C" fn planner_complete(pointer: *const u8, length: usize) -> 
         Err(issue) => CompletionOutcome::Failed { issue },
     };
     let output = serde_json::to_vec(&outcome).expect("finite completed projection");
+    let length = output.len() as u64;
+    let pointer = Box::into_raw(output.into_boxed_slice()) as *mut u8 as usize as u64;
+    (length << 32) | pointer
+}
+
+/// # Safety
+/// Input must name a live initialized allocation. Caller owns both buffers.
+#[no_mangle]
+pub unsafe extern "C" fn planner_room_guidance(pointer: *const u8, length: usize) -> u64 {
+    let output =
+        room_network_forecast::guidance::advance_json(std::slice::from_raw_parts(pointer, length));
+    let length = output.len() as u64;
+    let pointer = Box::into_raw(output.into_boxed_slice()) as *mut u8 as usize as u64;
+    (length << 32) | pointer
+}
+/// # Safety
+/// Input must name a live initialized allocation. Caller owns both buffers.
+#[no_mangle]
+pub unsafe extern "C" fn planner_room_search(pointer: *const u8, length: usize) -> u64 {
+    let output = room_network_search::window_json(std::slice::from_raw_parts(pointer, length));
     let length = output.len() as u64;
     let pointer = Box::into_raw(output.into_boxed_slice()) as *mut u8 as usize as u64;
     (length << 32) | pointer

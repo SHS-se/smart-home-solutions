@@ -8,9 +8,15 @@ observations may describe the accepted model's fixed training window; they are
 not asserted to be the immutable original fit inputs. Diagnostic reads never
 publish a fit or restart learning.
 
-Optimized room commands must not add upper-comfort overheating beyond the full
-literal or mandatory-reference trajectory under the same initial state, weather,
+User requirement, 28 November 2026 (expected-temperature decision): apply the
+upper-comfort comparison to probability-weighted expected interval-end room
+temperatures. Compare with the configured upper band and the full expected
+literal/mandatory reference trajectories under the same initial state, weather,
 exchange and innovations, including delayed and neighbour-transferred heat.
+An individual sampled thermal trajectory does not veto the complete schedule.
+Electrical checks remain pathwise, and expected positive-part cold exposure,
+deadline, cost and held-command protections remain unchanged. This supersedes
+the earlier path-by-path upper-temperature veto; uncertainty remains diagnostic.
 Ordinary whole-quarter literal heat remains the comfort baseline; an upper-band
 check must not replace it with all-OFF and worsen total comfort. A cheaper or
 equal-price proposal must preserve already-satisfied quarters just as a costlier

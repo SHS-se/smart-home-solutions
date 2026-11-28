@@ -5,6 +5,8 @@ import { captureRulesPlanningInput, type CapturedRulesInput } from "../supabase/
 import { prepareCapturedRoomProposals } from "../supabase/functions/_shared/rules-planning-execution.ts";
 import { resolveRulePolicy } from "../supabase/functions/_shared/planner-wasm/rule-policy.ts";
 import { nativePlanner } from "../supabase/functions/_shared/planner-wasm/runtime.ts";
+import { createWasmPlanner } from "../supabase/functions/_shared/planner-wasm/core.ts";
+import { SOLVER_BASE64 } from "../supabase/functions/_shared/planner-wasm/solver-bytes.ts";
 import {
   packOwnedPlanningValue,
   unpackOwnedPlanningValue,
@@ -21,6 +23,7 @@ import type { ConnectedRoomResponse } from "../supabase/functions/_shared/planne
 import { projectedPlanningNetwork } from "../supabase/functions/_shared/room-network.fixture.ts";
 import { applyConnectedRoomCapture } from "../supabase/functions/_shared/room-model-capture.ts";
 import type { ConnectedRoomForecastRequest } from "../supabase/functions/_shared/rules-connected-room-services.ts";
+import { advanceRoomRepair, beginRoomRepair, type RoomRepairHeader, type RoomRepairWork, type RoomSearchPage } from "../supabase/functions/_shared/room-network-repair.ts";
 
 export const CONNECTED_REPLICA_CPU_PHASES = [
   "catalog",
@@ -29,6 +32,13 @@ export const CONNECTED_REPLICA_CPU_PHASES = [
   "qualify",
   "finish",
   "apply",
+  "guidance-initial",
+  "guidance-resumed",
+  "search-initial",
+  "search-resumed",
+  "search-late",
+  "guidance-stiff",
+  "search-stiff",
 ] as const;
 export type ConnectedReplicaCpuPhase =
   typeof CONNECTED_REPLICA_CPU_PHASES[number];
@@ -43,6 +53,92 @@ export interface ConnectedReplicaCpuFixture {
   subsequent?: Record<string, unknown>;
   siblingCheckpoints?: Array<{ cursor: number; work: string }>;
   hypotheses: NativeRoomNetworkHypothesis[][];
+  search_pages?: Array<{key: string; packet: string}>;
+}
+
+/** Immutable operators and production checkpoints are generated before timed
+ * processes. Actual workers still decode only their requested pages, run the
+ * native owner, compress emitted pages and serialize the fenced checkpoint. */
+async function repairCpuFixtures(input: ConnectedRoomForecastRequest["nativeInput"]) {
+  assertEquals(input.network.nodes.length,15,"guidance/search CPU cases retain the complete widest public network");
+  assertEquals(input.network.hours.length,288,"guidance/search CPU cases retain the full72-hour horizon");
+  const planner=nativePlanner(), header:RoomRepairHeader={network:input.network,
+    node_headers:input.beliefs.map(b=>planner.roomNetworkHeader({belief:b})),seed:input.seed,target:64};
+  const hypotheses=input.beliefs.map(b=>b.hypotheses), pages=new Map<string,unknown>();
+  const selected=(work:RoomRepairWork)=>work.hypotheses.map(({node,index})=>({node,index,json:JSON.stringify(hypotheses[node][index])}));
+  const loaded=(work:RoomRepairWork):RoomSearchPage[]=>work.requests.map(key=>{
+    assert(pages.has(key),`synthetic repair page exists: ${key}`);return {key,value:pages.get(key)};
+  });
+  const advance=(work?:RoomRepairWork)=>{
+    const next=advanceRoomRepair(header,input.identity,work,work?loaded(work):[],work?selected(work):[]);
+    for(const page of next.put_pages)pages.set(page.key,page.value);
+    return next.work;
+  };
+  let work=advance();
+  assert(work.phase==="guidance"&&work.hypotheses.length>0,"cold guidance pays selected-posterior decoding");
+  const initial=structuredClone(work);
+  work=advance(work);
+  assert(work.guidance?.path,"resumed guidance retains sampled rates, covariance and its active minute state");
+  const resumed=structuredClone(work);
+  while(work.phase==="guidance")work=advance(work);
+  assertEquals(work.phase,"search");
+  assertEquals(work.catalog?.scenarios.length,8,"all four guidance draws and both conditional strata remain in the fixture");
+  work=advance(work);
+  assert(work.requests.length>0,"cold search loads actual immutable operator pages");
+  const searchInitial=structuredClone(work);
+  // Resume a real reverse-sensitivity pass with populated adjoints/gradients.
+  // Queued coupled relief shares this sweep with ordinary cost sensitivities.
+  // Use an actual populated numerical continuation, not just an outer cursor.
+  const reverse=["backward","variant_backward"];
+  for(let step=0;step<10000;step++) {
+    if(reverse.includes(String(work.search?.phase))&&Number(work.search?.slot)<input.network.hours.length-1)break;
+    work=advance(work);
+    assert(work.phase==="search","synthetic repair reaches a reverse-sensitivity pass before completion");
+  }
+  assert(reverse.includes(String(work.search?.phase)));
+  const searchResumed=structuredClone(work);
+  // Include real late checkpoint/memo/agenda transport, not only the initially
+  // empty search ledger. Keep the largest actual checkpoint encountered while
+  // spending the ordinary evaluation allowance; no synthetic state padding.
+  let largest=structuredClone(work),largestBytes=JSON.stringify(work).length;
+  for(let step=0;step<10000;step++) {
+    const bytes=JSON.stringify(work).length;
+    const phase=String(work.search?.phase);
+    const active=work.search?.batch_active;
+    const numerical=reverse.includes(phase)||phase==="replay"||
+      phase==="trial"&&work.search?.batch_started===true&&
+      Array.isArray(active)&&active.some(Boolean);
+    if(numerical&&bytes>largestBytes){largest=structuredClone(work);largestBytes=bytes;}
+    work=advance(work);
+    if(work.phase!=="search")break;
+    assert(step<9999,"synthetic late search makes finite numerical progress");
+  }
+  const encode=async(phase:ConnectedReplicaCpuPhase,value:RoomRepairWork):Promise<ConnectedReplicaCpuFixture>=>{
+    value=structuredClone(value);
+    if(value.phase==="search") {
+      // The producer's instance has a warm immutable-operator cache. Ask an
+      // independent cold instance which exact pages its next slice requires;
+      // otherwise the measured child could only report cache misses, doing no
+      // thermal work despite advancing the outer orchestration cursor.
+      assert(value.search&&value.catalog);
+      const cold=createWasmPlanner(Uint8Array.from(atob(SOLVER_BASE64),c=>c.charCodeAt(0)),()=>0);
+      const needed=cold.roomNetworkSearch({network:input.network,catalog:value.catalog,work:value.search,pages:[],max_work:8});
+      assertEquals(needed.work.cursor,value.search.cursor,"cold page discovery performs no numerical work");
+      assert(needed.requests.some(key=>key.includes("/guidance/")),"cold fixture includes requested thermal operators");
+      value.requests=needed.requests;
+    }
+    return {
+      phase,hypotheses,search_pages:await Promise.all(value.requests.map(async key=>{
+        assert(pages.has(key),`cold CPU operator/reference page exists: ${key}`);
+        return {key,packet:await packOwnedPlanningValue(pages.get(key))};
+      })),
+      saved:{dispatch:{phase:"search",cursor:value.cursor,target:64,round:0,replicas:[]},slice_fence:1,
+        identity:input.identity,catalog_identity:input.identity,header:await packOwnedPlanningValue(header),repair_work:await packOwnedPlanningValue(value)},
+    };
+  };
+  return {initial:await encode("guidance-initial",initial),resumed:await encode("guidance-resumed",resumed),
+    searchInitial:await encode("search-initial",searchInitial),searchResumed:await encode("search-resumed",searchResumed),
+    searchLate:await encode("search-late",largest)};
 }
 /** All ordered prepare stages, encoded before the measured cold workers. */
 async function preparationFixtures(stiff: boolean, wide: boolean) {
@@ -348,15 +444,31 @@ export async function connectedReplicaCpuInputs(): Promise<
   const {trajectories,replayed_paths,replicates} = merged.statistics;
   const qualified = {output:planner.roomNetworkFinalize({network:input.network,work:merged.work}),
     counts:{trajectories,replayed_paths,replicates:replicates.map(({trajectories}) => ({trajectories}))}};
+  const repair:RoomRepairWork={...beginRoomRepair(input.identity),phase:"certify",
+    candidates:[{plans:input.network.accepted!,objective:0,trajectory_prefix:"synthetic-cpu"}],
+    witness:{attempted:0,rejected_electrical:0,rejected_nominal_upper:0,accepted_improvements:0,remaining_cold_degree_hours:0,allowance_exhausted:false}};
+  fixtures.qualify!.repair_work=await packOwnedPlanningValue(repair);
+  fixtures.finish!.repair_work=await packOwnedPlanningValue(repair);
   fixtures.apply = {dispatch:{...dispatch,phase:"qualify"},slice_fence:1,identity:input.identity,
-    input:{...capture,snapshot},forecast:room_network!.forecast,context:contextBytes,qualified:await packOwnedPlanningValue(qualified)};
+    input:{...capture,snapshot},forecast:room_network!.forecast,context:contextBytes,qualified:await packOwnedPlanningValue(qualified),
+    repair_work:await packOwnedPlanningValue({...repair,phase:"complete",result:qualified})};
+  const guidance=await repairCpuFixtures(input);
+  const stiffPrepared=await preparationFixtures(true,true);
+  const stiffGuidance=await repairCpuFixtures(stiffPrepared.next.forecast!.nativeInput);
+  const searchFixtures:Partial<Record<ConnectedReplicaCpuPhase,ConnectedReplicaCpuFixture>>={
+    "guidance-initial":guidance.initial,"guidance-resumed":guidance.resumed,
+    "search-initial":guidance.searchInitial,"search-resumed":guidance.searchResumed,
+    "search-late":guidance.searchLate,
+    "guidance-stiff":{...stiffGuidance.resumed,phase:"guidance-stiff"},
+    "search-stiff":{...stiffGuidance.searchResumed,phase:"search-stiff"},
+  };
   return Object.fromEntries(
     CONNECTED_REPLICA_CPU_PHASES.map(
       (phase) => [
         phase,
         new TextEncoder().encode(
           JSON.stringify(
-            {
+            searchFixtures[phase] ?? {
               phase,
               saved: fixtures[phase]!,
               hypotheses: input.beliefs.map((b) => b.hypotheses),
@@ -410,6 +522,14 @@ export function connectedReplicaCpuReplay(fixture: ConnectedReplicaCpuFixture, r
       ) {
         checkpoint = args;
         data = fixture.saved.dispatch;
+      } else if(name==="read_energy_room_guidance_records") {
+        assertEquals(args.p_identity,fixture.saved.catalog_identity);
+        data=(args.p_records as Array<{node:number;index:number}>).map(({node,index})=>({node,index,json:JSON.stringify(fixture.hypotheses[node][index])}));
+      } else if(name==="read_energy_room_search_pages") {
+        assertEquals(args.p_identity,fixture.saved.catalog_identity);
+        data=(args.p_keys as string[]).map(key=>{
+          const page=fixture.search_pages?.find(page=>page.key===key);assert(page,`CPU worker loads requested page ${key}`);return page;
+        });
       } else throw new Error(`Unexpected owned CPU RPC ${name}`);
       const raw = JSON.stringify(data);
       responseBytes += raw.length;
@@ -463,6 +583,25 @@ export function connectedReplicaCpuReplay(fixture: ConnectedReplicaCpuFixture, r
             state.temperatures.length > 0 &&
             state.temperatures.every(Number.isFinite)
           ));
+        }
+      } else if(fixture.phase.startsWith("guidance-")||fixture.phase.startsWith("search-")) {
+        const update=checkpoint.p_update as {phase:string;repair_work:string;search_pages?:Array<{key:string;packet:string}>};
+        if(fixture.phase==="search-late")assert(["search","integrate"].includes(update.phase));
+        else assertEquals(update.phase,"search");
+        const previous=await unpackOwnedPlanningValue<RoomRepairWork>(fixture.saved.repair_work as string);
+        const next=await unpackOwnedPlanningValue<RoomRepairWork>(update.repair_work);
+        assert(next.cursor>previous.cursor,"actual owned numerical slice makes durable progress");
+        assert(!JSON.stringify(next).includes('"operators"'),"operator matrices never return in the mutable checkpoint");
+        if(fixture.phase.startsWith("search-")) {
+          assert((fixture.search_pages?.length??0)>0,"timed search includes compressed page decode");
+          assert(previous.search&&(next.search&&next.search.cursor>previous.search.cursor||
+            fixture.phase==="search-late"&&next.phase==="certify"&&next.candidates.length>0),
+            "cold owned search advances the numerical cursor, not only a page request");
+        }
+        if(fixture.phase.startsWith("guidance-")) {
+          assert((update.search_pages?.length??0)>0,"timed guidance includes operator serialization/compression/checkpoint");
+          assert(next.guidance&&previous.guidance&&next.guidance.cursor>previous.guidance.cursor,
+            "cold owned guidance advances the sampled physical path");
         }
       } else if (fixture.phase === "prepare") {
         const update = checkpoint.p_update as {
