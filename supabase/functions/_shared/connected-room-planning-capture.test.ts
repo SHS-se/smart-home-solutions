@@ -15,6 +15,7 @@ import { RULES_PLANNING_PROTOCOL } from "./rules-planning-client.ts";
 import { handleEnergyPlanningStep } from "./energy-planning-worker.ts";
 import type { CapturedRulesInput } from "./rules-planning-capture.ts";
 import { RULES_MODEL_VERSION } from "./rules-planner-identity.ts";
+import { retainConnectedInferenceStep } from "./connected-inference-checkpoints.ts";
 
 const transport = { requests:0, request_bytes:0, response_bytes:0, db_request_bytes:0, db_response_bytes:0,
   checkpoint_bytes:0, max_request_bytes:0 };
@@ -35,7 +36,7 @@ async function advanceConnectedPlanningCapture(db: ModelDatabase, owner: Connect
     headers:{"x-shs-planning-secret":"synthetic-secret","x-request-id":"synthetic-capture"},body:request}),
     "synthetic-secret",()=>({async rpc(name,args){
       const sent=bytes({name,args});transport.db_request_bytes+=sent;
-      if(name.startsWith("checkpoint_")||name.startsWith("save_energy_connected_inference"))transport.checkpoint_bytes+=sent;
+      if(name.startsWith("checkpoint_")||name==="save_energy_connected_prefix")transport.checkpoint_bytes+=sent;
       let result;
       if(name==="load_energy_owned_planning_stage") {
         assertEquals({home:args.p_home_id,job:args.p_job_id,fence:args.p_fence},{home:owner.home_id,job:owner.job_id,fence:owner.fence});
@@ -126,23 +127,29 @@ Deno.test("staged planning freezes bounded source blocks and completes through a
           source_revision: 1, next: from >= Date.parse(String(args.p_to)) ? null : {
             from_at: new Date(from).toISOString(), to_at: new Date(Math.min(Date.parse(String(args.p_to)), from + 10 * 86400_000)).toISOString() } }; break;
       }
-      case "load_energy_connected_inference": {
-        const cached = (inference.get(Number(args.p_room)) ?? []).filter(c => c.identity === args.p_identity);
-        if (args.p_through_at) {
-          const chosen = cached.find(c => c.through_at === args.p_through_at);
-          const full = numeric as { capture: string; sha256: string; from_at: string };
-          const rows = await decodeRoomResponseFitCapture(full.capture, full.from_at, full.sha256);
-          data = chosen ? { ...chosen, current_prefix_sha256: (await encodeRoomResponseFitCapture(rows.slice(0, Number(chosen.row_count)), full.from_at)).sha256 } : null;
-        } else data = cached.toSorted((a, b) => Date.parse(String(b.through_at)) - Date.parse(String(a.through_at)));
+      case "select_energy_connected_inference": {
+        const cached = (inference.get(Number(args.p_room)) ?? []).filter(c => c.identity === args.p_identity && Number(c.row_count)>Number(args.p_after_row))
+          .toSorted((a,b)=>Date.parse(String(b.through_at))-Date.parse(String(a.through_at)));
+        const full = numeric as { capture: string; sha256: string; from_at: string };
+        const rows = await decodeRoomResponseFitCapture(full.capture, full.from_at, full.sha256);
+        let prefix:Record<string,unknown>|null=null,checked=0;
+        for(const c of cached){
+          checked++;
+          if(Number(c.row_count)<=rows.length && c.numeric_sha256===(await encodeRoomResponseFitCapture(rows.slice(0,Number(c.row_count)),full.from_at)).sha256){prefix=c;break;}
+        }
+        data={prefix,candidates_checked:checked};
         break;
       }
-      case "save_energy_connected_inference": {
+      case "save_energy_connected_prefix": {
         const room = Number(args.p_room), old = inference.get(room) ?? [];
         const full = numeric as { capture: string; sha256: string; from_at: string };
         const rows = await decodeRoomResponseFitCapture(full.capture, full.from_at, full.sha256);
         const digest = (await encodeRoomResponseFitCapture(rows.slice(0, Number(args.p_row_count)), full.from_at)).sha256;
-        inference.set(room, [...old.filter(c => c.boundary && c.through_at !== args.p_through_at), { through_at: args.p_through_at, row_count: args.p_row_count,
-          numeric_sha256: digest, belief: args.p_belief, boundary: args.p_block_boundary, identity: args.p_identity }]); data = true; break;
+        const latest=Math.floor((Number(state?.observed_through_ms)-Date.parse(full.from_at))/86400_000);
+        inference.set(room, [...old.filter(c => c.identity===args.p_identity && c.through_at!==args.p_through_at &&
+          (c.anchor || c.step!==null && retainConnectedInferenceStep(Number(c.step),latest))),
+          {through_at:args.p_through_at,row_count:args.p_row_count,numeric_sha256:digest,belief:args.p_belief,
+            anchor:args.p_anchor,step:args.p_step,identity:args.p_identity}]); data = true; break;
       }
       case "get_energy_room_operation_facts": data = []; break;
       case "get_energy_room_thermal_interval_capture": {
@@ -191,12 +198,17 @@ Deno.test("staged planning freezes bounded source blocks and completes through a
         'persisted posterior stops at received rows, not the long unobserved plan tail');
       }
       passes++;
-      if (passes === 4) {
-        assertEquals(starts, [0, 504, 240, 504], 'a newly accepted fit carries its qualified process prefix into the first plan');
+      if (passes === 5) {
+        assertEquals(starts, [0, 504, 240, 456, 504], 'a newly accepted fit carries its qualified process prefix into the first plan');
         return;
       }
       if (passes === 3) {
         assertEquals(starts, [0, 504, 240], 'exact prefix resumes; a historical correction replays from a compatible origin');
+        raw[19*24+12].room_temperature_c! += .2;
+        raw[19*24+12].probe_evidence![0].mean! += .2;
+      }
+      if (passes === 4) {
+        assertEquals(starts,[0,504,240,456], 'a recent correction reuses the daily row-456 prefix instead of replaying from row 240');
         const fitted = inference.get(0)!.find(c => c.row_count === 504)!;
         model.process_belief = fitted.belief as NonNullable<typeof model.process_belief>;
         model.evidence = { ...model.evidence, process_source_prefix: { numeric_sha256: fitted.numeric_sha256,
@@ -300,7 +312,7 @@ Deno.test("only the active frozen receiver supplies qualification and retained-r
       const db: ModelDatabase = { rpc(name, args) {
         if (name === "load_energy_planning_room_capture") return Promise.resolve({ data: { cursor: 3, state: { ...state, phase },
           frozen_model: available === "valid" ? frozen : available === "corrupt" ? {...frozen,process_belief:{}} : null, blocks: [], numeric }, error: null });
-        if (name === "load_energy_connected_inference") return Promise.resolve({ data: [], error: null });
+        if (name === "select_energy_connected_inference") return Promise.resolve({ data: {prefix:null,candidates_checked:0}, error: null });
         assertEquals(name, "checkpoint_energy_planning_room_capture");
         assertEquals(args.p_expected_cursor, 3); next = args.p_state as Record<string, unknown>;
         return Promise.resolve({ data: {}, error: null });
@@ -313,7 +325,7 @@ Deno.test("only the active frozen receiver supplies qualification and retained-r
         assertEquals(next.completed_nodes, undefined);
         assertEquals((next.warnings as {code:string}[]).map(w => w.code), ["room_evidence_unavailable"]);
       } else if (phase === "qualify") {
-        assertEquals(next.phase, "process");
+        assertEquals(next.phase, "reuse");
         assertEquals((await unpackOwnedPlanningValue<typeof complete>(String(next.process_packet))).belief.initial_hazard, belief.initial_hazard);
       } else {
         assertEquals(next.phase, "complete");
@@ -353,7 +365,7 @@ Deno.test("corrupt process packets reacquire source observations instead of rese
       next: { from_at: model.basis.history_from, to_at: snapshot.captured_at } }, error: null });
     if (name === "get_energy_room_operation_facts") return Promise.resolve({ data: [], error: null });
     if (name === "get_energy_room_thermal_interval_capture") return Promise.resolve({ data: compactCapture(rows), error: null });
-    if (name === "load_energy_connected_inference") return Promise.resolve({ data: [], error: null });
+    if (name === "select_energy_connected_inference") return Promise.resolve({ data: {prefix:null,candidates_checked:0}, error: null });
     assertEquals(name, "checkpoint_energy_planning_room_capture");
     assertEquals(args.p_expected_cursor, cursor++);
     state = args.p_state as Record<string, unknown>;
@@ -368,6 +380,27 @@ Deno.test("corrupt process packets reacquire source observations instead of rese
   await advanceConnectedPlanningCapture(db, owner, snapshot);
   assertEquals(state.phase, "qualify"); assertEquals(blocks.length, 1);
   await advanceConnectedPlanningCapture(db, owner, snapshot);
-  assertEquals(state.phase, "process"); assertEquals(blocks.length, 0);
+  assertEquals(state.phase, "reuse"); assertEquals(blocks.length, 0);
   assert((await unpackOwnedPlanningValue<{belief:unknown}>(String(state.process_packet))).belief);
+});
+
+Deno.test("an unreadable selected belief retains the admitted process instead of losing the room or retrying the same cache forever",async()=>{
+  const model=syntheticConnectedResponse(false),snapshot=dispatchedEvSnapshot();
+  snapshot.captured_at=new Date(12*3600_000).toISOString();snapshot.slots=[];
+  snapshot.room_network_capture={rooms:[{key:"receiver",name:"Synthetic receiver",device_keys:[],model:null,
+    connected_exchange:model,rated_power_w:0,maximum_power_w_by_slot:[]}],observations:[]};
+  const original=beginConnectedProcessInference(model,[],undefined,8);
+  const state={version:1,implementation:CONNECTED_CAPTURE_IMPLEMENTATION,runtime:Deno.version.v8,room:0,phase:"reuse",
+    from_at:model.basis.history_from,next_from_at:snapshot.captured_at,policy:model.basis.source_policy,row:0,warnings:[],
+    cache_identity:"synthetic",process_packet:await packOwnedPlanningValue(original),cache_candidates:[{obsolete:"old worker metadata"}]};
+  let next:Record<string,unknown>|undefined;
+  const db:ModelDatabase={rpc(name,args){
+    if(name==="load_energy_planning_room_capture")return Promise.resolve({data:{cursor:7,state,numeric:{}},error:null});
+    if(name==="select_energy_connected_inference")return Promise.resolve({data:{prefix:{row_count:8,belief:{}},candidates_checked:1},error:null});
+    assertEquals(name,"checkpoint_energy_planning_room_capture");next=args.p_state as Record<string,unknown>;
+    return Promise.resolve({data:{pending:true},error:null});
+  }};
+  await advanceConnectedPlanningCapture(db,{home_id:"synthetic",customer_id:"synthetic",job_id:"synthetic",fence:1},snapshot);
+  assert(next);assertEquals(next.phase,"process");assertEquals(next.row,0);assertEquals(next.warnings,[]);
+  assertEquals(await unpackOwnedPlanningValue(String(next.process_packet)),original);
 });

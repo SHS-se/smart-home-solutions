@@ -16,8 +16,80 @@ async function planningDatabase() {
     await db.exec(await Deno.readTextFile("supabase/migrations/20261126152000_staged_connected_planning_capture.sql"));
   await db.exec(await Deno.readTextFile("supabase/migrations/20261126153200_connected_inference_prefix_cache.sql"));
   await db.exec(await Deno.readTextFile("supabase/migrations/20261127093000_reuse_leading_room_evidence_block.sql"));
+  await db.exec(await Deno.readTextFile("supabase/migrations/20261128191000_sparse_connected_inference_prefixes.sql"));
   return db;
 }
+
+Deno.test("one fenced prefix selection rejects late, middle, unavailable and changed-header bytes before returning a belief",async()=>{
+  const db=await planningDatabase();
+  try{
+    const origin="2001-01-01T00:00:00Z",input={snapshot:{room_network_capture:{rooms:[{key:"room"}]}}};
+    await db.query("INSERT INTO private.energy_planning_jobs VALUES($1,$2,$2,'pending',1,now()+interval '1 hour',now(),$3,NULL,NULL)",[id,home,JSON.stringify(input)]);
+    const state={room:0,phase:"process",next_from_at:"2001-02-02T00:00:00Z",observed_through_ms:Date.parse(origin)+21*86400_000};
+    await db.query(`INSERT INTO private.energy_planning_room_capture(job_id,cursor,state,numeric_capture,numeric_sha256,numeric_from_at,numeric_header_bytes,numeric_row_bytes,numeric_row_count)
+      VALUES($1,0,$2,convert_to('head'||repeat('a',504),'UTF8'),'synthetic-full-hash',$3,4,1,504)`,[id,JSON.stringify(state),origin]);
+    for(const day of [8,10,16,18,19,20,21]){
+      assertEquals((await db.query<{v:boolean}>("SELECT save_energy_connected_prefix($1,$2,1,0,'identity',$3,$4,$5,$6,$7) AS v",
+        [home,id,new Date(Date.parse(origin)+day*86400_000).toISOString(),day*24,JSON.stringify({synthetic_marker:day}),day%10===0,day])).rows[0].v,true);
+    }
+    await db.query("UPDATE private.energy_planning_room_capture SET state=jsonb_set(state,'{phase}','\"reuse\"') WHERE job_id=$1",[id]);
+    type Selection={prefix:{row_count:number;belief:{synthetic_marker:number}}|null;candidates_checked:number};
+    const select=async(after=0,fence=1,h=home)=>(await db.query<{v:Selection|null}>(
+      "SELECT select_energy_connected_inference($1,$2,$3,0,'identity',$4) AS v",[h,id,fence,after])).rows[0].v;
+    assertEquals((await select())?.prefix?.row_count,504);
+    assertEquals((await select())?.candidates_checked,1);
+    const reset=()=>db.query("UPDATE private.energy_planning_room_capture SET numeric_capture=convert_to('head'||repeat('a',504),'UTF8'),numeric_row_count=504 WHERE job_id=$1",[id]);
+    for(const row of [19*24+12,503]){
+      await reset();
+      await db.query("UPDATE private.energy_planning_room_capture SET numeric_capture=set_byte(numeric_capture,$2,98) WHERE job_id=$1",[id,4+row]);
+      const chosen=await select();assert(chosen?.prefix);
+      assertEquals(chosen.prefix.row_count,row===503?480:456);
+      assertEquals(chosen.prefix.belief.synthetic_marker,row===503?20:19,"no rejected belief is transported");
+      assertEquals(chosen.candidates_checked,row===503?2:3);
+    }
+    await reset();
+    await db.query("UPDATE private.energy_planning_room_capture SET numeric_capture=set_byte(numeric_capture,$2,63) WHERE job_id=$1",[id,4+19*24+12]);
+    assertEquals((await select())?.prefix?.row_count,456,"an unavailable counter changes the prefix instead of becoming zero");
+    assertEquals((await select(456))?.prefix,null,"an already-proven fit prefix remains the starting point when no later cache matches");
+    await reset();
+    await db.query("UPDATE private.energy_planning_room_capture SET numeric_capture=substring(numeric_capture FROM 1 FOR 204)||convert_to('b','UTF8')||substring(numeric_capture FROM 205),numeric_row_count=505 WHERE job_id=$1",[id]);
+    assertEquals((await select())?.prefix?.row_count,192,"inserted historical rows invalidate all later indexed prefixes");
+    await reset();
+    await db.query("UPDATE private.energy_planning_room_capture SET numeric_capture=set_byte(numeric_capture,0,72) WHERE job_id=$1",[id]);
+    assertEquals((await select())?.prefix,null,"the immutable codec header is part of every source proof");
+    assertEquals(await select(0,2),null);
+    assertEquals(await select(0,1,"22222222-2222-4222-8222-222222222222"),null);
+    await db.query("UPDATE private.energy_planning_jobs SET lease_until=now()-interval '1 second' WHERE id=$1",[id]);
+    assertEquals(await select(),null);
+  }finally{await db.close();}
+});
+
+Deno.test("sparse prefix saves preserve anchors, prune obsolete daily steps and keep old active workers compatible",async()=>{
+  const db=await planningDatabase();
+  try{
+    const origin="2001-01-01T00:00:00Z",input={snapshot:{room_network_capture:{rooms:[{key:"room"}]}}};
+    await db.query("INSERT INTO private.energy_planning_jobs VALUES($1,$2,$2,'pending',1,now()+interval '1 hour',now(),$3,NULL,NULL)",[id,home,JSON.stringify(input)]);
+    await db.query(`INSERT INTO private.energy_planning_room_capture(job_id,cursor,state,numeric_capture,numeric_sha256,numeric_from_at,numeric_header_bytes,numeric_row_bytes,numeric_row_count)
+      VALUES($1,0,'{"room":0,"phase":"process"}',convert_to(repeat('a',2400),'UTF8'),'synthetic-full-hash',$2,0,1,2400)`,[id,origin]);
+    for(let latest=1;latest<=100;latest++){
+      await db.query("UPDATE private.energy_planning_room_capture SET state=state||jsonb_build_object('observed_through_ms',$2::bigint) WHERE job_id=$1",[id,Date.parse(origin)+latest*86400_000]);
+      await db.query("SELECT save_energy_connected_prefix($1,$2,1,0,'identity',$3,$4,'{}',$5,$6)",
+        [home,id,new Date(Date.parse(origin)+latest*86400_000).toISOString(),latest*24,latest%10===0,latest]);
+    }
+    const entries=(await db.query<{checkpoint_step:number;anchor:boolean;block_boundary:boolean}>("SELECT checkpoint_step,anchor,block_boundary FROM private.energy_connected_inference_cache ORDER BY through_at")).rows;
+    assertEquals(entries.filter(x=>x.anchor).map(x=>x.checkpoint_step),[10,20,30,40,50,60,70,80,90,100]);
+    assert(entries.filter(x=>!x.anchor).length<=16);
+    assert(entries.every(x=>x.block_boundary),"old workers preserve the new useful prefixes during rollout");
+    await db.query("SELECT save_energy_connected_inference($1,$2,1,0,'identity','2001-04-11',2400,NULL,'{}',false)",[home,id]);
+    assertEquals((await db.query<{n:number}>("SELECT count(*)::integer AS n FROM private.energy_connected_inference_cache")).rows[0].n,entries.length);
+    await db.query("UPDATE private.energy_connected_inference_cache SET anchor=false,checkpoint_step=NULL WHERE checkpoint_step=10");
+    await db.query("UPDATE private.energy_planning_room_capture SET state=state-'observed_through_ms' WHERE job_id=$1",[id]);
+    assertEquals((await db.query<{v:boolean}>("SELECT save_energy_connected_prefix($1,$2,1,0,'identity','2001-04-11',2400,'{}',true,NULL) AS v",[home,id])).rows[0].v,true,"an old admitted process can continue with its anchors");
+    assertEquals((await db.query<{anchor:boolean}>("SELECT anchor FROM private.energy_connected_inference_cache WHERE through_at='2001-01-11'")).rows,[{anchor:true}],"a legacy boundary saved after migration survives the next new worker");
+    await assertRejects(()=>db.query("SELECT save_energy_connected_prefix($1,$2,1,0,'identity','2001-04-11',2400,'{}',false,99)",[home,id]),Error,"Invalid connected inference prefix");
+    assertEquals((await db.query<{v:boolean}>("SELECT save_energy_connected_prefix($1,$2,2,0,'identity','2001-04-11',2400,'{}',true,NULL) AS v",[home,id])).rows[0].v,false);
+  }finally{await db.close();}
+});
 
 Deno.test("planning capture checkpoints isolate home, fence, cursor and immutable source blocks while releasing the same attempt", async () => {
   const db = await planningDatabase();

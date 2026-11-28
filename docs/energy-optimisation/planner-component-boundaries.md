@@ -25,6 +25,7 @@ refactor does not create a new priority or spending policy.
 | `planner/models/room/connected-exchange.ts` | Native-mean observation/state contract, positive stochastic exchange, causal posterior and coefficient prediction | Database, tariffs, actuator permissions |
 | `device-learning/room/connected-response.ts` | Joint stable receiving-response identification and bounded exchange-process identification | Commands, prices, changing accepted body parameters during planning capture |
 | `connected-room-planning-capture.ts` | Fenced, immutable source acquisition, qualification and resumable derived state in the authenticated planning worker | Learning a replacement heater/body response or changing intent |
+| `connected-inference-checkpoints.ts` | Sparse retention and scheduling of complete observed prefixes; SQL proves exact source identity before reuse | Numerical inference, source validity or a cap on available history |
 | `owned-planning-worker.ts` | One authenticated, fenced capture/preparation/catalog/search/certification/solve action and direct checkpoint | Publishing plans, changing physical or preference policy |
 | `planning-irradiance-repair.ts` | One bounded analysis-only solar-source repair opportunity before capture freezes | Fitting, filling with forecast irradiance, waiting for provider coverage |
 | `room-network-repair-contract.ts` | Pure continuation, artifact and result contracts | Executable planning, fitting or persistence imports |

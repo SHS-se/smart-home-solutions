@@ -432,6 +432,19 @@ between conceptual particles within a native row, retaining local proposals,
 integer child references, replica progress and random state in attempt scratch.
 Only a completed row can become a reusable source-prefix belief. Tail prediction
 uses a separate bounded worker action and is never written to that evidence cache.
+Prefix reuse selects the newest exact match inside PostgreSQL, returning only
+that belief. Invalid newer candidates never download their posterior populations.
+Raw acquisition keeps its ten-day blocks. Derived inference keeps ten-day anchors,
+the latest observed prefix, and a sparse daily ladder: step `s` at observed step
+`n` survives while `n-s <= 2*(s & -s)`. This adds recent correction recovery points
+without retaining a posterior for every day. Obsolete daily cuts are skipped;
+an unobserved planning tail cannot age the ladder. The source hash, chronological
+updates, random streams and numerical learner remain unchanged.
+In-flight captures without the observed-prefix clock continue with their existing
+anchors. Old RPCs remain usable during deployment, and active numerical state is
+not rewritten. Newly qualified rooms adopt the sparse ladder. This cannot
+retroactively create an interior checkpoint inside an already accepted fit;
+that first cold replay is still required if its end-only source proof fails.
 The numeric loader
 sends bounded row slices for process inference, metadata for prefix verification,
 and complete rows only where qualification or a bounded initial-state estimate

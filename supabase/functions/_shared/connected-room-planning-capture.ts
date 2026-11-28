@@ -16,6 +16,7 @@ import { applyConnectedRoomCapture, completeOwnedRoomCapture, type CompletedRoom
 import { planningWarning, type PlanningWarning } from "./planner/planning-warnings.ts";
 import { homeLocation } from "./outdoor-forecast.ts";
 import { advancePlanningIrradianceRepair, type PlanningIrradianceCursor } from "./planning-irradiance-repair.ts";
+import { nextConnectedInferenceCheckpoint, type ConnectedInferenceCheckpoint } from "./connected-inference-checkpoints.ts";
 
 import type { OwnedPlanningDispatch, OwnedPlanningOwner } from "./owned-planning-contract.ts";
 export interface ConnectedPlanningOwner extends OwnedPlanningOwner { customer_id: string }
@@ -34,7 +35,7 @@ interface CaptureState {
   process?: ConnectedProcessProgress;
   process_tail?: boolean;
   cache_identity?: string;
-  cache_candidates?: Omit<InferenceCache, "belief">[];
+  observed_through_ms?: number;
   process_response?: ConnectedRoomResponse;
   nodes?: ConnectedRoomPlanningNode[];
   warnings: PlanningWarning[];
@@ -52,9 +53,9 @@ interface StoredCapture {
 }
 interface SourceContext { graph: RoomConnectionGraph; binding: string; policy: string; source_revision: number;
   next: { from_at: string; to_at: string } | null }
-interface InferenceCache { through_at: string; row_count: number; numeric_sha256: string; current_prefix_sha256?: string; belief: ConnectedProcessBelief }
+interface InferenceCache { through_at: string; row_count: number; belief: ConnectedProcessBelief }
+interface InferenceSelection { prefix: InferenceCache | null; candidates_checked: number }
 const HOUR = 3_600_000;
-const BLOCK_MS = 10 * 86_400_000;
 const FILTER_BUDGET_MS = 600;
 const FILTER_ROWS = 128;
 // Explicit protocol covers capture/qualification/assembly orchestration outside
@@ -213,7 +214,7 @@ export async function advanceConnectedPlanningCapture(db: ModelDatabase, owner: 
         source_revision: context.source_revision, implementation: ROOM_SOURCE_IMPLEMENTATION });
   }
   if (state.phase === "qualify") {
-    let numeric, candidates: Omit<InferenceCache, "belief">[] | undefined, cacheIdentity: string | undefined;
+    let numeric, cacheIdentity: string | undefined, observedThrough: number | undefined;
     let process: ConnectedProcessProgress | undefined, row = 0;
     try {
       const blocks: DecodedRoomEvidenceBlock[] = [];
@@ -224,6 +225,7 @@ export async function advanceConnectedPlanningCapture(db: ModelDatabase, owner: 
       const peers = [...new Set([...model.incoming.map(edge => edge.from), ...(proof?.peer_keys ?? [])])].sort();
       const qualified = qualifyRoomEvidenceBlocks(blocks, room.key, state.from_at, toAt, peers);
       const rows = qualified.quarters.map(thermalQuarter);
+      observedThrough = rows.length ? rows.at(-1)!.start_ms + (rows.at(-1)!.duration_s ?? 900) * 1000 : Date.parse(state.from_at);
       numeric = await encodeRoomResponseFitCapture(rows, state.from_at);
       if (model.incoming.length) {
         cacheIdentity = await sha256Hex(JSON.stringify({ model, implementation: CONNECTED_INFERENCE_IMPLEMENTATION, runtime: Deno.version.v8 }));
@@ -237,26 +239,29 @@ export async function advanceConnectedPlanningCapture(db: ModelDatabase, owner: 
           // The proper cold prior uses the full native population's cadence.
           process = beginConnectedProcessInference(model, rows);
         }
-        candidates = await rpc<Omit<InferenceCache, "belief">[]>("load_energy_connected_inference", { ...identity, p_room: state.room, p_identity: cacheIdentity });
-        candidates = candidates.filter(candidate => candidate.row_count > row && Date.parse(candidate.through_at) <= through);
+        console.info(JSON.stringify({ event: "energy_planning_room_prefix", job_id: owner.job_id, room: state.room,
+          source: row ? "fit" : "cold", observed_rows: rows.length, proven_rows: row }));
       }
     } catch (error) { return await skipRoom(error); }
-    return checkpoint({ ...state, phase: candidates?.length ? "reuse" : "process", cache_candidates: candidates,
-      cache_identity: cacheIdentity, process, row }, null, { ...numeric, from_at: state.from_at });
+    return checkpoint({ ...state, phase: cacheIdentity ? "reuse" : "process",
+      observed_through_ms: observedThrough, cache_identity: cacheIdentity, process, row }, null, { ...numeric, from_at: state.from_at });
   }
   if (!saved.numeric) return await skipRoom(new Error("Missing immutable connected planning observations"));
   const started = performance.now() - unpackMs;
   if (state.phase === "reuse") {
-    const [candidate, ...rest] = state.cache_candidates ?? [];
-    let previous: ConnectedProcessBelief | undefined;
-    if (candidate) {
-      const cached = await rpc<InferenceCache | null>("load_energy_connected_inference", { ...identity, p_room: state.room,
-        p_identity: state.cache_identity, p_through_at: candidate.through_at });
-      if (cached?.numeric_sha256 === cached?.current_prefix_sha256 && cached) previous = cached.belief;
+    const selected = await rpc<InferenceSelection | null>("select_energy_connected_inference", { ...identity,
+      p_room: state.room, p_identity: state.cache_identity, p_after_row: state.row });
+    if (!selected) return { pending: true };
+    let resumed: ConnectedProcessProgress | undefined;
+    if (selected.prefix) {
+      try { resumed = beginConnectedProcessInference(model, [], selected.prefix.belief); }
+      catch { console.warn("[ROOM-CAPTURE] rebuilding unreadable derived inference prefix", { job_id: owner.job_id, room: state.room }); }
     }
-    return checkpoint({ ...state, cache_candidates: rest,
-      phase: previous || !rest.length ? "process" : "reuse",
-      ...(previous ? { process: beginConnectedProcessInference(model, [], previous), row: candidate.row_count } : {}) });
+    console.info(JSON.stringify({ event: "energy_planning_room_prefix", job_id: owner.job_id, room: state.room,
+      source: resumed ? "cache" : "retained", candidates_checked: selected.candidates_checked,
+      proven_rows: resumed ? selected.prefix!.row_count : state.row }));
+    return checkpoint({ ...state, phase: "process",
+      ...(resumed ? { process: resumed, row: selected.prefix!.row_count } : {}) });
   }
   let rows;
   try { rows = await decodeRoomResponseFitCapture(saved.numeric.capture!, saved.numeric.from_at, saved.numeric.sha256); }
@@ -297,16 +302,17 @@ export async function advanceConnectedPlanningCapture(db: ModelDatabase, owner: 
       process: { ...next, cursor: 0, complete: false } });
     for (let blocks = 0; blocks < 8; blocks++) {
       let prefixLength = rows.length;
+      let prefixCheckpoint: ConnectedInferenceCheckpoint;
       try {
         // Prefix checkpoints retain every old observation. Empty spans do not
         // force one request per missing block or change the numerical clock.
         const at = progress.work ? rows[progress.cursor].start_ms : progress.belief.hypotheses[0].posterior.through_ms;
-        let boundary = Date.parse(state.from_at) + (Math.floor((at - Date.parse(state.from_at)) / BLOCK_MS) + 1) * BLOCK_MS;
+        prefixCheckpoint = nextConnectedInferenceCheckpoint(Date.parse(state.from_at), at, state.observed_through_ms);
         for (;;) {
-          const beyond = rows.findIndex(row => row.start_ms + (row.duration_s ?? 900) * 1000 > boundary);
+          const beyond = rows.findIndex(row => row.start_ms + (row.duration_s ?? 900) * 1000 > prefixCheckpoint.at_ms);
           prefixLength = beyond < 0 ? rows.length : beyond;
           if (prefixLength > progress.cursor || prefixLength === rows.length) break;
-          boundary += BLOCK_MS;
+          prefixCheckpoint = nextConnectedInferenceCheckpoint(Date.parse(state.from_at), prefixCheckpoint.at_ms, state.observed_through_ms);
         }
         const prefix = rows.slice(0, prefixLength);
         const observedThrough = prefix.length ? prefix.at(-1)!.start_ms + (prefix.at(-1)!.duration_s ?? 900) * 1000 : Date.parse(state.from_at);
@@ -315,10 +321,11 @@ export async function advanceConnectedPlanningCapture(db: ModelDatabase, owner: 
       } catch (error) { return retainProcess(error instanceof Error ? error.message : String(error)); }
       if (!advanced.complete) return continueProcess(advanced);
       const prefixThrough = advanced.belief.hypotheses[0].posterior.through_ms;
-      if (state.cache_identity) await rpc("save_energy_connected_inference", { ...identity, p_room: state.room, p_identity: state.cache_identity,
+      const reachedBoundary = prefixLength < rows.length || prefixThrough === prefixCheckpoint.at_ms;
+      if (state.cache_identity && (reachedBoundary || offset + prefixLength === total)) await rpc("save_energy_connected_prefix", { ...identity, p_room: state.room, p_identity: state.cache_identity,
         p_through_at: new Date(prefixThrough).toISOString(), p_row_count: offset + prefixLength,
-        p_numeric_sha256: null, p_belief: advanced.belief,
-        p_block_boundary: prefixLength < rows.length || (prefixThrough - Date.parse(state.from_at)) % BLOCK_MS === 0 });
+        p_belief: advanced.belief, p_anchor: reachedBoundary && prefixCheckpoint.anchor,
+        p_step: reachedBoundary ? prefixCheckpoint.step : null });
       if (prefixLength === rows.length) {
         if (offset + prefixLength < total) return continueProcess(advanced);
         break;
