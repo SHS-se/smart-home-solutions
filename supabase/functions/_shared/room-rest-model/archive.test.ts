@@ -1,6 +1,6 @@
 // Every room below is SYNTHETIC (synthetic-room.fixture.ts); none is a measured household.
 import { assert, assertEquals, assertRejects } from "@std/assert";
-import { ARCHIVE_CONTEXT_DAYS, archiveDays, nextArchiveRuns, readRoomRestArchive, RoomRestSyncError, seriesFromArchiveDays, syncRoomRestArchive, type RoomRestDay } from "./archive.ts";
+import { ARCHIVE_CONTEXT_DAYS, ARCHIVE_REDUCTION, archiveDays, nextArchiveRuns, readRoomRestArchive, RoomRestSyncError, seriesFromArchiveDays, syncRoomRestArchive, type RoomRestDay } from "./archive.ts";
 import { ROOM_REST_HALF_LIFE_DAYS, fitRoomRest } from "./fit.ts";
 import { hourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
 import { readRoomRestView } from "./read.ts";
@@ -149,6 +149,24 @@ Deno.test("a changed set of connected rooms lists every day again, and a failed 
     () => Promise.reject(new Error("history unavailable"))), RoomRestSyncError, "history unavailable");
   assertEquals(failure.step, "read");
   assertEquals(JSON.stringify(home.state()), before, "the waiting days are still listed");
+});
+
+Deno.test("days stored by an older reduction are all reduced again, and now keep the electricity whose direction was not recorded", async () => {
+  // A reversible unit: no direction recorded.
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 12 }, START), now = START + 12 * DAY_MS + 3_600_000, home = household(rows, now);
+  const read: typeof home.read = async (...args) => (await home.read(...args)).map(row => ({ ...row, cooling: null }));
+  const sync = (budget: number) => syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, budget, now, read);
+  await sync(90);
+  assertEquals((home.state() as { reduction: number }).reduction, ARCHIVE_REDUCTION);
+  const archived = await readRoomRestArchive(home.service, HOME, ROOM, PEERS), whole = hourlyRoomSeries(rows, PEERS);
+  assert(archived.heater_kw.every(Number.isNaN), "nothing was recorded as heating");
+  assertEquals(Array.from(archived.undirected_kw), Array.from(whole.heater_kw));
+  // The same archive as an older version left it: every day is listed again.
+  (home.state() as { reduction: number }).reduction = 1;
+  assertEquals(await sync(5), { reduced_days: 5, pending_days: 8, failed: false });
+  // A day stored without the field reads as unknown, not as zero.
+  for (const day of home.days.values()) delete day.undirected_kw;
+  assert((await readRoomRestArchive(home.service, HOME, ROOM, PEERS)).undirected_kw.every(Number.isNaN));
 });
 
 Deno.test("a home with no native readings starts from the last ninety days", async () => {

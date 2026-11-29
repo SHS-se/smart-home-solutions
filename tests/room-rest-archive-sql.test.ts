@@ -18,6 +18,7 @@ Deno.test("the room history archive lists only days whose evidence changed, per 
     `);
     await db.exec(await Deno.readTextFile(new URL("../supabase/migrations/20261129150000_room_rest_hourly_archive.sql", import.meta.url)));
     await db.exec(await Deno.readTextFile(new URL("../supabase/migrations/20261129160000_room_rest_change_listing.sql", import.meta.url)));
+    await db.exec(await Deno.readTextFile(new URL("../supabase/migrations/20261129200000_room_rest_undirected_power.sql", import.meta.url)));
     const home = "00000000-0000-4000-8000-000000000001", customer = "00000000-0000-4000-8000-000000000002";
     const other = "00000000-0000-4000-8000-000000000003", otherCustomer = "00000000-0000-4000-8000-000000000004";
     await db.query("INSERT INTO homes VALUES ($1,$2),($3,$4)", [home, customer, other, otherCustomer]);
@@ -61,6 +62,12 @@ Deno.test("the room history archive lists only days whose evidence changed, per 
       VALUES ('${home}','${customer}','studio','2026-11-02',ARRAY[20]::real[],${hours},${hours},${hours})`), Error, "check");
     await assertRejects(() => db.exec(`INSERT INTO energy_room_rest_archives(home_id,customer_id,room_key) VALUES ('${home}','${otherCustomer}','studio')`), Error, "check");
     await db.exec(`INSERT INTO energy_room_rest_archives(home_id,customer_id,room_key,peers,pending_days) VALUES ('${home}','${customer}','studio','{hall}','{20000,20001}')`);
+    // Days and archives stored before the heat pump direction default: no undirected electricity, and the first reduction.
+    const older = await db.query<{ undirected: unknown; reduction: number }>(
+      "SELECT d.undirected_kw AS undirected, a.reduction FROM energy_room_rest_days d JOIN energy_room_rest_archives a USING (home_id, room_key)");
+    assertEquals(older.rows, [{ undirected: null, reduction: 1 }]);
+    await db.exec(`UPDATE energy_room_rest_days SET undirected_kw = ${hours}`);
+    await assertRejects(() => db.exec("UPDATE energy_room_rest_days SET undirected_kw = ARRAY[1]::real[]"), Error, "check");
 
     for (const role of ["authenticated", "anon"]) {
       await db.exec(`SET ROLE ${role}`);

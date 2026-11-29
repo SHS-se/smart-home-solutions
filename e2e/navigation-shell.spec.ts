@@ -696,7 +696,7 @@ test.describe('staff navigation shell', () => {
       const views = requests.filter(sent => (sent as {view?: string} | null)?.view === 'rest').length;
       return route.fulfill({json: {rest: {kind: 'room_rest_v2', from_at: '2026-03-01T00:00:00Z', to_at: '2026-05-30T00:00:00Z',
         history: {reduced_days: 10, pending_days: views > 1 ? 0 : 80, failed: false},
-        hours: {total: 2160, usable: 2100, unmoving: 37}, peers: [], omitted_peers: ['attic_store'], peer_coverage: [{key: 'attic_store', share: .12}],
+        hours: {total: 2160, usable: 2100, unmoving: 37, assumed_heating: 412}, peers: [], omitted_peers: ['attic_store'], peer_coverage: [{key: 'attic_store', share: .12}],
         model: {version: 2, peers: [], constant_c_per_h: 1.2, outdoor_per_h: .02, peers_per_h: [], unobserved_per_h: .06, sun: {south: 0, east: .00084, west: .0001, mean_c_per_h: .04}, return_per_h: .08,
           heater: {c_per_kwh: .61, lag_h: 0, standard_error_c_per_kwh: .05, measured_share: .82, heated_hours: 40, measured_kwh: 52.5, default_c_per_kwh: .67, rated_kw: 1.5},
           fit: {from_hour: 0, to_hour: 2160, hours: 2090, downweighted_hours: 12, residual_c_per_h: .12, r2: .6}},
@@ -720,6 +720,7 @@ test.describe('staff navigation shell', () => {
     await expect(rest).toContainText('Värmer 0,42 °C per timme');
     await expect(rest.getByTestId('room-rest-sun')).toHaveText('I stark sol från öster (500 W/m² mot väggen). Just nu 0,15 °C per timme.');
     await expect(rest.getByTestId('room-rest-unmoving')).toContainText('37 timmar används inte');
+    await expect(rest.getByTestId('room-rest-assumed-heating')).toContainText('412 timmars el räknas som uppvärmning');
     await expect(rest).toContainText('Används inte: Attic store (termometern finns 12 % av tiden).');
     await expect(rest.getByTestId('room-rest-check')).toContainText('i genomsnitt 0,31 °C fel');
     await expect(rest.getByTestId('room-rest-check')).toContainText('Modellen var närmare.');

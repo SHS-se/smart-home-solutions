@@ -88,6 +88,10 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
       {view.peers.length > 0 && t(`Använder temperaturen i: ${view.peers.map(name).join(', ')}.`, `Uses the temperature in: ${view.peers.map(name).join(', ')}.`)}
       {omitted.length > 0 && <>{' '}{t(`Används inte: ${omitted.join(', ')}.`, `Not used: ${omitted.join(', ')}.`)}</>}
     </p>}
+    {(view.hours.assumed_heating ?? 0) > 0 && <p className="text-xs text-muted-foreground" data-testid="room-rest-assumed-heating">
+      {t(`${view.hours.assumed_heating} timmars el räknas som uppvärmning: värmepumpens läge var inte registrerat, och utanför sommarmånaderna antas den värma.`,
+        `${view.hours.assumed_heating} hours of electricity are counted as heating: the heat pump's mode was not recorded, and outside the summer months it is taken to be heating.`)}
+    </p>}
     {(view.hours.unmoving ?? 0) > 0 && <p className="text-xs text-muted-foreground" data-testid="room-rest-unmoving">
       {t(`${view.hours.unmoving} timmar används inte: termometern visade exakt samma värde i minst 12 timmar i rad, så den mätte inte rummet.`,
         `${view.hours.unmoving} hours are not used: the thermometer showed exactly the same value for at least 12 hours in a row, so it was not measuring the room.`)}

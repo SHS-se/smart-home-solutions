@@ -15,6 +15,10 @@ export interface RoomRestRow {
   /** Mean electrical heating watts. Null when the meter reading or the
    * heating direction is unknown: unknown electricity stays unknown. */
   heat_w: number | null;
+  /** The heater's electrical power whenever it was not recorded as cooling:
+   * recorded heating, and a reversible unit whose direction was not recorded.
+   * Null when the meter is unknown or the unit was recorded as cooling. */
+  undirected_w?: number | null;
   /** Mean global irradiance on the horizontal, W/m². Absent or null when unknown. */
   solar_w_m2?: number | null;
   peer_c?: Record<string, number | null>;
@@ -30,6 +34,9 @@ export interface HourlyRoomSeries {
   outdoor_c: Float64Array;
   /** Mean heater kW over the hour, numerically its kWh. */
   heater_kw: Float64Array;
+  /** Mean electrical kW over the hour that was not recorded as cooling
+   * (RoomRestRow.undirected_w); `heater_kw` is the part recorded as heating. */
+  undirected_kw: Float64Array;
   /** Mean global irradiance on the horizontal over the hour, W/m². */
   solar_w_m2: Float64Array;
   peer_c: Float64Array[];
@@ -45,7 +52,7 @@ const finite = (value: number | null | undefined): value is number => typeof val
 
 export function emptyHourlySeries(peers: readonly string[] = []): HourlyRoomSeries {
   return { start_hour: 0, peers: [...peers], room_c: new Float64Array(0), outdoor_c: new Float64Array(0),
-    heater_kw: new Float64Array(0), solar_w_m2: new Float64Array(0), peer_c: peers.map(() => new Float64Array(0)) };
+    heater_kw: new Float64Array(0), undirected_kw: new Float64Array(0), solar_w_m2: new Float64Array(0), peer_c: peers.map(() => new Float64Array(0)) };
 }
 
 /** Reduce native rows to hourly means. Rows may arrive in any order and may
@@ -59,7 +66,7 @@ export function hourlyRoomSeries(rows: readonly RoomRestRow[], peers: readonly s
     if (hour > last) last = hour;
   }
   if (!(last >= first)) return emptyHourlySeries(peers);
-  const n = last - first + 1, fields = 4 + peers.length;
+  const n = last - first + 1, fields = 5 + peers.length;
   const sum = new Float64Array(n * fields), cover = new Float64Array(n * fields);
   const add = (at: number, field: number, value: number | null | undefined, hours: number) => {
     if (!finite(value)) return;
@@ -75,7 +82,8 @@ export function hourlyRoomSeries(rows: readonly RoomRestRow[], peers: readonly s
     add(at, 1, row.outdoor_c, hours);
     add(at, 2, finite(row.heat_w) && row.heat_w >= 0 ? row.heat_w / 1000 : null, hours);
     add(at, 3, finite(row.solar_w_m2) && row.solar_w_m2 >= 0 ? row.solar_w_m2 : null, hours);
-    for (let j = 0; j < peers.length; j++) add(at, 4 + j, row.peer_c?.[peers[j]], hours);
+    add(at, 4, finite(row.undirected_w) && row.undirected_w >= 0 ? row.undirected_w / 1000 : null, hours);
+    for (let j = 0; j < peers.length; j++) add(at, 5 + j, row.peer_c?.[peers[j]], hours);
   }
   const column = (field: number, needed: number) => {
     const out = new Float64Array(n);
@@ -87,7 +95,8 @@ export function hourlyRoomSeries(rows: readonly RoomRestRow[], peers: readonly s
   };
   return { start_hour: first, peers: [...peers], room_c: column(0, TEMPERATURE_COVERAGE_H),
     outdoor_c: column(1, TEMPERATURE_COVERAGE_H), heater_kw: column(2, HEATER_COVERAGE_H),
-    solar_w_m2: column(3, TEMPERATURE_COVERAGE_H), peer_c: peers.map((_, j) => column(4 + j, TEMPERATURE_COVERAGE_H)) };
+    solar_w_m2: column(3, TEMPERATURE_COVERAGE_H), undirected_kw: column(4, HEATER_COVERAGE_H),
+    peer_c: peers.map((_, j) => column(5 + j, TEMPERATURE_COVERAGE_H)) };
 }
 
 /** Replace the hours covered by `update` and extend the range as needed.
@@ -107,14 +116,40 @@ export function mergeHourlySeries(base: HourlyRoomSeries, update: HourlyRoomSeri
   };
   return { start_hour: start, peers: [...base.peers], room_c: merge(base.room_c, update.room_c),
     outdoor_c: merge(base.outdoor_c, update.outdoor_c), heater_kw: merge(base.heater_kw, update.heater_kw),
-    solar_w_m2: merge(base.solar_w_m2, update.solar_w_m2), peer_c: base.peer_c.map((values, j) => merge(values, update.peer_c[j])) };
+    solar_w_m2: merge(base.solar_w_m2, update.solar_w_m2), undirected_kw: merge(base.undirected_kw, update.undirected_kw), peer_c: base.peer_c.map((values, j) => merge(values, update.peer_c[j])) };
 }
 
 /** The hours `from` (inclusive) to `to` (exclusive), counted from the first hour, sharing the arrays. */
 export function sliceHourly(series: HourlyRoomSeries, from: number, to: number = series.room_c.length): HourlyRoomSeries {
   const cut = (values: Float64Array) => values.subarray(from, to);
   return { start_hour: series.start_hour + Math.max(0, from), peers: [...series.peers], room_c: cut(series.room_c), outdoor_c: cut(series.outdoor_c),
-    heater_kw: cut(series.heater_kw), solar_w_m2: cut(series.solar_w_m2), peer_c: series.peer_c.map(cut) };
+    heater_kw: cut(series.heater_kw), undirected_kw: cut(series.undirected_kw), solar_w_m2: cut(series.solar_w_m2), peer_c: series.peer_c.map(cut) };
+}
+
+/** June to August north of the equator, December to February south of it. */
+export function summerHour(epochHour: number, latitude: number): boolean {
+  const month = new Date(epochHour * 3_600_000).getUTCMonth();
+  return latitude >= 0 ? month >= 5 && month <= 7 : month === 11 || month <= 1;
+}
+
+/**
+ * A stated default for a reversible heat pump whose direction was not
+ * recorded: outside the summer months its electricity is heating. Recorded
+ * modes always win, a unit recorded as cooling is never counted, and in summer
+ * an unrecorded direction stays unknown. Without the home's latitude the
+ * summer months cannot be told and nothing is assumed. `assumed` counts the
+ * hours the default filled.
+ */
+export function withDefaultHeatingDirection(series: HourlyRoomSeries, latitude: number | null | undefined): { series: HourlyRoomSeries; assumed: number } {
+  if (typeof latitude !== "number" || !Number.isFinite(latitude)) return { series, assumed: 0 };
+  const heater = Float64Array.from(series.heater_kw);
+  let assumed = 0;
+  for (let t = 0; t < heater.length; t++) {
+    if (!Number.isNaN(heater[t]) || Number.isNaN(series.undirected_kw[t]) || summerHour(series.start_hour + t, latitude)) continue;
+    heater[t] = series.undirected_kw[t];
+    assumed++;
+  }
+  return assumed ? { series: { ...series, heater_kw: heater }, assumed } : { series, assumed: 0 };
 }
 
 /** A connected room's missing hours are estimated across gaps up to this long. */

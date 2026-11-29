@@ -426,6 +426,36 @@ What this means:
   the direct repair; inferring it from outdoor temperature is the alternative
   and would be a new rule.
 
+## Heat pumps whose direction was not recorded
+
+Owner's decision, 29 November 2026 (evening): where no recorded mode says
+otherwise, a reversible heat pump is heating in every month that is not summer.
+Cooling is rare in this home and happens only in summer.
+
+Rule, the same for every home (`withDefaultHeatingDirection`): electricity of a
+unit whose direction was not recorded counts as heating outside June to August
+north of the equator, and outside December to February south of it. A recorded
+mode always wins, electricity recorded as cooling is never counted, and in the
+summer months an unrecorded direction stays unknown. Without the home's
+latitude nothing is assumed. The Model tab says how many hours the default
+filled.
+
+The archive keeps that electricity apart (`undirected_kw`, beside the
+`heater_kw` that was recorded as heating), and the rule is applied when the
+model reads the history. Days stored before this lack the field, so the
+archive now records which reduction made it (`ARCHIVE_REDUCTION`) and a room
+with an older one has every day reduced again, in the same bounded pieces.
+
+Owner's caution: in winter the fireplace is sometimes lit with a heat pump in
+fan mode. The unit then draws well under 50 W while the room rises to 24–25 °C.
+The model does not need to know about the fire. Warmth the heater's power
+cannot explain is down-weighted as sporadic heat in heater-off hours
+(requirement 3). A fan draws a little more than standby, though, so those
+hours are not "off" by the present test, which is a fixed 10 W.
+`idle_share` treats an hour under a stated share of the heater's largest power
+as off; it is an experiment in the evaluation script and not used by the Model
+tab.
+
 ## Thermometers that do not move
 
 Finding, 29 November 2026: the stored history contains hours that are not

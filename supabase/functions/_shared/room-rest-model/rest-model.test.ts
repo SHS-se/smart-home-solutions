@@ -1,12 +1,12 @@
 // Every room below is SYNTHETIC (synthetic-room.fixture.ts); none is a measured household.
 import { assert, assertAlmostEquals, assertEquals } from "@std/assert";
 import { backgroundRateForSlot, roomTransition, stepRoom } from "../planner/models/room/thermal.ts";
-import { bridgePeerGaps, coveredPeers, hourlyRoomSeries, mergeHourlySeries, selectPeers, sliceHourly, UNMOVING_HOURS, withoutUnmovingReadings } from "./hourly.ts";
+import { bridgePeerGaps, coveredPeers, hourlyRoomSeries, mergeHourlySeries, selectPeers, sliceHourly, summerHour, UNMOVING_HOURS, withDefaultHeatingDirection, withoutUnmovingReadings } from "./hourly.ts";
 import { DEFAULT_HEATING_RATE_C_PER_H, fitRoomRest, type RoomRestModel } from "./fit.ts";
 import { holdingPowerKw, hourlySunWarming, plannerRoomModel, restTemperature, steadyLiftCPerKw, stepRoomRest, sunWarmingCPerH } from "./forecast.ts";
 import { SUN_WALLS, sunPosition, wallIrradiance } from "./sun.ts";
 import { backtestRoomRest, heatingRunPoints, heldOutRoomRestCheck, restDayPoints, returnBins } from "./evidence.ts";
-import { roomRestHours, roomRestView } from "./view.ts";
+import { roomRestHours, roomRestView, roomRestViewFromSeries } from "./view.ts";
 import { connectedRoomKeys, roomRestRow } from "./read.ts";
 import { SYNTHETIC_LOCATION, SYNTHETIC_ROOM, syntheticRestC, syntheticReturnPerH, syntheticRoomRows, type SyntheticRoom } from "./synthetic-room.fixture.ts";
 
@@ -385,4 +385,43 @@ Deno.test("a thermometer that stops moving is left out, in the room and in a con
   assert(kept.numbers!.heater_c_per_kwh! < 0.8 * SYNTHETIC_ROOM.heater_c_per_kwh, `heater lift with them: ${kept.numbers!.heater_c_per_kwh}`);
   // The newest hour described is the last one the thermometer measured.
   assertEquals(Date.parse(left.now!.at), rows[dead].start_ms);
+});
+
+Deno.test("a heat pump whose direction was not recorded heats outside the summer months, and recorded modes always win", () => {
+  // A year of a reversible unit from 1 November. Its mode is recorded only for the last 30 days;
+  // in July it was recorded as cooling for a week.
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 365 }), recordedFrom = rows.length - 30 * 96;
+  const july = (ms: number) => new Date(ms).getUTCMonth() === 6 && new Date(ms).getUTCDate() <= 7;
+  const captured = rows.map((row, i) => roomRestRow({ start_ms: row.start_ms, room_c: row.room_c, outdoor_c: row.outdoor_c, heat_w: row.heat_w,
+    peer_c: row.peer_c, cooling: july(row.start_ms) ? true : i >= recordedFrom ? false : null }));
+  const series = hourlyRoomSeries(captured, PEERS), hour = (month: number, day: number) => Date.UTC(month >= 10 ? 2025 : 2026, month, day, 12) / 3_600_000 - series.start_hour;
+  // As stored: heating only where it was recorded; the rest is kept apart, and recorded cooling is not kept at all.
+  assert(Number.isNaN(series.heater_kw[hour(0, 15)]) && !Number.isNaN(series.undirected_kw[hour(0, 15)]));
+  assert(Number.isNaN(series.undirected_kw[hour(6, 3)]) && !Number.isNaN(series.undirected_kw[hour(6, 20)]));
+  const { series: north, assumed } = withDefaultHeatingDirection(series, 59);
+  assertEquals(north.heater_kw[hour(0, 15)], series.undirected_kw[hour(0, 15)]);
+  assert(Number.isNaN(north.heater_kw[hour(6, 20)]) && Number.isNaN(north.heater_kw[hour(5, 1)]) && Number.isNaN(north.heater_kw[hour(7, 31)]), "June to August stay unknown");
+  assert(!Number.isNaN(north.heater_kw[hour(4, 31)]) && !Number.isNaN(north.heater_kw[hour(8, 1)]), "May and September are heating");
+  assertEquals(assumed, (365 - 30 - 92) * 24);
+  // South of the equator the summer is December to February.
+  const south = withDefaultHeatingDirection(series, -34).series;
+  assert(Number.isNaN(south.heater_kw[hour(0, 15)]) && !Number.isNaN(south.heater_kw[hour(6, 20)]) && Number.isNaN(south.heater_kw[hour(6, 3)]), "recorded cooling is never heating");
+  assertEquals([summerHour(Date.UTC(2026, 11, 1) / 3_600_000, -34), summerHour(Date.UTC(2026, 11, 1) / 3_600_000, 59)], [true, false]);
+  // Without the home's latitude nothing is assumed.
+  assertEquals(withDefaultHeatingDirection(series, null), { series, assumed: 0 });
+  // The model: with only a month of recorded heating the heater is mostly its starting value; with the default it is measured.
+  const recorded = roomRestViewFromSeries(series, { rated_kw: SYNTHETIC_ROOM.rated_kw, location: SYNTHETIC_LOCATION, default_heating: false });
+  const defaulted = roomRestViewFromSeries(series, { rated_kw: SYNTHETIC_ROOM.rated_kw, location: SYNTHETIC_LOCATION });
+  assertEquals([recorded.hours.assumed_heating, defaulted.hours.assumed_heating], [0, assumed]);
+  assert(defaulted.model!.heater!.heated_hours > 5 * recorded.model!.heater!.heated_hours);
+  within(defaulted.numbers!.heater_c_per_kwh!, SYNTHETIC_ROOM.heater_c_per_kwh, 0.2, "heater lift with the default");
+});
+
+Deno.test("the loss to a fixed 0 °C can be left out, and the room is then described by outdoor air and its neighbours alone", () => {
+  const series = hourlyRoomSeries(syntheticRoomRows(SYNTHETIC_ROOM), PEERS);
+  const without = fitRoomRest(series, { rated_kw: SYNTHETIC_ROOM.rated_kw, fixed_sink: false })!;
+  assertEquals(without.unobserved_per_h, 0);
+  assertEquals(without.return_per_h, without.outdoor_per_h + without.peers_per_h.reduce((sum, rate) => sum + rate, 0));
+  assert(fitRoomRest(series, { rated_kw: SYNTHETIC_ROOM.rated_kw })!.unobserved_per_h > 0, "the synthetic room does lose heat to an unmeasured place");
+  within(without.heater!.c_per_kwh, SYNTHETIC_ROOM.heater_c_per_kwh, 0.25, "heater lift");
 });

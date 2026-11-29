@@ -22,6 +22,8 @@ export const SYNC_DAYS = 90;
 /** Changes are listed again from this long before the stored clock, so a row
  * committed late by a slow statement is not missed. */
 const CLOCK_OVERLAP_MS = 5 * 60_000;
+/** Raised when the stored days gain or change a field, so that every room's days are reduced again. */
+export const ARCHIVE_REDUCTION = 2;
 /** A home with no native readings at all starts this far back, as the view did before the archive. */
 const UNDATED_HISTORY_DAYS = 90;
 
@@ -36,6 +38,8 @@ export interface RoomRestDay {
   room_c: (number | null)[];
   outdoor_c: (number | null)[];
   heater_kw: (number | null)[];
+  /** Absent in days stored before the heat pump direction default. */
+  undirected_kw?: (number | null)[] | null;
   solar_w_m2: (number | null)[];
   peer_c: Record<string, (number | null)[]>;
 }
@@ -46,6 +50,7 @@ export const roomRestRow = (row: { start_ms: number; duration_s?: number; room_c
   peer_c?: Record<string, number | null> }): RoomRestRow => ({
   start_ms: row.start_ms, duration_s: row.duration_s ?? 900, room_c: row.room_c, outdoor_c: row.outdoor_c,
   heat_w: typeof row.heat_w === "number" && Number.isFinite(row.heat_w) && row.heat_w >= 0 && roomHeatingDirectionKnown(row) ? row.heat_w : null,
+  undirected_w: typeof row.heat_w === "number" && Number.isFinite(row.heat_w) && row.heat_w >= 0 && row.cooling !== true ? row.heat_w : null,
   solar_w_m2: row.solar_w_per_m2 ?? null,
   ...(row.peer_c ? { peer_c: row.peer_c } : {}),
 });
@@ -71,7 +76,7 @@ export function archiveDays(series: HourlyRoomSeries, fromDay: number, toDay: nu
   });
   for (let day = fromDay; day <= toDay; day++) {
     out.push({ day, room_c: hours(series.room_c, day), outdoor_c: hours(series.outdoor_c, day), heater_kw: hours(series.heater_kw, day),
-      solar_w_m2: hours(series.solar_w_m2, day),
+      undirected_kw: hours(series.undirected_kw, day), solar_w_m2: hours(series.solar_w_m2, day),
       peer_c: Object.fromEntries(series.peers.map((key, j) => [key, hours(series.peer_c[j], day)])) });
   }
   return out;
@@ -88,7 +93,7 @@ export function seriesFromArchiveDays(days: readonly RoomRestDay[], peers: reado
   if (!(last >= first)) return emptyHourlySeries(peers);
   const count = (last - first + 1) * 24, blank = () => new Float64Array(count).fill(NaN);
   const series: HourlyRoomSeries = { start_hour: first * 24, peers: [...peers], room_c: blank(), outdoor_c: blank(), heater_kw: blank(),
-    solar_w_m2: blank(), peer_c: peers.map(blank) };
+    undirected_kw: blank(), solar_w_m2: blank(), peer_c: peers.map(blank) };
   const put = (into: Float64Array, values: readonly (number | null)[] | null | undefined, at: number) => {
     if (!Array.isArray(values)) return;
     for (let hour = 0; hour < 24 && hour < values.length; hour++) {
@@ -102,6 +107,7 @@ export function seriesFromArchiveDays(days: readonly RoomRestDay[], peers: reado
     put(series.room_c, row.room_c, at);
     put(series.outdoor_c, row.outdoor_c, at);
     put(series.heater_kw, row.heater_kw, at);
+    put(series.undirected_kw, row.undirected_kw, at);
     put(series.solar_w_m2, row.solar_w_m2, at);
     peers.forEach((key, j) => put(series.peer_c[j], row.peer_c?.[key], at));
   }
@@ -111,7 +117,7 @@ export function seriesFromArchiveDays(days: readonly RoomRestDay[], peers: reado
     Number.isNaN(series.heater_kw[end - 1]) && series.peer_c.every(values => Number.isNaN(values[end - 1]))) end--;
   const cut = (values: Float64Array) => values.subarray(0, end);
   return { ...series, room_c: cut(series.room_c), outdoor_c: cut(series.outdoor_c), heater_kw: cut(series.heater_kw),
-    solar_w_m2: cut(series.solar_w_m2), peer_c: series.peer_c.map(cut) };
+    undirected_kw: cut(series.undirected_kw), solar_w_m2: cut(series.solar_w_m2), peer_c: series.peer_c.map(cut) };
 }
 
 const dayOf = (iso: string) => Math.floor(Date.parse(`${iso}T00:00:00Z`) / DAY_MS);
@@ -126,7 +132,7 @@ export async function readRoomRestArchive(
   const days: RoomRestDay[] = [];
   for (let from = 0;; from += 1000) {
     const { data, error } = await service.from("energy_room_rest_days")
-      .select("day,room_c,outdoor_c,heater_kw,solar_w_m2,peer_c").eq("home_id", homeId).eq("room_key", roomKey)
+      .select("day,room_c,outdoor_c,heater_kw,undirected_kw,solar_w_m2,peer_c").eq("home_id", homeId).eq("room_key", roomKey)
       .order("day").range(from, from + 999);
     if (error) throw new Error(`energy_room_rest_days: ${error.message}`);
     for (const row of data ?? []) days.push({ ...row, day: dayOf(row.day) });
@@ -147,12 +153,13 @@ export async function syncRoomRestArchive(
   service: any, homeId: string, customerId: string, roomKey: string, peers: readonly string[], budgetDays: number, nowMs = Date.now(),
   read: typeof readConnectedRoomPlanningRows = readConnectedRoomPlanningRows,
 ): Promise<RoomRestSync> {
-  const stored = await service.from("energy_room_rest_archives").select("peers,evidence_at,policy_at,pending_days")
+  const stored = await service.from("energy_room_rest_archives").select("peers,evidence_at,policy_at,pending_days,reduction")
     .eq("home_id", homeId).eq("room_key", roomKey).maybeSingle();
   if (stored.error) throw new RoomRestSyncError("list", `energy_room_rest_archives: ${stored.error.message}`);
-  const state = stored.data as { peers: string[]; evidence_at: string | null; policy_at: string | null; pending_days: number[] } | null;
-  // A different set of connected rooms needs their columns for every day.
-  const continued = state !== null && state.evidence_at !== null && samePeers(state.peers ?? [], peers);
+  const state = stored.data as { peers: string[]; evidence_at: string | null; policy_at: string | null; pending_days: number[]; reduction?: number } | null;
+  // A different set of connected rooms needs their columns for every day, and
+  // days stored by an older reduction lack what this one stores.
+  const continued = state !== null && state.evidence_at !== null && samePeers(state.peers ?? [], peers) && state.reduction === ARCHIVE_REDUCTION;
   const { data: listed, error: listError } = await service.rpc("get_energy_room_rest_changes", { p_home_id: homeId, p_customer_id: customerId,
     p_room_key: roomKey, p_since: continued ? new Date(Date.parse(state.evidence_at!) - CLOCK_OVERLAP_MS).toISOString() : null });
   if (listError) throw new RoomRestSyncError("list", `get_energy_room_rest_changes: ${listError.message}`);
@@ -185,7 +192,7 @@ export async function syncRoomRestArchive(
     reduced += days.length;
   }
   const saved = await service.from("energy_room_rest_archives").upsert({ home_id: homeId, customer_id: customerId, room_key: roomKey,
-    peers: [...peers], evidence_at: changes.clock, policy_at: changes.policy_at ?? null, pending_days: rest,
+    peers: [...peers], evidence_at: changes.clock, policy_at: changes.policy_at ?? null, pending_days: rest, reduction: ARCHIVE_REDUCTION,
     updated_at: new Date(nowMs).toISOString() }, { onConflict: "home_id,room_key" });
   if (saved.error) throw new RoomRestSyncError("store", `energy_room_rest_archives: ${saved.error.message}`);
   return { reduced_days: reduced, pending_days: rest.length, failed: false };
