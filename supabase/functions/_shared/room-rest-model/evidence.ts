@@ -225,9 +225,11 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
     // A period counts toward the electricity comparison when most of it was observed.
     const counted = steps >= 20;
     check.daily.push({ hour: series.start_hour + from, metered_kwh: counted ? dayMetered : null, model_kwh: counted ? Math.max(0, dayNeeded) : null });
-    if (counted) { metered += dayMetered; needed += Math.max(0, dayNeeded); energyDays++; }
+    // Days are summed before flooring at zero: flooring each day would count a
+    // room's unexplained warm days and discard its cold ones.
+    if (counted) { metered += dayMetered; needed += dayNeeded; energyDays++; }
   }
   if (check.forecast_hours) { check.forecast_error_c = error / check.forecast_hours; check.unchanged_error_c = unchanged / check.forecast_hours; }
-  if (energyDays) { check.metered_kwh = metered; check.model_kwh = needed; }
+  if (energyDays) { check.metered_kwh = metered; check.model_kwh = Math.max(0, needed); }
   return check;
 }

@@ -257,12 +257,36 @@ use it yet, because it reads only 90 days per view. Reading the whole history
 on every view is too slow, so the stored hourly archive below is now required
 for the model's quality as well as for speed.
 
+### Season changes
+
+Owner concern, 29 November 2026: a model that learns from the past will
+over-allocate in spring and under-allocate in autumn. Checked the same day by
+repeating the held-out check as of earlier dates (`--days-ago`), each time with
+only the history before that date and the 45-day half-life:
+
+- In deep winter and through autumn the model's electricity for the whole home
+  was within about a tenth of the meter, slightly under at the end of November.
+- In March and April it was 15–20 % over, and in mid-May, when little heating
+  remained, more than double.
+
+So the concern is confirmed for spring and, mildly, in direction for late
+autumn. This is one year of one home, and each spring check had only its first
+winter behind it. The likely cause is sun: at the same outdoor temperature a
+room gains more from the sun in spring than in the winter the model learned
+from, and the model has no solar term. The observations already carry
+irradiance; the hourly history and its export do not yet. Next step for this:
+add irradiance to the hourly history and a nonnegative solar term to the
+model, and repeat this check across the seasons before accepting it.
+
 Still wrong after this on the owner's home: one room with an unusable fit (its
 thermometer was missing for a long period and a 12-hour heater delay was
 chosen), one room whose electricity is still underestimated, and two rooms
 where the forecast is no better than assuming no change. The electricity
-comparison also overstates the model for rooms that use almost no heating,
-because each day's figure is floored at zero.
+comparison floored each day at zero until 29 November 2026, which overstated
+the model for rooms that use almost no heating; it now sums the days first.
+Two rooms beside the pool room draw most of their heat from it, as the owner
+intends, so their own heaters barely run and their electricity comparison
+carries little information.
 
 ## Acceptance before this model controls heating
 
@@ -272,6 +296,29 @@ On real captured days, held outside this public repository:
    actually consumed.
 2. Planned kWh per room against what that room has used in similar weather.
 3. Comfort targets met.
+
+## Handover, 29 November 2026
+
+State: stages 1 and 2 are on `dev` and deployed to TEST. The Model tab reads 90
+days per view with every hour counted equally. Recency weighting is in
+`fitRoomRest` but not used by the view. Nothing in planning uses this model.
+
+Next, in the owner's order of importance (a working model first):
+
+1. Stored hourly history (stage 2b), with irradiance, so the view fits the whole
+   history with the 45-day half-life and loads at once.
+2. Solar term, checked across seasons with `--days-ago`.
+3. The SHS app's backup thermometer and humidity sensor (stage 2c), which also
+   repairs the room whose thermometer failed.
+4. The room whose electricity is still underestimated, and the heater delay
+   that was chosen at its 12-hour limit for a room with missing readings.
+5. The download link saves long after the click and a browser can block that;
+   make it prepare first and save on a second click.
+
+To repeat the evaluation: on a room's Model tab on the TEST site, "Download
+every room's hourly history", keep the file outside this repository, and run
+`scripts/room-rest-evaluate.ts <file> --half-life 45`, with `--days-ago` for
+other seasons.
 
 ## Stages
 
