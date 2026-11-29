@@ -236,6 +236,34 @@ same for every room:
   hourly archive that extends this to the whole retained history, and removes
   the repeated read, is not built yet.
 
+## How much history, and how it is weighted
+
+Finding on the owner's home, 29 November 2026, from the exported hourly history
+and `scripts/room-rest-evaluate.ts` (the figures stay outside this repository):
+
+- No fixed window works for every room. Heavily heated rooms were forecast best
+  from the newest 45–60 days. Rooms heated little this season needed last
+  winter: from 90 days their electricity was underestimated by half or more.
+- Every hour of the whole history counted equally was the worst choice: no
+  better than assuming no change, with electricity overestimated in several
+  rooms. A room does not behave the same in summer and in the heating season.
+- The whole history with recent hours counting for more was best on both
+  measures, at a half-life of about 45 days. Old hours still pin down what the
+  recent ones cannot, such as heating in cold weather. Recency weighting inside
+  a 90- or 180-day window gained little; the gain needs the older history.
+
+`fitRoomRest` therefore takes `recency_half_life_days`. The Model tab does not
+use it yet, because it reads only 90 days per view. Reading the whole history
+on every view is too slow, so the stored hourly archive below is now required
+for the model's quality as well as for speed.
+
+Still wrong after this on the owner's home: one room with an unusable fit (its
+thermometer was missing for a long period and a 12-hour heater delay was
+chosen), one room whose electricity is still underestimated, and two rooms
+where the forecast is no better than assuming no change. The electricity
+comparison also overstates the model for rooms that use almost no heating,
+because each day's figure is floored at zero.
+
 ## Acceptance before this model controls heating
 
 On real captured days, held outside this public repository:
@@ -251,6 +279,8 @@ On real captured days, held outside this public repository:
 |---|---|
 | 1. Learner, forecast, planner form, evidence points, synthetic tests | Implemented 29 November 2026 |
 | 2. Fit from room history and show plain figures and the held-out temperature and electricity check on the Model tab | Implemented 29 November 2026 over the last 90 days; the whole-history hourly archive and the heater's configured running power are not yet used. Not accepted: on the first deployment's check the model was clearly better than assuming no change in only a minority of the owner's rooms, so the model itself needs work before stage 3 |
+| 2b. Stored hourly archive, updated as observations arrive, so the model reads the whole history with a 45-day half-life and the Model tab and export stop re-reading raw history | Not started; next |
+| 2c. [Backup thermometer and humidity](room-sensor-inputs.md) in the SHS app and their use by the model | Not started |
 | 3. Planner reads this model in Verification beside the existing path | Not started |
 | 4. Acceptance on real days; owner decides on Controlling | Not started |
 | 5. Remove the superseded learner and search | Not started |

@@ -247,3 +247,17 @@ Deno.test("connected rooms come from either stored connection shape, and unknown
   assertEquals(roomRestRow({ ...row, cooling: true, operation_fact: "heating" }).heat_w, 800);
   assertEquals(roomRestRow({ ...row, cooling: false, heat_w: null }).heat_w, null);
 });
+
+Deno.test("recency weighting follows a room that changed while old hours still inform it", () => {
+  // The same synthetic room, but its connected-room exchange doubles for the last 40 days (a door now left open).
+  const before = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 160 });
+  const changed: SyntheticRoom = { ...SYNTHETIC_ROOM, days: 40, seed: 11, peers: [{ ...SYNTHETIC_ROOM.peers[0], per_h: 0.2 }] };
+  const after = syntheticRoomRows(changed, before[before.length - 1].start_ms + 900_000);
+  const series = hourlyRoomSeries([...before, ...after], PEERS);
+  const equal = fitRoomRest(series, { rated_kw: 1.5 })!, recent = fitRoomRest(series, { rated_kw: 1.5, recency_half_life_days: 20 })!;
+  const truth = syntheticReturnPerH(changed);
+  assert(Math.abs(recent.return_per_h - truth) < Math.abs(equal.return_per_h - truth), `${recent.return_per_h} is nearer ${truth} than ${equal.return_per_h}`);
+  within(recent.return_per_h, truth, 0.2, "return rate after the change");
+  // No half-life is exactly the unweighted fit.
+  assertEquals(fitRoomRest(series, { rated_kw: 1.5, recency_half_life_days: null }), equal);
+});

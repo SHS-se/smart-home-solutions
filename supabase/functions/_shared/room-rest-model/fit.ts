@@ -46,6 +46,9 @@ export interface RoomRestOptions {
   default_rate_c_per_h?: number;
   default_weight_h?: number;
   lags_h?: readonly number[];
+  /** An hour counts half as much for every this many days of age, measured
+   * from the newest hour. Default: every hour counts equally. */
+  recency_half_life_days?: number | null;
 }
 
 export interface RoomRestHeater {
@@ -198,7 +201,8 @@ function nonnegative(A: Float64Array, c: Float64Array, p: number): Float64Array 
 interface Prior { column: number; value: number; information: number }
 interface Solved { steps: Steps; theta: Float64Array; weight: Float64Array; residual: Float64Array; A: Float64Array }
 
-function solveSteps(steps: Steps, prior: Prior | null): Solved {
+/** `base` is each step's weight before sporadic disturbances are down-weighted. */
+function solveSteps(steps: Steps, prior: Prior | null, base: Float64Array | null = null): Solved {
   const { n, p, x, y } = steps, weight = new Float64Array(n).fill(1), residual = new Float64Array(n);
   const heater = prior?.column ?? -1;
   let theta = new Float64Array(p), A = new Float64Array(p * p);
@@ -206,7 +210,7 @@ function solveSteps(steps: Steps, prior: Prior | null): Solved {
     A = new Float64Array(p * p);
     const c = new Float64Array(p);
     for (let i = 0; i < n; i++) {
-      const w = weight[i], row = i * p;
+      const w = weight[i] * (base ? base[i] : 1), row = i * p;
       for (let a = 0; a < p; a++) {
         const wa = w * x[row + a];
         c[a] += wa * y[i];
@@ -237,6 +241,7 @@ function solveSteps(steps: Steps, prior: Prior | null): Solved {
       weight[i] = off ? Math.min(1, ROBUST_SCALES * spread / Math.abs(residual[i] || spread)) : 1;
     }
   }
+  if (base) for (let i = 0; i < n; i++) weight[i] *= base[i];
   return { steps, theta, weight, residual, A };
 }
 
@@ -255,12 +260,17 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
   const prior: Prior | null = rated ? { column, value: defaultGain,
     information: (options.default_weight_h ?? DEFAULT_HEATING_WEIGHT_H) * rated * rated } : null;
 
+  // Recent behaviour counts for more; old hours still pin down what recent ones cannot.
+  const halfLife = options.recency_half_life_days, newest = kw.length - 1;
+  const recency = (steps: Steps): Float64Array | null => halfLife && halfLife > 0
+    ? Float64Array.from(steps.at, t => Math.pow(0.5, (newest - t) / (halfLife * 24))) : null;
   let lag = lags.length === 1 ? lags[0] : 0;
   if (rated && heatedHours > 0 && lags.length > 1) {
     // Every candidate is judged on the same heater-influenced hours.
     const ordered = [...lags].sort((a, b) => a - b), allowed = delayedHeaterKw(kw, ordered[ordered.length - 1]);
     const heatedError = (candidate: number): number => {
-      const solved = solveSteps(buildSteps(series, delayedHeaterKw(kw, candidate), allowed), prior);
+      const candidateSteps = buildSteps(series, delayedHeaterKw(kw, candidate), allowed);
+      const solved = solveSteps(candidateSteps, prior, recency(candidateSteps));
       let error = 0, influenced = 0;
       for (let i = 0; i < solved.steps.n; i++) {
         const t = solved.steps.at[i];
@@ -286,7 +296,8 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
     }
   }
 
-  const solved = solveSteps(buildSteps(series, rated ? delayedHeaterKw(kw, lag) : null, null), prior);
+  const finalSteps = buildSteps(series, rated ? delayedHeaterKw(kw, lag) : null, null), finalBase = recency(finalSteps);
+  const solved = solveSteps(finalSteps, prior, finalBase);
   const { steps, theta, weight, residual, A } = solved, { n, p } = steps;
   if (n < p + 2) return null;
   let weights = 0, squares = 0, meanY = 0, downweighted = 0, information = 0;
@@ -294,7 +305,7 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
     weights += weight[i];
     squares += weight[i] * residual[i] * residual[i];
     meanY += weight[i] * steps.y[i];
-    if (weight[i] < 1) downweighted++;
+    if (weight[i] < (finalBase ? finalBase[i] : 1) - 1e-12) downweighted++;
     if (rated) information += weight[i] * steps.x[i * p + column] * steps.x[i * p + column];
   }
   meanY /= weights;
