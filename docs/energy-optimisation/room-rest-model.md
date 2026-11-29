@@ -654,6 +654,23 @@ electricity used between 09 and 15 rose in several rooms (10 % to 25 % in one).
 That is a different schedule, which the model takes as given; no error has
 been traced to it.
 
+**Causes found, in one table (29 November).**
+
+| Cause | Size in the check | What it does to the model | Status |
+|---|---|---|---|
+| A heat pump warming the room beside it | 38–73 kWh a winter fortnight in one room, 12–33 in another in autumn | Those rooms' forecasts miss the warm-up, and a plan cannot know that running the heat pump warms the neighbour | Term proposed, not built |
+| The check floored each room at zero | Turned three fortnights from under to over | None. Only the scoreboard | To fix in the check |
+| The pool heated in the cold season from September | 46–92 kWh a fortnight over, September and October | The model expected last winter's house; caught up by mid-November on its own | Owner to connect the pool room to the floor above |
+| A room's thermometer exchanged for one reading 0.9 °C lower | 18 kWh under in one fortnight | The room appears to have cooled; fades over about six weeks | Instrument change to be marked, see room sensor inputs |
+| Thermometers that stopped moving | A room with no usable fit | None now: the readings are left out | Done |
+| Heat pump direction not recorded before 19 October 2026 | Most of two rooms' heated hours missing | None now: counted as heating outside summer | Done |
+| A fixed place that in fact warms with the season | 22–122 kWh in one room, May to early July, when the meters read near zero | Mild-season forecasts in rooms beside unmeasured spaces | Waits for the unheated rooms to be connected |
+| Weather turning within a fortnight | Single fortnights of 27–42 kWh in one room | None lasting | Accepted by the owner |
+
+Not explained: the first fortnight, fitted on ten weeks of history, and a
+kitchen 22–44 kWh under from March to mid-May. The control change after the
+solar panels moved heating toward midday and no error has been traced to it.
+
 The paragraphs below were written before this breakdown. The tests they report
 stand; their reading of the whole-home table as one constant cause does not.
 

@@ -128,6 +128,32 @@ as long as it still reports, and a replacement with no overlap at all is sent
 as a new reference so the model can treat the step as a change of instrument
 and not of the room.
 
+### Knowing which instrument a reading came from (proposed, not decided)
+
+Raised by the owner on 29 November: the app could remember what was entered so
+an exchange is known, but then a wrong entry is recorded as faithfully as a
+right one, and nothing says which is which.
+
+Proposed answer: do not judge an entry against another entry. Judge each
+sensor against the room's own heater, whose meter is the one thing known to be
+in the room.
+
+1. **Readings carry their instrument.** The app records which Home Assistant
+   entity and device a room's reading came from and since when, and sends a
+   change of instrument with the history. Nothing is overwritten, so a wrong
+   entry can be withdrawn later with the hours it produced.
+2. **An exchange needs no correction, only a marker.** A steady offset `b` in
+   a room's thermometer adds `b` times the room's return rate to the constant
+   term and changes nothing else. One constant per instrument absorbs an
+   exchange exactly without knowing the offset or which sensor is right.
+3. **A sensor is accepted when it answers the room's heater.** A sensor in the
+   room warms when the heater runs. One that does not, or that follows the
+   outdoor temperature, is shown beside the room as a warning with one
+   question, and its hours are left out while the room keeps the model it had.
+4. **A sensor moved without a change in settings** shows as a step against the
+   room's neighbours and against its own heater response. The same warning
+   asks; the model does not decide silently.
+
 ### What the app sends
 
 The room keeps one identity. Readings resolved from the backup are sent as the
