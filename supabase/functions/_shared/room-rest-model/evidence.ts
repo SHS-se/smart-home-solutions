@@ -7,7 +7,7 @@
  */
 import type { HourlyRoomSeries } from "./hourly.ts";
 import { delayedHeaterKw, fitRoomRest, HEATED_KW, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
-import { restTemperature, stepRoomRest, steadyLiftCPerKw } from "./forecast.ts";
+import { heaterOffChangeCPerH, restTemperature, stepRoomRest, steadyLiftCPerKw } from "./forecast.ts";
 
 const peersAt = (series: HourlyRoomSeries, t: number) => series.peer_c.map(values => values[t]);
 const complete = (series: HourlyRoomSeries, t: number) =>
@@ -154,4 +154,80 @@ export function backtestRoomRest(series: HourlyRoomSeries, options: RoomRestOpti
     unchanged += Math.abs(series.room_c[from] - series.room_c[from + horizonH]);
   }
   return forecasts ? { horizon_h: horizonH, forecasts, model_error_c: modelError / forecasts, unchanged_error_c: unchanged / forecasts } : null;
+}
+
+export interface RoomRestCheck {
+  /** Whole 24-hour periods at the end of the history that the model did not learn from. */
+  days: number;
+  forecast_hours: number;
+  /** Mean absolute error over every forecast hour, °C. */
+  forecast_error_c: number | null;
+  /** The same for "the temperature stays where the period began". */
+  unchanged_error_c: number | null;
+  /** Heating electricity over the periods: metered, and what the model says the measured temperatures needed. */
+  metered_kwh: number | null;
+  model_kwh: number | null;
+  daily: { hour: number; metered_kwh: number | null; model_kwh: number | null }[];
+  /** Hour-by-hour series over the periods; null where a reading or forecast is missing. */
+  start_hour: number;
+  measured_c: (number | null)[];
+  model_c: (number | null)[];
+  heater_kw: (number | null)[];
+}
+
+/**
+ * Fit on everything before the last `days` 24-hour periods, then for each
+ * period (a) forecast the temperature from its first reading with the
+ * electricity and surroundings that occurred, and (b) work out the electricity
+ * the measured temperatures would have needed. The model sees neither the
+ * temperatures inside a forecast nor the metered electricity it is compared with.
+ */
+export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRestOptions = {}, days = 14): RoomRestCheck | null {
+  const count = series.room_c.length, split = count - days * 24;
+  if (split < 48) return null;
+  const cut = (values: Float64Array) => values.subarray(0, split);
+  const model = fitRoomRest({ ...series, room_c: cut(series.room_c), outdoor_c: cut(series.outdoor_c),
+    heater_kw: cut(series.heater_kw), peer_c: series.peer_c.map(cut) }, options);
+  if (!model) return null;
+  const gain = model.heater?.c_per_kwh ?? 0, kw = series.heater_kw;
+  const delayed = delayedHeaterKw(kw, model.heater?.lag_h ?? 0);
+  const present = (value: number) => Number.isNaN(value) ? null : value;
+  const check: RoomRestCheck = { days, forecast_hours: 0, forecast_error_c: null, unchanged_error_c: null, metered_kwh: null, model_kwh: null,
+    daily: [], start_hour: series.start_hour + split, measured_c: Array.from(series.room_c.subarray(split), present),
+    model_c: new Array(count - split).fill(null), heater_kw: Array.from(kw.subarray(split), present) };
+  const between = (t: number) => ({ outdoor_c: (series.outdoor_c[t] + series.outdoor_c[t + 1]) / 2,
+    peer_c: series.peer_c.map(values => (values[t] + values[t + 1]) / 2) });
+  const surroundings = (t: number) => !Number.isNaN(series.outdoor_c[t]) && series.peer_c.every(values => !Number.isNaN(values[t]));
+  let error = 0, unchanged = 0, metered = 0, needed = 0, energyDays = 0;
+  for (let from = split; from + 24 <= count; from += 24) {
+    if (complete(series, from) && !Number.isNaN(delayed[from])) {
+      let state = { temperature_c: series.room_c[from], delayed_kw: delayed[from] };
+      check.model_c[from - split] = state.temperature_c;
+      for (let t = from; t + 1 < from + 24; t++) {
+        // A forecast ends at the first hour whose surroundings or electricity are unknown.
+        if (!surroundings(t + 1) || Number.isNaN(kw[t] + kw[t + 1])) break;
+        state = stepRoomRest(model, state, { ...between(t), heater_kw: (kw[t] + kw[t + 1]) / 2 }, 1);
+        check.model_c[t + 1 - split] = state.temperature_c;
+        if (Number.isNaN(series.room_c[t + 1])) continue;
+        check.forecast_hours++;
+        error += Math.abs(state.temperature_c - series.room_c[t + 1]);
+        unchanged += Math.abs(series.room_c[from] - series.room_c[t + 1]);
+      }
+    }
+    let dayMetered = 0, dayNeeded = 0, steps = 0;
+    for (let t = from; t + 1 < from + 24 && gain > 0; t++) {
+      if (!complete(series, t) || !complete(series, t + 1) || Number.isNaN(kw[t] + kw[t + 1])) continue;
+      const conditions = between(t), mid = (series.room_c[t] + series.room_c[t + 1]) / 2;
+      dayNeeded += (series.room_c[t + 1] - series.room_c[t] - heaterOffChangeCPerH(model, mid, conditions.outdoor_c, conditions.peer_c)) / gain;
+      dayMetered += (kw[t] + kw[t + 1]) / 2;
+      steps++;
+    }
+    // A period counts toward the electricity comparison when most of it was observed.
+    const counted = steps >= 20;
+    check.daily.push({ hour: series.start_hour + from, metered_kwh: counted ? dayMetered : null, model_kwh: counted ? Math.max(0, dayNeeded) : null });
+    if (counted) { metered += dayMetered; needed += Math.max(0, dayNeeded); energyDays++; }
+  }
+  if (check.forecast_hours) { check.forecast_error_c = error / check.forecast_hours; check.unchanged_error_c = unchanged / check.forecast_hours; }
+  if (energyDays) { check.metered_kwh = metered; check.model_kwh = needed; }
+  return check;
 }

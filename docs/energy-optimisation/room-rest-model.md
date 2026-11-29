@@ -145,38 +145,76 @@ horizon. The first candidate is each neighbour's recent time-of-day profile.
 
 ## What the UI shows
 
-`evidence.ts` supplies measured points; the lines come from the model.
-`view.ts` assembles the numbers, points and lines for one room, and the browser
-draws them as given (`RoomRestModel.tsx`); it fits nothing. The section "How
-this room behaves" sits at the top of the room's Model tab, above the earlier
-run charts, which stay until the superseded learner is removed. It says that
-the model is under evaluation and not yet used for planning.
+Owner, 29 November 2026: plain figures such as "0.89 °C per kWh" are
+understandable; the scatter graphs with model lines and the term "return time"
+were not. A cooling rate in °C per hour is wanted. Explanations must be simple,
+and how something is explained must never change the model's behaviour.
 
-`read.ts` serves it as `view: "rest"` of the existing `energy-room-diagnostics`
-function: a separate request, so neither view can delay or fail the other. It
-authorizes through the same caller RPC as the Model tab, takes connected rooms
-from the app-owned connection map, reads the last 90 days of source-qualified
-native observations and fits on the spot. It writes nothing and creates no
-learning job. Electricity counts as heating only when the meter reading and the
-heating direction are both known. A test covers late newest hours, a hole in
-the middle and an unavailable meter.
+`view.ts` computes every figure from the same `RoomRestModel` that planning
+will use, and the browser draws them as given (`RoomRestModel.tsx`); it fits
+nothing. The section "How this room behaves" sits at the top of the room's
+Model tab, above the earlier run charts, which stay until the superseded
+learner is removed. It says that the model is being tested and is not yet used
+for planning.
 
-The headline figures are the resting temperature under the newest complete
-hour's conditions, the return half-life, and the heater lift with its measured
-share. Then:
+Three figures, each for the newest hour with every reading:
 
-1. **Where the room settles:** one point per day (heater-off days measured
-   directly; heated days with the heater's contribution removed, marked as
-   such) against outdoor temperature, beside the model's resting temperature.
-2. **How fast it returns:** measured hourly change against °C above or below
-   rest. The model's line has slope −return rate through the origin. This
-   replaces "cooling rate against outdoor temperature", whose axis hid the fact
-   that cooling slows as the room settles.
-3. **What the heater adds:** each measured heating run beside the model's
-   answer for the same electricity and surroundings.
-4. **Forecast check:** fit on the earlier history, forecast the rest with the
-   electricity and surroundings that occurred, and report the 12-hour error
-   beside the error of assuming no change.
+1. **With the heater off, right now:** "Cools 0.31 °C per hour" (or warms, or
+   holds steady), with the room and outdoor temperature it applies to and the
+   temperature at which the cooling stops. This is the return rate times the
+   distance to the resting temperature, worded as a rate.
+2. **The heater:** °C per kWh, the share of it that is measured and the heated
+   hours behind that share, and any delay.
+3. **Keeping the present temperature today:** kWh per day, the average kW, and
+   a note when that exceeds the heater.
+
+Then which connected rooms the model uses, and any it does not with the share
+of time their thermometer is present.
+
+**Does the model match what happened?** `heldOutRoomRestCheck` fits without the
+last 14 days and then, for each of those 24-hour periods:
+
+- forecasts the temperature from the period's first reading, using the
+  electricity and surroundings that occurred, never the temperatures inside
+  the period. The tab draws measured and forecast temperature over time and
+  states the average error beside the error of assuming no change, including
+  when the model is no better;
+- works out the electricity the measured temperatures needed and compares it
+  with the meter, in total and per day. The model never sees that meter data.
+
+The earlier day, return and run scatter points remain in `evidence.ts` with
+their tests but are no longer shown.
+
+`read.ts` serves the view as `view: "rest"` of the existing
+`energy-room-diagnostics` function: a separate request, so neither view can
+delay or fail the other. It authorizes through the same caller RPC as the Model
+tab, takes connected rooms from the app-owned connection map, reads the last 90
+days of source-qualified native observations and fits on the spot. It writes
+nothing and creates no learning job. Electricity counts as heating only when
+the meter reading and the heating direction are both known. A test covers late
+newest hours, a hole in the middle and an unavailable meter. `view:
+"rest-hours"` returns the same hourly history to the same authorized caller,
+for analysis of the model against the home's own data outside this repository;
+the section's "Download this room's hourly history" link saves it as a file.
+
+The tab states where the temperature settles only when the fitted return
+half-life is within 72 hours. Beyond that it says the readings do not yet show
+it. This is wording only; the model and the other figures are unchanged.
+
+### Connected rooms with missing readings
+
+Finding, 29 November 2026: a room's dominant neighbour was left out by the
+first rule (a neighbour needed readings in 80 % of hours), and that room's
+held-out forecast was worse than assuming no change. Two rules replace it, the
+same for every room:
+
+- Gaps of up to three hours in a connected room's temperature are estimated by
+  a straight line between the readings on either side. Only neighbours are
+  bridged; the room's own temperature, the outdoor temperature and heater
+  electricity are never estimated.
+- A neighbour still present in under 80 % of hours is added when it improves
+  the held-out forecast by at least 5 %. Using it costs the hours in which it
+  is missing, so it has to earn its place.
 
 ## Performance design
 
@@ -210,7 +248,7 @@ On real captured days, held outside this public repository:
 | Stage | Status |
 |---|---|
 | 1. Learner, forecast, planner form, evidence points, synthetic tests | Implemented 29 November 2026 |
-| 2. Fit from room history and show the three numbers, three graphs and the forecast check on the Model tab | Implemented 29 November 2026 over the last 90 days; the whole-history hourly archive and the heater's configured running power are not yet used |
+| 2. Fit from room history and show plain figures and the held-out temperature and electricity check on the Model tab | Implemented 29 November 2026 over the last 90 days; the whole-history hourly archive and the heater's configured running power are not yet used. Not accepted: on the first deployment's check the model was clearly better than assuming no change in only a minority of the owner's rooms, so the model itself needs work before stage 3 |
 | 3. Planner reads this model in Verification beside the existing path | Not started |
 | 4. Acceptance on real days; owner decides on Controlling | Not started |
 | 5. Remove the superseded learner and search | Not started |

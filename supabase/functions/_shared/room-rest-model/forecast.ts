@@ -34,6 +34,10 @@ export function restTemperature(model: RoomRestModel, outdoorC: number, peerC: r
   return model.return_per_h > 1e-9 ? forcing(model, outdoorC, peerC) / model.return_per_h : null;
 }
 
+/** Temperature change per hour with the heater off, °C/h; negative is cooling. */
+export const heaterOffChangeCPerH = (model: RoomRestModel, temperatureC: number, outdoorC: number, peerC: readonly number[]): number =>
+  forcing(model, outdoorC, peerC) - model.return_per_h * temperatureC;
+
 /** Hours for half of a gap to the resting temperature to close. */
 export const returnHalfLifeH = (model: RoomRestModel): number | null =>
   model.return_per_h > 1e-9 ? Math.LN2 / model.return_per_h : null;

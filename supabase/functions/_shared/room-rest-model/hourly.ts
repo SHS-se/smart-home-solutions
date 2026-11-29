@@ -105,6 +105,32 @@ export function mergeHourlySeries(base: HourlyRoomSeries, update: HourlyRoomSeri
     peer_c: base.peer_c.map((values, j) => merge(values, update.peer_c[j])) };
 }
 
+/** A connected room's missing hours are estimated across gaps up to this long. */
+export const PEER_GAP_HOURS = 3;
+
+/**
+ * Estimate short gaps in connected-room temperatures by a straight line
+ * between the readings on either side. A neighbour's air changes slowly, and
+ * without this a thermometer that skips single hours would be unusable. Only
+ * gaps with a reading on both sides are filled; the room's own temperature,
+ * the outdoor temperature and the heater's electricity are never estimated.
+ */
+export function bridgePeerGaps(series: HourlyRoomSeries, maxHours = PEER_GAP_HOURS): HourlyRoomSeries {
+  return { ...series, peer_c: series.peer_c.map(values => {
+    const out = Float64Array.from(values);
+    let before = -1;
+    for (let t = 0; t < out.length; t++) {
+      if (Number.isNaN(values[t])) continue;
+      const gap = t - before - 1;
+      if (before >= 0 && gap > 0 && gap <= maxHours) {
+        for (let i = 1; i <= gap; i++) out[before + i] = values[before] + (values[t] - values[before]) * i / (gap + 1);
+      }
+      before = t;
+    }
+    return out;
+  }) };
+}
+
 /** Keep connected rooms whose thermometer covers most of this room's own
  * usable hours; a mostly missing neighbour would otherwise discard them. */
 export function coveredPeers(series: HourlyRoomSeries, share = 0.8): string[] {

@@ -23,11 +23,11 @@ Deno.serve(async request => {
     const service = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
     // The resting-temperature model is its own request so that neither view
     // can delay or fail the other.
-    if (body.view === "rest") {
+    if (body.view === "rest" || body.view === "rest-hours") {
       const started = performance.now();
-      const result = await readRoomRestView(caller, service, body.home_id, body.room_key);
-      console.log("[ROOM-REST]", JSON.stringify({hours: result.rest.hours, peers: result.rest.peers.length,
-        fitted: result.rest.model !== null, wall_ms: Math.round(performance.now() - started)}));
+      const result = await readRoomRestView(caller, service, body.home_id, body.room_key, body.view === "rest-hours");
+      console.log("[ROOM-REST]", JSON.stringify({view: body.view, wall_ms: Math.round(performance.now() - started),
+        ..."rest" in result ? {hours: result.rest.hours, peers: result.rest.peers.length, fitted: result.rest.model !== null} : {}}));
       return json(result);
     }
     return json(await readRoomDiagnostics(caller, service, body.home_id, body.room_key));

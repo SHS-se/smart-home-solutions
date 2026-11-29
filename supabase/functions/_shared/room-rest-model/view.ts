@@ -1,66 +1,118 @@
 /**
  * Room resting-temperature model: everything the Model tab shows for one room.
  *
- * Pure. The browser draws these numbers, points and lines as given and fits
- * nothing itself; each line is computed from the same RoomRestModel as the
- * numbers beside it.
+ * Pure. The browser draws these numbers and series as given and fits nothing.
+ * Every figure is computed from the same RoomRestModel; how a figure is worded
+ * for the user never feeds back into the model.
  */
-import { coveredPeers, hourlyRoomSeries, selectPeers, type HourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
+import { bridgePeerGaps, hourlyRoomSeries, selectPeers, type HourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
 import { fitRoomRest, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
-import { restTemperature, returnHalfLifeH, steadyLiftCPerKw } from "./forecast.ts";
-import { backtestRoomRest, heatingRunPoints, restDayPoints, returnBins,
-  type HeatingRunPoint, type RestDayPoint, type ReturnBin, type RoomRestBacktest } from "./evidence.ts";
+import { heaterOffChangeCPerH, holdingPowerKw, restTemperature, returnHalfLifeH, steadyLiftCPerKw } from "./forecast.ts";
+import { heldOutRoomRestCheck, type RoomRestCheck } from "./evidence.ts";
 
 export interface RoomRestView {
-  kind: "room_rest_v1";
+  kind: "room_rest_v2";
   from_at: string | null;
   to_at: string | null;
   hours: { total: number; usable: number };
   /** Connected rooms in the model, in its peer order. */
   peers: string[];
-  /** Connected rooms left out because their thermometer is mostly missing. */
+  /** Connected rooms that are not in the model. */
   omitted_peers: string[];
+  /** Share of this room's usable hours in which each connected room's thermometer was present. */
+  peer_coverage: { key: string; share: number }[];
   /** Null when the history has fewer usable hours than the model has numbers. */
   model: RoomRestModel | null;
   numbers: null | {
     return_half_life_h: number | null;
     heater_c_per_kwh: number | null;
     steady_lift_c_per_kw: number | null;
-    /** Steady temperature above rest at the heater's full power. */
     full_power_lift_c: number | null;
   };
-  /** The newest hour with every reading, and where the room rests under it. */
-  latest: null | { at: string; room_c: number; outdoor_c: number; peer_c: number[]; rest_c: number | null };
-  /** Resting temperature against outdoor temperature with connected rooms at their median. */
-  rest_line: null | { peer_c: number[]; points: { outdoor_c: number; rest_c: number }[] };
-  days: RestDayPoint[];
-  returns: ReturnBin[];
-  runs: HeatingRunPoint[];
-  backtest: RoomRestBacktest | null;
+  /** The newest hour with every reading, and what the model says about it. */
+  now: null | {
+    at: string;
+    room_c: number;
+    outdoor_c: number;
+    peer_c: number[];
+    /** Where the room settles with its heater off; null with no measurable return. */
+    rest_c: number | null;
+    /** Change with the heater off at the room's present temperature, °C/h; negative is cooling. */
+    heater_off_change_c_per_h: number;
+    /** Continuous power, and its daily electricity, that keeps the present temperature. */
+    hold_kw: number | null;
+    hold_kwh_per_day: number | null;
+  };
+  check: RoomRestCheck | null;
+}
+
+/** Compact hourly history, for analysis outside the model. */
+export interface RoomRestHours {
+  kind: "room_rest_hours_v1";
+  start_hour: number;
+  peers: string[];
+  room_c: (number | null)[];
+  outdoor_c: (number | null)[];
+  heater_kw: (number | null)[];
+  peer_c: (number | null)[][];
 }
 
 const HOUR_MS = 3_600_000;
+/** A connected room is used from the start when its thermometer covers this share of the room's usable hours. */
+const PEER_SHARE = 0.8;
+/** A sparser connected room is added only when it improves the held-out forecast by this factor. */
+const PEER_IMPROVEMENT = 0.95;
 const round = (value: number, digits = 3) => { const scale = 10 ** digits; return Math.round(value * scale) / scale; };
 const optional = (value: number | null, digits = 3) => value === null || !Number.isFinite(value) ? null : round(value, digits);
 const at = (hour: number) => new Date(hour * HOUR_MS).toISOString();
 
-function median(values: Float64Array): number | null {
-  const present = Array.from(values).filter(value => !Number.isNaN(value)).sort((a, b) => a - b);
-  return present.length ? present[present.length >> 1] : null;
+/** Connected rooms that are mostly present, then any sparser one that makes
+ * held-out forecasts better. Using a sparse neighbour costs the hours it is
+ * missing, so it has to earn its place; the rule is the same for every room. */
+function peerShares(series: HourlyRoomSeries): number[] {
+  let usable = 0;
+  const seen = series.peers.map(() => 0);
+  for (let t = 0; t < series.room_c.length; t++) {
+    if (Number.isNaN(series.room_c[t] + series.outdoor_c[t])) continue;
+    usable++;
+    for (let j = 0; j < seen.length; j++) if (!Number.isNaN(series.peer_c[j][t])) seen[j]++;
+  }
+  return seen.map(count => usable ? count / usable : 0);
 }
 
-export function roomRestViewFromSeries(all: HourlyRoomSeries, options: RoomRestOptions = {}): RoomRestView {
-  const peers = coveredPeers(all), series = selectPeers(all, peers), count = series.room_c.length;
+function choosePeers(all: HourlyRoomSeries, options: RoomRestOptions): { peers: string[]; coverage: { key: string; share: number }[] } {
+  const shares = peerShares(all);
+  const coverage = all.peers.map((key, j) => ({ key, share: shares[j] }));
+  let chosen = coverage.filter(peer => peer.share >= PEER_SHARE).map(peer => peer.key);
+  const sparse = coverage.filter(peer => peer.share > 0 && peer.share < PEER_SHARE).sort((a, b) => b.share - a.share);
+  if (!sparse.length) return { peers: chosen, coverage };
+  const error = (peers: string[]) => {
+    const check = heldOutRoomRestCheck(selectPeers(all, peers), options);
+    return check && check.forecast_hours >= 48 ? check.forecast_error_c : null;
+  };
+  let best = error(chosen);
+  for (const candidate of sparse) {
+    const trial = all.peers.filter(key => chosen.includes(key) || key === candidate.key), trialError = error(trial);
+    if (trialError !== null && (best === null || trialError < PEER_IMPROVEMENT * best)) { chosen = trial; best = trialError; }
+  }
+  return { peers: chosen, coverage };
+}
+
+export function roomRestViewFromSeries(measured: HourlyRoomSeries, options: RoomRestOptions = {}): RoomRestView {
+  // The shares shown are of measured readings; the model also uses short bridged gaps.
+  const present = peerShares(measured), all = bridgePeerGaps(measured);
+  const { peers } = choosePeers(all, options), series = selectPeers(all, peers), count = series.room_c.length;
+  const coverage = measured.peers.map((key, j) => ({ key, share: present[j] }));
   let usable = 0, last = -1;
   for (let t = 0; t < count; t++) {
     if (Number.isNaN(series.room_c[t] + series.outdoor_c[t]) || series.peer_c.some(values => Number.isNaN(values[t]))) continue;
     usable++;
     last = t;
   }
-  const view: RoomRestView = { kind: "room_rest_v1", from_at: count ? at(series.start_hour) : null,
+  const view: RoomRestView = { kind: "room_rest_v2", from_at: count ? at(series.start_hour) : null,
     to_at: count ? at(series.start_hour + count) : null, hours: { total: count, usable }, peers,
-    omitted_peers: all.peers.filter(key => !peers.includes(key)), model: null, numbers: null, latest: null, rest_line: null,
-    days: [], returns: [], runs: [], backtest: null };
+    omitted_peers: all.peers.filter(key => !peers.includes(key)),
+    peer_coverage: coverage.map(peer => ({ key: peer.key, share: round(peer.share, 2) })), model: null, numbers: null, now: null, check: null };
   const model = fitRoomRest(series, options);
   if (!model) return view;
   const lift = steadyLiftCPerKw(model);
@@ -68,26 +120,27 @@ export function roomRestViewFromSeries(all: HourlyRoomSeries, options: RoomRestO
   view.numbers = { return_half_life_h: optional(returnHalfLifeH(model), 2), heater_c_per_kwh: optional(model.heater?.c_per_kwh ?? null),
     steady_lift_c_per_kw: optional(lift, 2), full_power_lift_c: optional(lift === null || !model.heater ? null : lift * model.heater.rated_kw, 1) };
   if (last >= 0) {
-    const peerC = series.peer_c.map(values => values[last]);
-    view.latest = { at: at(series.start_hour + last), room_c: round(series.room_c[last], 2), outdoor_c: round(series.outdoor_c[last], 2),
-      peer_c: peerC.map(value => round(value, 2)), rest_c: optional(restTemperature(model, series.outdoor_c[last], peerC), 2) };
+    const room = series.room_c[last], outdoor = series.outdoor_c[last], peerC = series.peer_c.map(values => values[last]);
+    const hold = holdingPowerKw(model, room, outdoor, peerC);
+    view.now = { at: at(series.start_hour + last), room_c: round(room, 2), outdoor_c: round(outdoor, 2), peer_c: peerC.map(value => round(value, 2)),
+      rest_c: optional(restTemperature(model, outdoor, peerC), 2), heater_off_change_c_per_h: round(heaterOffChangeCPerH(model, room, outdoor, peerC)),
+      hold_kw: optional(hold), hold_kwh_per_day: optional(hold === null ? null : hold * 24, 1) };
   }
-  view.days = restDayPoints(series, model).map(day => ({ ...day, outdoor_c: round(day.outdoor_c, 2), rest_c: round(day.rest_c, 2),
-    expected_c: optional(day.expected_c, 2), heater_kwh: round(day.heater_kwh, 2) }));
-  view.returns = returnBins(series, model).map(bin => ({ above_rest_c: round(bin.above_rest_c), change_c_per_h: round(bin.change_c_per_h), hours: bin.hours }));
-  view.runs = heatingRunPoints(series, model).map(run => ({ ...run, heater_kwh: round(run.heater_kwh, 2), outdoor_c: round(run.outdoor_c, 1),
-    measured_rise_c: round(run.measured_rise_c, 2), expected_rise_c: round(run.expected_rise_c, 2) }));
-  const medians = series.peer_c.map(median), low = Math.min(...view.days.map(day => day.outdoor_c)), high = Math.max(...view.days.map(day => day.outdoor_c));
-  if (view.days.length && medians.every((value): value is number => value !== null)) {
-    const points = [low, high].map(outdoor => ({ outdoor_c: outdoor, rest_c: restTemperature(model, outdoor, medians) }));
-    if (points.every((point): point is { outdoor_c: number; rest_c: number } => point.rest_c !== null)) {
-      view.rest_line = { peer_c: medians.map(value => round(value, 1)), points: points.map(point => ({ outdoor_c: point.outdoor_c, rest_c: round(point.rest_c, 2) })) };
-    }
-  }
-  const check = backtestRoomRest(series, options);
-  view.backtest = check && { ...check, model_error_c: round(check.model_error_c, 2), unchanged_error_c: round(check.unchanged_error_c, 2) };
+  const check = heldOutRoomRestCheck(series, options);
+  const series2 = (values: (number | null)[]) => values.map(value => optional(value, 2));
+  view.check = check && { ...check, forecast_error_c: optional(check.forecast_error_c, 2), unchanged_error_c: optional(check.unchanged_error_c, 2),
+    metered_kwh: optional(check.metered_kwh, 1), model_kwh: optional(check.model_kwh, 1),
+    daily: check.daily.map(day => ({ hour: day.hour, metered_kwh: optional(day.metered_kwh, 2), model_kwh: optional(day.model_kwh, 2) })),
+    measured_c: series2(check.measured_c), model_c: series2(check.model_c), heater_kw: series2(check.heater_kw) };
   return view;
 }
 
 export const roomRestView = (rows: readonly RoomRestRow[], peers: readonly string[], options: RoomRestOptions = {}): RoomRestView =>
   roomRestViewFromSeries(hourlyRoomSeries(rows, peers), options);
+
+export function roomRestHours(rows: readonly RoomRestRow[], peers: readonly string[]): RoomRestHours {
+  const series = hourlyRoomSeries(rows, peers);
+  const compact = (values: Float64Array, digits: number) => Array.from(values, value => Number.isNaN(value) ? null : round(value, digits));
+  return { kind: "room_rest_hours_v1", start_hour: series.start_hour, peers: series.peers, room_c: compact(series.room_c, 2),
+    outdoor_c: compact(series.outdoor_c, 1), heater_kw: compact(series.heater_kw, 3), peer_c: series.peer_c.map(values => compact(values, 2)) };
+}

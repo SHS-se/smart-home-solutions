@@ -7,16 +7,15 @@ const record = (value: unknown): value is Record<string, unknown> => typeof valu
 /** Accept the resting-model payload only in the shape the Model tab draws. */
 export function readRoomRestView(data: unknown): RoomRestView | null {
   const rest = record(data) ? data.rest : null;
-  if (!record(rest) || rest.kind !== 'room_rest_v1' || !record(rest.hours)) return null;
-  if (![rest.peers, rest.omitted_peers, rest.days, rest.returns, rest.runs].every(Array.isArray)) return null;
+  if (!record(rest) || rest.kind !== 'room_rest_v2' || !record(rest.hours)) return null;
+  if (![rest.peers, rest.omitted_peers, rest.peer_coverage].every(Array.isArray)) return null;
   if (rest.model !== null && (!record(rest.model) || !record(rest.numbers))) return null;
+  if (rest.check !== null && (!record(rest.check) || ![rest.check.daily, rest.check.measured_c, rest.check.model_c].every(Array.isArray))) return null;
   return rest as unknown as RoomRestView;
 }
 
-/** Axis limits on whole steps that contain every value. */
-export function steppedDomain(values: readonly number[], step: number): [number, number] {
-  const finite = values.filter(Number.isFinite);
-  if (!finite.length) return [0, step];
-  const low = Math.floor(Math.min(...finite) / step) * step, high = Math.ceil(Math.max(...finite) / step) * step;
-  return [low, high === low ? high + step : high];
-}
+/** A readable name for a room the page has no label for. */
+export const roomKeyLabel = (key: string): string => {
+  const words = key.replace(/[_-]+/g, ' ').trim();
+  return words ? words[0].toUpperCase() + words.slice(1) : key;
+};

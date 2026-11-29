@@ -1,11 +1,11 @@
 // Every room below is SYNTHETIC (synthetic-room.fixture.ts); none is a measured household.
 import { assert, assertAlmostEquals, assertEquals } from "@std/assert";
 import { roomTransition, stepRoom } from "../planner/models/room/thermal.ts";
-import { coveredPeers, hourlyRoomSeries, mergeHourlySeries, selectPeers } from "./hourly.ts";
+import { bridgePeerGaps, coveredPeers, hourlyRoomSeries, mergeHourlySeries, selectPeers } from "./hourly.ts";
 import { DEFAULT_HEATING_RATE_C_PER_H, fitRoomRest, type RoomRestModel } from "./fit.ts";
 import { holdingPowerKw, plannerRoomModel, restTemperature, steadyLiftCPerKw, stepRoomRest } from "./forecast.ts";
 import { backtestRoomRest, heatingRunPoints, restDayPoints, returnBins } from "./evidence.ts";
-import { roomRestView } from "./view.ts";
+import { roomRestHours, roomRestView } from "./view.ts";
 import { connectedRoomKeys, roomRestRow } from "./read.ts";
 import { SYNTHETIC_ROOM, syntheticRestC, syntheticReturnPerH, syntheticRoomRows, type SyntheticRoom } from "./synthetic-room.fixture.ts";
 
@@ -185,15 +185,57 @@ Deno.test("the Model tab view tolerates late newest hours, a hole and an unavail
     room_c: row.start_ms > last - 6 * 3_600_000 || row.start_ms >= rows[2000].start_ms && row.start_ms < rows[2192].start_ms ? null : row.room_c,
     heat_w: row.start_ms >= rows[4000].start_ms && row.start_ms < rows[4096].start_ms ? null : row.heat_w }));
   const view = roomRestView(holed, PEERS, { rated_kw: SYNTHETIC_ROOM.rated_kw });
-  assert(view.model && view.numbers && view.latest && view.rest_line && view.backtest);
-  assert(Date.parse(view.latest.at) <= last - 6 * 3_600_000, "the newest complete hour is before the late ones");
-  assert(Math.abs(view.latest.rest_c! - syntheticRestC(SYNTHETIC_ROOM, view.latest.outdoor_c, view.latest.peer_c)) < 0.6);
+  assert(view.model && view.numbers && view.now && view.check);
+  assert(Date.parse(view.now.at) <= last - 6 * 3_600_000, "the newest complete hour is before the late ones");
+  assert(Math.abs(view.now.rest_c! - syntheticRestC(SYNTHETIC_ROOM, view.now.outdoor_c, view.now.peer_c)) < 0.6);
   within(view.numbers.heater_c_per_kwh!, SYNTHETIC_ROOM.heater_c_per_kwh, 0.2, "heater lift");
-  assert(view.days.length > 40 && view.days.length < 58, `${view.days.length} complete days`);
   assertEquals(view.omitted_peers, []);
   // Nothing at all is still a view, with no model and no throw.
   const empty = roomRestView([], PEERS);
-  assertEquals([empty.model, empty.latest, empty.hours.total], [null, null, 0]);
+  assertEquals([empty.model, empty.now, empty.check, empty.hours.total], [null, null, null, 0]);
+});
+
+Deno.test("the plain figures and the held-out check agree with the synthetic room", () => {
+  const room = SYNTHETIC_ROOM, view = roomRestView(syntheticRoomRows(room), PEERS, { rated_kw: room.rated_kw });
+  const now = view.now!, check = view.check!;
+  // Cooling with the heater off is the return rate times the distance to rest.
+  const cooling = syntheticReturnPerH(room) * (syntheticRestC(room, now.outdoor_c, now.peer_c) - now.room_c);
+  assert(Math.abs(now.heater_off_change_c_per_h - cooling) < 0.08, `${now.heater_off_change_c_per_h} against ${cooling}`);
+  within(now.hold_kwh_per_day!, -cooling / room.heater_c_per_kwh * 24, 0.2, "electricity to hold the temperature");
+  assertEquals([check.days, check.daily.length, check.measured_c.length], [14, 14, 336]);
+  assert(check.forecast_error_c! < 0.6 * check.unchanged_error_c!, JSON.stringify([check.forecast_error_c, check.unchanged_error_c]));
+  // The electricity the model derives from the temperatures matches the meter it never saw.
+  within(check.model_kwh!, check.metered_kwh!, 0.15, "held-out electricity");
+  assert(check.metered_kwh! > 20);
+});
+
+Deno.test("a connected room that skips single hours is bridged, and a sparse one is used only when it improves held-out forecasts", () => {
+  const rows = syntheticRoomRows(SYNTHETIC_ROOM), options = { rated_kw: 1.5 };
+  // Two hours in every five are missing: short gaps are estimated between their neighbours.
+  const skipping = rows.map((row, i) => ({ ...row, peer_c: Math.floor(i / 4) % 5 < 2 ? { "peer-a": null } : row.peer_c }));
+  const bridged = bridgePeerGaps(hourlyRoomSeries(skipping, PEERS)), whole = hourlyRoomSeries(rows, PEERS);
+  let worst = 0, missing = 0;
+  for (let t = 2; t < whole.room_c.length - 3; t++) {
+    if (Number.isNaN(bridged.peer_c[0][t])) missing++;
+    else worst = Math.max(worst, Math.abs(bridged.peer_c[0][t] - whole.peer_c[0][t]));
+  }
+  assert(missing === 0 && worst < 0.6, `bridged estimates are within ${worst} °C`);
+  const skipped = roomRestView(skipping, PEERS, options);
+  assertEquals([skipped.peers, skipped.omitted_peers], [PEERS, []]);
+  assert(skipped.peer_coverage[0].share > 0.55 && skipped.peer_coverage[0].share < 0.65, "the share shown is of measured readings");
+  within(skipped.model!.return_per_h, syntheticReturnPerH(SYNTHETIC_ROOM), 0.2, "return rate");
+  // The dominant neighbour's thermometer exists only for the newest half: it earns its place.
+  const recent = rows.map((row, i) => ({ ...row, peer_c: i < rows.length / 2 ? { "peer-a": null } : row.peer_c }));
+  assertEquals(roomRestView(recent, PEERS, options).peers, PEERS);
+  // A neighbour whose thermometer stopped weeks ago cannot inform a forecast and is left out.
+  const stopped = rows.map((row, i) => ({ ...row, peer_c: { ...row.peer_c, gone: i < rows.length * 0.6 ? 20 + 3 * Math.sin(i / 40) : null } }));
+  const kept = roomRestView(stopped, ["peer-a", "gone"], options);
+  assertEquals([kept.peers, kept.omitted_peers], [PEERS, ["gone"]]);
+});
+
+Deno.test("the hourly history export holds the same hours the model reads", () => {
+  const hours = roomRestHours(syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 3 }), PEERS);
+  assertEquals([hours.kind, hours.room_c.length, hours.peer_c.length, hours.peer_c[0].length], ["room_rest_hours_v1", 72, 1, 72]);
 });
 
 Deno.test("connected rooms come from either stored connection shape, and unknown heating direction is unknown electricity", () => {

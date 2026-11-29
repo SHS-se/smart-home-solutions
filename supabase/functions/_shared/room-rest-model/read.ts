@@ -7,7 +7,7 @@
 import { readConnectedRoomPlanningRows } from "../device-model-learning/room.ts";
 import { roomHeatingDirectionKnown } from "../planner/models/room/observation.ts";
 import type { RoomRestRow } from "./hourly.ts";
-import { roomRestView, type RoomRestView } from "./view.ts";
+import { roomRestHours, roomRestView, type RoomRestHours, type RoomRestView } from "./view.ts";
 
 /** History read per request. The hourly archive that lifts this to the whole
  * retained history is the next stage; see docs/energy-optimisation/room-rest-model.md. */
@@ -41,8 +41,8 @@ export async function readRoomRestView(
   caller: any,
   // deno-lint-ignore no-explicit-any
   service: any,
-  homeId: string, roomKey: string, nowMs = Date.now(),
-): Promise<{ rest: RoomRestView }> {
+  homeId: string, roomKey: string, hoursOnly = false, nowMs = Date.now(),
+): Promise<{ rest: RoomRestView } | { hours: RoomRestHours }> {
   const access = await caller.rpc("get_energy_room_response_evidence", { p_home_id: homeId, p_room_key: roomKey });
   if (access.error) throw new Error(`Room access: ${access.error.message}`);
   const { data: home, error } = await service.from("homes").select("customer_id").eq("id", homeId).single();
@@ -53,5 +53,7 @@ export async function readRoomRestView(
   const to = Math.floor(nowMs / HOUR_MS) * HOUR_MS, from = to - ROOM_REST_HISTORY_DAYS * 24 * HOUR_MS;
   const rows = await readConnectedRoomPlanningRows(service, homeId, home.customer_id, roomKey,
     new Date(from).toISOString(), new Date(to).toISOString(), peers);
+  // The hourly history itself, for the owner's own analysis of the same data.
+  if (hoursOnly) return { hours: roomRestHours(rows.map(roomRestRow), peers) };
   return { rest: roomRestView(rows.map(roomRestRow), peers) };
 }
