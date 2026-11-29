@@ -1,0 +1,157 @@
+/**
+ * Room resting-temperature model: the evidence shown beside it.
+ *
+ * Measured points for the three graphs and an out-of-sample forecast check.
+ * Each point is a measurement; each line the UI draws beside it comes from the
+ * RoomRestModel that also drives planning. Nothing here feeds the fit.
+ */
+import type { HourlyRoomSeries } from "./hourly.ts";
+import { delayedHeaterKw, fitRoomRest, HEATED_KW, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
+import { restTemperature, stepRoomRest, steadyLiftCPerKw } from "./forecast.ts";
+
+const peersAt = (series: HourlyRoomSeries, t: number) => series.peer_c.map(values => values[t]);
+const complete = (series: HourlyRoomSeries, t: number) =>
+  !Number.isNaN(series.room_c[t] + series.outdoor_c[t]) && series.peer_c.every(values => !Number.isNaN(values[t]));
+
+export interface RestDayPoint {
+  /** First hour of the day, hours since the Unix epoch. */
+  hour: number;
+  outdoor_c: number;
+  /** Mean room temperature, less the heater's own contribution on heated days. */
+  rest_c: number;
+  /** The model's resting temperature under that day's conditions. */
+  expected_c: number | null;
+  heater_kwh: number;
+  /** "off": measured directly, heater off all day. "heated": heater contribution removed using the model. */
+  kind: "off" | "heated";
+}
+
+/** Graph 1 — where the room settles: one point per complete day. */
+export function restDayPoints(series: HourlyRoomSeries, model: RoomRestModel): RestDayPoint[] {
+  const points: RestDayPoint[] = [], lift = steadyLiftCPerKw(model);
+  const first = Math.ceil(series.start_hour / 24) * 24 - series.start_hour;
+  for (let from = first; from + 24 <= series.room_c.length; from += 24) {
+    let room = 0, outdoor = 0, kwh = 0, expected = 0, valid = true;
+    for (let t = from; t < from + 24 && valid; t++) {
+      if (!complete(series, t) || Number.isNaN(series.heater_kw[t])) { valid = false; break; }
+      room += series.room_c[t];
+      outdoor += series.outdoor_c[t];
+      kwh += series.heater_kw[t];
+      expected += restTemperature(model, series.outdoor_c[t], peersAt(series, t)) ?? NaN;
+    }
+    if (!valid) continue;
+    const heated = kwh > HEATED_KW;
+    if (heated && lift === null) continue;
+    // Net warming over the day is heat still on its way back to rest.
+    const drift = model.return_per_h > 1e-9 ? (series.room_c[from + 23] - series.room_c[from]) / (23 * model.return_per_h) : 0;
+    points.push({ hour: series.start_hour + from, outdoor_c: outdoor / 24,
+      rest_c: room / 24 - (heated ? lift! * kwh / 24 : 0) + drift,
+      expected_c: Number.isNaN(expected) ? null : expected / 24, heater_kwh: kwh, kind: heated ? "heated" : "off" });
+  }
+  return points;
+}
+
+export interface ReturnBin {
+  /** Room temperature above (+) or below (−) its resting temperature, °C. */
+  above_rest_c: number;
+  /** Measured mean change, °C per hour. The model's line is −return_per_h × above_rest_c. */
+  change_c_per_h: number;
+  hours: number;
+}
+
+/** Graph 2 — how fast it returns: heater-off hours grouped by distance from rest. */
+export function returnBins(series: HourlyRoomSeries, model: RoomRestModel, widthC = 0.25): ReturnBin[] {
+  const delayed = delayedHeaterKw(series.heater_kw, model.heater?.lag_h ?? 0);
+  const bins = new Map<number, { gap: number; change: number; hours: number }>();
+  for (let t = 0; t + 1 < series.room_c.length; t++) {
+    if (!complete(series, t) || !complete(series, t + 1)) continue;
+    if (!(delayed[t] <= HEATED_KW / 5) || !(delayed[t + 1] <= HEATED_KW / 5)) continue;
+    const rest = restTemperature(model, (series.outdoor_c[t] + series.outdoor_c[t + 1]) / 2,
+      series.peer_c.map(values => (values[t] + values[t + 1]) / 2));
+    if (rest === null) continue;
+    const gap = (series.room_c[t] + series.room_c[t + 1]) / 2 - rest, key = Math.round(gap / widthC);
+    const bin = bins.get(key) ?? { gap: 0, change: 0, hours: 0 };
+    bin.gap += gap;
+    bin.change += series.room_c[t + 1] - series.room_c[t];
+    bin.hours++;
+    bins.set(key, bin);
+  }
+  return [...bins.entries()].sort((a, b) => a[0] - b[0])
+    .map(([, bin]) => ({ above_rest_c: bin.gap / bin.hours, change_c_per_h: bin.change / bin.hours, hours: bin.hours }));
+}
+
+export interface HeatingRunPoint {
+  hour: number;
+  hours: number;
+  heater_kwh: number;
+  outdoor_c: number;
+  /** Measured change from the hour before the run to the hour it ends. */
+  measured_rise_c: number;
+  /** The model's change for the same electricity and surroundings. */
+  expected_rise_c: number;
+}
+
+/** Graph 3 — what the heater adds: each measured run beside the model's answer for it. */
+export function heatingRunPoints(series: HourlyRoomSeries, model: RoomRestModel): HeatingRunPoint[] {
+  const points: HeatingRunPoint[] = [], kw = series.heater_kw;
+  const delayed = delayedHeaterKw(kw, model.heater?.lag_h ?? 0);
+  for (let t = 1; t < kw.length; t++) {
+    if (!(kw[t] > HEATED_KW) || kw[t - 1] > HEATED_KW) continue;
+    let end = t;
+    while (end + 1 < kw.length && kw[end + 1] > HEATED_KW) end++;
+    const from = t - 1;
+    let valid = !Number.isNaN(delayed[from]), kwh = 0, outdoor = 0;
+    for (let i = from; i <= end && valid; i++) valid = complete(series, i) && !Number.isNaN(kw[i]);
+    if (valid) {
+      let state = { temperature_c: series.room_c[from], delayed_kw: delayed[from] };
+      for (let i = from; i < end; i++) {
+        state = stepRoomRest(model, state, { outdoor_c: (series.outdoor_c[i] + series.outdoor_c[i + 1]) / 2,
+          peer_c: series.peer_c.map(values => (values[i] + values[i + 1]) / 2), heater_kw: (kw[i] + kw[i + 1]) / 2 }, 1);
+      }
+      for (let i = t; i <= end; i++) { kwh += kw[i]; outdoor += series.outdoor_c[i]; }
+      points.push({ hour: series.start_hour + t, hours: end - t + 1, heater_kwh: kwh, outdoor_c: outdoor / (end - t + 1),
+        measured_rise_c: series.room_c[end] - series.room_c[from], expected_rise_c: state.temperature_c - series.room_c[from] });
+    }
+    t = end;
+  }
+  return points;
+}
+
+export interface RoomRestBacktest {
+  horizon_h: number;
+  forecasts: number;
+  /** Mean absolute error of the model's forecast at the horizon, °C. */
+  model_error_c: number;
+  /** The same for "the temperature stays where it is", for scale. */
+  unchanged_error_c: number;
+}
+
+/**
+ * Fit on the earlier part of the history and forecast the rest with the
+ * electricity and surroundings that actually occurred. The model never sees
+ * the room temperature inside a forecast.
+ */
+export function backtestRoomRest(series: HourlyRoomSeries, options: RoomRestOptions = {}, horizonH = 12, holdout = 0.25): RoomRestBacktest | null {
+  const count = series.room_c.length, split = Math.floor(count * (1 - holdout));
+  const cut = (values: Float64Array) => values.subarray(0, split);
+  const model = fitRoomRest({ ...series, room_c: cut(series.room_c), outdoor_c: cut(series.outdoor_c),
+    heater_kw: cut(series.heater_kw), peer_c: series.peer_c.map(cut) }, options);
+  if (!model) return null;
+  const delayed = delayedHeaterKw(series.heater_kw, model.heater?.lag_h ?? 0);
+  let forecasts = 0, modelError = 0, unchanged = 0;
+  for (let from = split; from + horizonH < count; from += horizonH) {
+    let valid = !Number.isNaN(delayed[from]);
+    for (let t = from; t <= from + horizonH && valid; t++) valid = complete(series, t) && !Number.isNaN(series.heater_kw[t]);
+    if (!valid) continue;
+    let state = { temperature_c: series.room_c[from], delayed_kw: delayed[from] };
+    for (let t = from; t < from + horizonH; t++) {
+      state = stepRoomRest(model, state, { outdoor_c: (series.outdoor_c[t] + series.outdoor_c[t + 1]) / 2,
+        peer_c: series.peer_c.map(values => (values[t] + values[t + 1]) / 2),
+        heater_kw: (series.heater_kw[t] + series.heater_kw[t + 1]) / 2 }, 1);
+    }
+    forecasts++;
+    modelError += Math.abs(state.temperature_c - series.room_c[from + horizonH]);
+    unchanged += Math.abs(series.room_c[from] - series.room_c[from + horizonH]);
+  }
+  return forecasts ? { horizon_h: horizonH, forecasts, model_error_c: modelError / forecasts, unchanged_error_c: unchanged / forecasts } : null;
+}

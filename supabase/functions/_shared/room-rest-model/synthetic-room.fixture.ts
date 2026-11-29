@@ -1,0 +1,105 @@
+/**
+ * SYNTHETIC rooms for the resting-temperature model tests.
+ *
+ * Independently generated from a simulated plant with a seeded random stream.
+ * No measured household data, room names or sensor identifiers appear here.
+ */
+import type { RoomRestRow } from "./hourly.ts";
+
+export interface SyntheticPeer { key: string; per_h: number; mean_c: number; swing_c: number }
+export type SyntheticControl =
+  | { kind: "off" }
+  | { kind: "thermostat"; day_c: number; night_c: number }
+  /** Full power for `hours` starting at each listed hour of the simulation. */
+  | { kind: "runs"; starts_h: readonly number[]; hours: number };
+
+export interface SyntheticRoom {
+  days: number;
+  seed: number;
+  outdoor_per_h: number;
+  peers: readonly SyntheticPeer[];
+  unobserved_per_h: number;
+  unobserved_c: number;
+  heater_c_per_kwh: number;
+  rated_kw: number;
+  lag_h: number;
+  control: SyntheticControl;
+  /** Unmetered heat such as a fireplace: every N days, for some evening hours. */
+  sporadic?: { every_days: number; hours: number; c_per_h: number };
+  noise_c?: number;
+}
+
+export const SYNTHETIC_ROOM: SyntheticRoom = {
+  days: 120, seed: 7, outdoor_per_h: 0.02,
+  peers: [{ key: "peer-a", per_h: 0.1, mean_c: 21, swing_c: 0.8 }],
+  unobserved_per_h: 0.03, unobserved_c: 18, heater_c_per_kwh: 0.6, rated_kw: 1.5, lag_h: 0,
+  control: { kind: "thermostat", day_c: 20.5, night_c: 17.5 },
+};
+
+export const syntheticReturnPerH = (room: SyntheticRoom): number =>
+  room.outdoor_per_h + room.unobserved_per_h + room.peers.reduce((sum, peer) => sum + peer.per_h, 0);
+
+export function syntheticRestC(room: SyntheticRoom, outdoorC: number, peerC: readonly number[]): number {
+  let forcing = room.outdoor_per_h * outdoorC + room.unobserved_per_h * room.unobserved_c;
+  room.peers.forEach((peer, j) => forcing += peer.per_h * peerC[j]);
+  return forcing / syntheticReturnPerH(room);
+}
+
+function stream(seed: number): () => number {
+  let state = seed >>> 0;
+  return () => {
+    state = state + 0x6D2B79F5 | 0;
+    let t = Math.imul(state ^ state >>> 15, 1 | state);
+    t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t;
+    return ((t ^ t >>> 14) >>> 0) / 4294967296;
+  };
+}
+
+/** Quarter-hour interval means from a five-minute simulation of the plant. */
+export function syntheticRoomRows(room: SyntheticRoom, startMs = Date.UTC(2025, 10, 1)): RoomRestRow[] {
+  const uniform = stream(room.seed);
+  const normal = () => Math.sqrt(-2 * Math.log(1 - uniform())) * Math.cos(2 * Math.PI * uniform());
+  const dt = 1 / 12, rows: RoomRestRow[] = [], noise = room.noise_c ?? 0.03;
+  const starts = room.control.kind === "runs" ? room.control.starts_h : [];
+  const runHours = room.control.kind === "runs" ? room.control.hours : 0;
+  let weather = 0, on = false, delayed = 0;
+  const wander = room.peers.map(() => 0);
+  let temperature = 19;
+  for (let quarter = 0; quarter < room.days * 96; quarter++) {
+    let sumRoom = 0, sumOutdoor = 0, sumPower = 0;
+    const sumPeers = room.peers.map(() => 0);
+    for (let sub = 0; sub < 3; sub++) {
+      const hour = (quarter * 3 + sub) * dt, day = hour / 24, clock = hour % 24;
+      weather += -weather * dt / 36 + 1.2 * Math.sqrt(dt / 36) * normal();
+      const outdoor = 2 - 8 * Math.cos(2 * Math.PI * (day + 40) / 365) + 3 * Math.sin(2 * Math.PI * (clock - 9) / 24) + 3 * weather;
+      const peers = room.peers.map((peer, j) => {
+        wander[j] += -wander[j] * dt / 18 + 0.7 * Math.sqrt(dt / 18) * normal();
+        return peer.mean_c + peer.swing_c * Math.sin(2 * Math.PI * (clock - 14) / 24) + wander[j];
+      });
+      if (room.control.kind === "thermostat") {
+        const target = clock >= 6 && clock < 22 ? room.control.day_c : room.control.night_c;
+        if (temperature < target - 0.2) on = true;
+        else if (temperature > target + 0.2) on = false;
+      } else if (room.control.kind === "runs") {
+        on = starts.some(start => hour >= start && hour < start + runHours);
+      }
+      const power = on ? room.rated_kw : 0;
+      delayed = room.lag_h > 0 ? power + (delayed - power) * Math.exp(-dt / room.lag_h) : power;
+      let rate = room.outdoor_per_h * (outdoor - temperature) + room.unobserved_per_h * (room.unobserved_c - temperature) +
+        room.heater_c_per_kwh * delayed;
+      room.peers.forEach((peer, j) => rate += peer.per_h * (peers[j] - temperature));
+      if (room.sporadic && Math.floor(day) % room.sporadic.every_days === 2 && clock >= 18 && clock < 18 + room.sporadic.hours) {
+        rate += room.sporadic.c_per_h;
+      }
+      temperature += rate * dt;
+      sumRoom += temperature;
+      sumOutdoor += outdoor;
+      sumPower += power;
+      peers.forEach((value, j) => sumPeers[j] += value);
+    }
+    rows.push({ start_ms: startMs + quarter * 900_000, duration_s: 900, room_c: sumRoom / 3 + noise * normal(),
+      outdoor_c: sumOutdoor / 3, heat_w: sumPower / 3 * 1000,
+      peer_c: Object.fromEntries(room.peers.map((peer, j) => [peer.key, sumPeers[j] / 3 + noise * normal()])) });
+  }
+  return rows;
+}

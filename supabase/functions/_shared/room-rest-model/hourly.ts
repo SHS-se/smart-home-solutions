@@ -1,0 +1,128 @@
+/**
+ * Room resting-temperature model: hourly observations.
+ *
+ * The model's time constants are hours, so it learns from hourly means. Native
+ * quarter-hour and hourly recorder rows are reduced here once; the result is a
+ * few bytes per hour and is the only history the learner needs. No fitting.
+ * See docs/energy-optimisation/room-rest-model.md.
+ */
+export interface RoomRestRow {
+  start_ms: number;
+  /** Native interval length; 900 when absent. */
+  duration_s?: number;
+  room_c: number | null;
+  outdoor_c: number | null;
+  /** Mean electrical heating watts. Null when the meter reading or the
+   * heating direction is unknown: unknown electricity stays unknown. */
+  heat_w: number | null;
+  peer_c?: Record<string, number | null>;
+}
+
+/** NaN marks a missing hour in every array. */
+export interface HourlyRoomSeries {
+  /** Hours since the Unix epoch of the first bucket. */
+  start_hour: number;
+  /** Connected rooms, in the column order used by the model. */
+  peers: string[];
+  room_c: Float64Array;
+  outdoor_c: Float64Array;
+  /** Mean heater kW over the hour, numerically its kWh. */
+  heater_kw: Float64Array;
+  peer_c: Float64Array[];
+}
+
+const HOUR_MS = 3_600_000;
+/** A temperature mean needs three quarters of its hour. */
+const TEMPERATURE_COVERAGE_H = 0.75;
+/** Electricity must be known for the whole hour; a missing quarter may hide a run. */
+const HEATER_COVERAGE_H = 1 - 1e-6;
+
+const finite = (value: number | null | undefined): value is number => typeof value === "number" && Number.isFinite(value);
+
+export function emptyHourlySeries(peers: readonly string[] = []): HourlyRoomSeries {
+  return { start_hour: 0, peers: [...peers], room_c: new Float64Array(0), outdoor_c: new Float64Array(0),
+    heater_kw: new Float64Array(0), peer_c: peers.map(() => new Float64Array(0)) };
+}
+
+/** Reduce native rows to hourly means. Rows may arrive in any order and may
+ * leave gaps; an interval is attributed to the hour containing its start. */
+export function hourlyRoomSeries(rows: readonly RoomRestRow[], peers: readonly string[] = []): HourlyRoomSeries {
+  let first = Infinity, last = -Infinity;
+  for (const row of rows) {
+    if (!finite(row.start_ms)) continue;
+    const hour = Math.floor(row.start_ms / HOUR_MS);
+    if (hour < first) first = hour;
+    if (hour > last) last = hour;
+  }
+  if (!(last >= first)) return emptyHourlySeries(peers);
+  const n = last - first + 1, fields = 3 + peers.length;
+  const sum = new Float64Array(n * fields), cover = new Float64Array(n * fields);
+  const add = (at: number, field: number, value: number | null | undefined, hours: number) => {
+    if (!finite(value)) return;
+    sum[at * fields + field] += value * hours;
+    cover[at * fields + field] += hours;
+  };
+  for (const row of rows) {
+    if (!finite(row.start_ms)) continue;
+    const hours = Math.min(1, (row.duration_s ?? 900) / 3600);
+    if (!(hours > 0)) continue;
+    const at = Math.floor(row.start_ms / HOUR_MS) - first;
+    add(at, 0, row.room_c, hours);
+    add(at, 1, row.outdoor_c, hours);
+    add(at, 2, finite(row.heat_w) && row.heat_w >= 0 ? row.heat_w / 1000 : null, hours);
+    for (let j = 0; j < peers.length; j++) add(at, 3 + j, row.peer_c?.[peers[j]], hours);
+  }
+  const column = (field: number, needed: number) => {
+    const out = new Float64Array(n);
+    for (let at = 0; at < n; at++) {
+      const hours = cover[at * fields + field];
+      out[at] = hours >= needed ? sum[at * fields + field] / hours : NaN;
+    }
+    return out;
+  };
+  return { start_hour: first, peers: [...peers], room_c: column(0, TEMPERATURE_COVERAGE_H),
+    outdoor_c: column(1, TEMPERATURE_COVERAGE_H), heater_kw: column(2, HEATER_COVERAGE_H),
+    peer_c: peers.map((_, j) => column(3 + j, TEMPERATURE_COVERAGE_H)) };
+}
+
+/** Replace the hours covered by `update` and extend the range as needed.
+ * New or corrected quarters therefore cost only their own hours. `update`
+ * must be built from every native row of each hour it covers. */
+export function mergeHourlySeries(base: HourlyRoomSeries, update: HourlyRoomSeries): HourlyRoomSeries {
+  if (!update.room_c.length) return base;
+  if (!base.room_c.length) return update;
+  if (base.peers.join("\u0000") !== update.peers.join("\u0000")) throw new Error("Hourly room series have different connected rooms");
+  const start = Math.min(base.start_hour, update.start_hour);
+  const end = Math.max(base.start_hour + base.room_c.length, update.start_hour + update.room_c.length);
+  const merge = (a: Float64Array, b: Float64Array) => {
+    const out = new Float64Array(end - start).fill(NaN);
+    out.set(a, base.start_hour - start);
+    out.set(b, update.start_hour - start);
+    return out;
+  };
+  return { start_hour: start, peers: [...base.peers], room_c: merge(base.room_c, update.room_c),
+    outdoor_c: merge(base.outdoor_c, update.outdoor_c), heater_kw: merge(base.heater_kw, update.heater_kw),
+    peer_c: base.peer_c.map((values, j) => merge(values, update.peer_c[j])) };
+}
+
+/** Keep connected rooms whose thermometer covers most of this room's own
+ * usable hours; a mostly missing neighbour would otherwise discard them. */
+export function coveredPeers(series: HourlyRoomSeries, share = 0.8): string[] {
+  let usable = 0;
+  const seen = series.peers.map(() => 0);
+  for (let t = 0; t < series.room_c.length; t++) {
+    if (Number.isNaN(series.room_c[t]) || Number.isNaN(series.outdoor_c[t])) continue;
+    usable++;
+    for (let j = 0; j < seen.length; j++) if (!Number.isNaN(series.peer_c[j][t])) seen[j]++;
+  }
+  return series.peers.filter((_, j) => usable > 0 && seen[j] >= share * usable);
+}
+
+export function selectPeers(series: HourlyRoomSeries, peers: readonly string[]): HourlyRoomSeries {
+  const index = peers.map(key => {
+    const at = series.peers.indexOf(key);
+    if (at < 0) throw new Error(`Hourly room series has no connected room ${key}`);
+    return at;
+  });
+  return { ...series, peers: [...peers], peer_c: index.map(at => series.peer_c[at]) };
+}

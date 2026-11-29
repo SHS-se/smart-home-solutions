@@ -1049,3 +1049,14 @@ The operation authorizes the home before service-only history access, checks
 accepted revision/binding again before returning, and never writes observations.
 The browser renders lines and keyboard-accessible point details without fitting.
 Missing data retains the measurement routines' existing incomplete-run semantics.
+
+## Room resting-temperature model (29 November 2026)
+
+Owner direction, 29 November 2026: build a separate, self-contained room model
+beside the learner described above, explainable through the UI and cheap to
+fit. `supabase/functions/_shared/room-rest-model/` owns it. It imports only the
+planner's room type and, in tests, the planner's room kernel. No planning,
+capture, publication or execution code imports it yet, and the existing learner
+version is unchanged. Requirements, equations, performance design, acceptance
+and stage status are in [the room resting-temperature model](room-rest-model.md).
+

@@ -65,6 +65,7 @@ The server plans the longer horizon and delegates an executable policy to Home A
 | [Earlier unified control design](docs/energy-optimisation/reactive-controls.md) | Historical economic decision model; execution/authority requirements apply only where consistent with the replacement |
 | [Contracts and data](docs/energy-optimisation/contracts-and-data.md) | Ownership, snapshots, API versions, plan acceptance/expiry, provenance, and data boundaries |
 | [Device models and forecasts](docs/energy-optimisation/models-and-forecasts.md) | Electrical/thermal models, battery/EV, pool/shared heat pump, commissioning, and forecast evidence |
+| [Room resting-temperature model](docs/energy-optimisation/room-rest-model.md) | In progress since 29 November 2026: a separate room model with three displayed numbers (resting temperature, return time, heater lift), its performance design and acceptance; not yet used by planning |
 | [Portal and reporting](docs/energy-optimisation/portal-and-reporting.md) | Plan views, exact replay versus preference experiments, monetary comparisons, and historical reporting |
 | [Verification and delivery](docs/energy-optimisation/verification-and-delivery.md) | Scenarios, contract/model/replay/commissioning evidence, engineering backlog, and release gates |
 
