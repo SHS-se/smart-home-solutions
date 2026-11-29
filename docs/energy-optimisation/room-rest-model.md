@@ -544,12 +544,30 @@ in winter and 50–150 % in spring and autumn, when the heaters use little.
 device is off.** Per room and fortnight (`model − meter`), the same data says
 something else:
 
-- **One room made most of the "constant" excess.** A bedroom whose heater used
-  0–12 kWh a fortnight all year is charged 40–120 kWh in every fortnight from
-  January to July, June included. Its heater response is 6–40 % measured, so
-  dividing its unexplained warmth by that response gives a number with no
-  meaning. Without that room the home is within −4 to +23 kWh a fortnight from
-  mid-January to mid-April, on 265–864 kWh: a few percent.
+- **One room made most of the "constant" excess, and it is heated by another
+  room's heat pump.** A bedroom whose own heater used 0–12 kWh a fortnight is
+  charged 38–73 kWh in each winter fortnight. All of it falls between 04 and
+  08 local time. Averaged by hour over six winter weeks, the heat pump in the
+  room next door starts at about 04:00 at 1.25 kW; that room rises from 15.5
+  to 20.1 °C in three hours and the bedroom rises from 15.9 to 18.7 °C in the
+  same three hours with its own heater off. The two thermometers rise
+  together, so the exchange term, which needs a temperature difference, cannot
+  carry that heat, and the check prices it as the bedroom's own electricity.
+  The kitchen shows the same in autumn beside the other heat pump: 12–33 kWh
+  over with its own heater off. **A heater can warm more than one room; the
+  model gives each heater one room.** Without the bedroom the home is within
+  −20 to +22 kWh a fortnight from mid-January to mid-April, on 265–864 kWh.
+- **The same bedroom from May to early July is a different error.** It is
+  charged 22–122 kWh spread evenly over the day, then 20 kWh *under* in each
+  of the next three fortnights. That is the fixed term: a place learned as
+  steady in winter that in fact warms with the season.
+- **The check could only err upward for a room whose heater is off.** It
+  floors each room's fortnight at zero before adding the rooms, so a room
+  using no electricity counts when it is warmer than expected and not when it
+  is cooler. Summed without the floor the home is 6 kWh under in the fortnight
+  to 18 April and 36 and 13 under in two summer fortnights, where the table
+  above shows it over. A kitchen is 22–44 kWh under through spring, which the
+  floor showed as 9–18.
 - **What is left is specific.** The first fortnight, when the model had ten
   weeks of history. One room with single fortnights 27–41 kWh over, at the
   turn of the year, around the start of May and at the start of June. One room
