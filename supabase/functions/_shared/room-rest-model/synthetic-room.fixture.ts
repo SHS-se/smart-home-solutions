@@ -5,6 +5,7 @@
  * No measured household data, room names or sensor identifiers appear here.
  */
 import type { RoomRestRow } from "./hourly.ts";
+import { SUN_WALLS, sunPosition, wallIrradianceAt, type SunWall } from "./sun.ts";
 
 export interface SyntheticPeer { key: string; per_h: number; mean_c: number; swing_c: number }
 export type SyntheticControl =
@@ -27,6 +28,9 @@ export interface SyntheticRoom {
   /** Unmetered heat such as a fireplace: every N days, for some evening hours. */
   sporadic?: { every_days: number; hours: number; c_per_h: number };
   noise_c?: number;
+  /** Warming through one sunlit wall per W/m² on it, °C per hour. The irradiance
+   * is always generated and reported; a room without this gains nothing from it. */
+  sun?: { wall: SunWall; c_per_h_per_wm2: number };
 }
 
 export const SYNTHETIC_ROOM: SyntheticRoom = {
@@ -55,9 +59,21 @@ function stream(seed: number): () => number {
   };
 }
 
+/** A made-up northern location for the synthetic sun; no home is there. */
+export const SYNTHETIC_LOCATION = { latitude: 59, longitude: 18 };
+
+/** Irradiance on the horizontal at the synthetic location: short dim days in
+ * winter, long bright ones in summer. `cloud` is the day's clearness, 0 to 1. */
+export function syntheticIrradiance(ms: number, cloud: number): number {
+  const sun = sunPosition(ms, SYNTHETIC_LOCATION);
+  return sun.cos_zenith <= 0 ? 0 : 0.75 * cloud * sun.extraterrestrial_w_m2 * Math.pow(sun.cos_zenith, 1.2);
+}
+
 /** Quarter-hour interval means from a five-minute simulation of the plant. */
 export function syntheticRoomRows(room: SyntheticRoom, startMs = Date.UTC(2025, 10, 1)): RoomRestRow[] {
-  const uniform = stream(room.seed);
+  const uniform = stream(room.seed), clearness = stream(room.seed + 1000);
+  const sunGain = room.sun?.c_per_h_per_wm2 ?? 0, sunWall = room.sun ? SUN_WALLS.indexOf(room.sun.wall) : 0;
+  let cloud = 0.6, cloudDay = -1;
   const normal = () => Math.sqrt(-2 * Math.log(1 - uniform())) * Math.cos(2 * Math.PI * uniform());
   const dt = 1 / 12, rows: RoomRestRow[] = [], noise = room.noise_c ?? 0.03;
   const starts = room.control.kind === "runs" ? room.control.starts_h : [];
@@ -66,10 +82,12 @@ export function syntheticRoomRows(room: SyntheticRoom, startMs = Date.UTC(2025, 
   const wander = room.peers.map(() => 0);
   let temperature = 19;
   for (let quarter = 0; quarter < room.days * 96; quarter++) {
-    let sumRoom = 0, sumOutdoor = 0, sumPower = 0;
+    let sumRoom = 0, sumOutdoor = 0, sumPower = 0, sumSun = 0;
     const sumPeers = room.peers.map(() => 0);
     for (let sub = 0; sub < 3; sub++) {
       const hour = (quarter * 3 + sub) * dt, day = hour / 24, clock = hour % 24;
+      if (Math.floor(day) !== cloudDay) { cloudDay = Math.floor(day); cloud = 0.15 + 0.85 * clearness(); }
+      const now = startMs + hour * 3_600_000, sun = syntheticIrradiance(now, cloud);
       weather += -weather * dt / 36 + 1.2 * Math.sqrt(dt / 36) * normal();
       const outdoor = 2 - 8 * Math.cos(2 * Math.PI * (day + 40) / 365) + 3 * Math.sin(2 * Math.PI * (clock - 9) / 24) + 3 * weather;
       const peers = room.peers.map((peer, j) => {
@@ -86,7 +104,7 @@ export function syntheticRoomRows(room: SyntheticRoom, startMs = Date.UTC(2025, 
       const power = on ? room.rated_kw : 0;
       delayed = room.lag_h > 0 ? power + (delayed - power) * Math.exp(-dt / room.lag_h) : power;
       let rate = room.outdoor_per_h * (outdoor - temperature) + room.unobserved_per_h * (room.unobserved_c - temperature) +
-        room.heater_c_per_kwh * delayed;
+        room.heater_c_per_kwh * delayed + (sunGain ? sunGain * wallIrradianceAt(now, sun, SYNTHETIC_LOCATION)[sunWall] : 0);
       room.peers.forEach((peer, j) => rate += peer.per_h * (peers[j] - temperature));
       if (room.sporadic && Math.floor(day) % room.sporadic.every_days === 2 && clock >= 18 && clock < 18 + room.sporadic.hours) {
         rate += room.sporadic.c_per_h;
@@ -95,10 +113,11 @@ export function syntheticRoomRows(room: SyntheticRoom, startMs = Date.UTC(2025, 
       sumRoom += temperature;
       sumOutdoor += outdoor;
       sumPower += power;
+      sumSun += sun;
       peers.forEach((value, j) => sumPeers[j] += value);
     }
     rows.push({ start_ms: startMs + quarter * 900_000, duration_s: 900, room_c: sumRoom / 3 + noise * normal(),
-      outdoor_c: sumOutdoor / 3, heat_w: sumPower / 3 * 1000,
+      outdoor_c: sumOutdoor / 3, heat_w: sumPower / 3 * 1000, solar_w_m2: sumSun / 3,
       peer_c: Object.fromEntries(room.peers.map((peer, j) => [peer.key, sumPeers[j] / 3 + noise * normal()])) });
   }
   return rows;

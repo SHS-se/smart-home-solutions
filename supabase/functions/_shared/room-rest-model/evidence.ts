@@ -7,11 +7,18 @@
  */
 import { sliceHourly, type HourlyRoomSeries } from "./hourly.ts";
 import { delayedHeaterKw, fitRoomRest, HEATED_KW, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
-import { heaterOffChangeCPerH, restTemperature, stepRoomRest, steadyLiftCPerKw } from "./forecast.ts";
+import { heaterOffChangeCPerH, hourlySunWarming, restTemperature, stepRoomRest, steadyLiftCPerKw } from "./forecast.ts";
+import type { SunLocation } from "./sun.ts";
 
 const peersAt = (series: HourlyRoomSeries, t: number) => series.peer_c.map(values => values[t]);
-const complete = (series: HourlyRoomSeries, t: number) =>
-  !Number.isNaN(series.room_c[t] + series.outdoor_c[t]) && series.peer_c.every(values => !Number.isNaN(values[t]));
+/** The sun's hourly warming under the model (hourlySunWarming), computed once per call. */
+type Sun = Float64Array;
+const surroundingsAt = (series: HourlyRoomSeries, sun: Sun, t: number) =>
+  !Number.isNaN(series.outdoor_c[t] + sun[t]) && series.peer_c.every(values => !Number.isNaN(values[t]));
+const completeAt = (series: HourlyRoomSeries, sun: Sun, t: number) => !Number.isNaN(series.room_c[t]) && surroundingsAt(series, sun, t);
+/** Mean conditions between two adjacent hours. */
+const betweenHours = (series: HourlyRoomSeries, sun: Sun, t: number) => ({ outdoor_c: (series.outdoor_c[t] + series.outdoor_c[t + 1]) / 2,
+  peer_c: series.peer_c.map(values => (values[t] + values[t + 1]) / 2), sun_c_per_h: (sun[t] + sun[t + 1]) / 2 });
 
 export interface RestDayPoint {
   /** First hour of the day, hours since the Unix epoch. */
@@ -27,17 +34,18 @@ export interface RestDayPoint {
 }
 
 /** Graph 1 — where the room settles: one point per complete day. */
-export function restDayPoints(series: HourlyRoomSeries, model: RoomRestModel): RestDayPoint[] {
+export function restDayPoints(series: HourlyRoomSeries, model: RoomRestModel, location: SunLocation | null = null): RestDayPoint[] {
+  const sun = hourlySunWarming(series, model, location);
   const points: RestDayPoint[] = [], lift = steadyLiftCPerKw(model);
   const first = Math.ceil(series.start_hour / 24) * 24 - series.start_hour;
   for (let from = first; from + 24 <= series.room_c.length; from += 24) {
     let room = 0, outdoor = 0, kwh = 0, expected = 0, valid = true;
     for (let t = from; t < from + 24 && valid; t++) {
-      if (!complete(series, t) || Number.isNaN(series.heater_kw[t])) { valid = false; break; }
+      if (!completeAt(series, sun, t) || Number.isNaN(series.heater_kw[t])) { valid = false; break; }
       room += series.room_c[t];
       outdoor += series.outdoor_c[t];
       kwh += series.heater_kw[t];
-      expected += restTemperature(model, series.outdoor_c[t], peersAt(series, t)) ?? NaN;
+      expected += restTemperature(model, series.outdoor_c[t], peersAt(series, t), sun[t]) ?? NaN;
     }
     if (!valid) continue;
     const heated = kwh > HEATED_KW;
@@ -60,14 +68,14 @@ export interface ReturnBin {
 }
 
 /** Graph 2 — how fast it returns: heater-off hours grouped by distance from rest. */
-export function returnBins(series: HourlyRoomSeries, model: RoomRestModel, widthC = 0.25): ReturnBin[] {
+export function returnBins(series: HourlyRoomSeries, model: RoomRestModel, widthC = 0.25, location: SunLocation | null = null): ReturnBin[] {
+  const sun = hourlySunWarming(series, model, location);
   const delayed = delayedHeaterKw(series.heater_kw, model.heater?.lag_h ?? 0);
   const bins = new Map<number, { gap: number; change: number; hours: number }>();
   for (let t = 0; t + 1 < series.room_c.length; t++) {
-    if (!complete(series, t) || !complete(series, t + 1)) continue;
+    if (!completeAt(series, sun, t) || !completeAt(series, sun, t + 1)) continue;
     if (!(delayed[t] <= HEATED_KW / 5) || !(delayed[t + 1] <= HEATED_KW / 5)) continue;
-    const rest = restTemperature(model, (series.outdoor_c[t] + series.outdoor_c[t + 1]) / 2,
-      series.peer_c.map(values => (values[t] + values[t + 1]) / 2));
+    const mean = betweenHours(series, sun, t), rest = restTemperature(model, mean.outdoor_c, mean.peer_c, mean.sun_c_per_h);
     if (rest === null) continue;
     const gap = (series.room_c[t] + series.room_c[t + 1]) / 2 - rest, key = Math.round(gap / widthC);
     const bin = bins.get(key) ?? { gap: 0, change: 0, hours: 0 };
@@ -92,7 +100,8 @@ export interface HeatingRunPoint {
 }
 
 /** Graph 3 — what the heater adds: each measured run beside the model's answer for it. */
-export function heatingRunPoints(series: HourlyRoomSeries, model: RoomRestModel): HeatingRunPoint[] {
+export function heatingRunPoints(series: HourlyRoomSeries, model: RoomRestModel, location: SunLocation | null = null): HeatingRunPoint[] {
+  const sun = hourlySunWarming(series, model, location);
   const points: HeatingRunPoint[] = [], kw = series.heater_kw;
   const delayed = delayedHeaterKw(kw, model.heater?.lag_h ?? 0);
   for (let t = 1; t < kw.length; t++) {
@@ -101,13 +110,10 @@ export function heatingRunPoints(series: HourlyRoomSeries, model: RoomRestModel)
     while (end + 1 < kw.length && kw[end + 1] > HEATED_KW) end++;
     const from = t - 1;
     let valid = !Number.isNaN(delayed[from]), kwh = 0, outdoor = 0;
-    for (let i = from; i <= end && valid; i++) valid = complete(series, i) && !Number.isNaN(kw[i]);
+    for (let i = from; i <= end && valid; i++) valid = completeAt(series, sun, i) && !Number.isNaN(kw[i]);
     if (valid) {
       let state = { temperature_c: series.room_c[from], delayed_kw: delayed[from] };
-      for (let i = from; i < end; i++) {
-        state = stepRoomRest(model, state, { outdoor_c: (series.outdoor_c[i] + series.outdoor_c[i + 1]) / 2,
-          peer_c: series.peer_c.map(values => (values[i] + values[i + 1]) / 2), heater_kw: (kw[i] + kw[i + 1]) / 2 }, 1);
-      }
+      for (let i = from; i < end; i++) state = stepRoomRest(model, state, { ...betweenHours(series, sun, i), heater_kw: (kw[i] + kw[i + 1]) / 2 }, 1);
       for (let i = t; i <= end; i++) { kwh += kw[i]; outdoor += series.outdoor_c[i]; }
       points.push({ hour: series.start_hour + t, hours: end - t + 1, heater_kwh: kwh, outdoor_c: outdoor / (end - t + 1),
         measured_rise_c: series.room_c[end] - series.room_c[from], expected_rise_c: state.temperature_c - series.room_c[from] });
@@ -135,17 +141,15 @@ export function backtestRoomRest(series: HourlyRoomSeries, options: RoomRestOpti
   const count = series.room_c.length, split = Math.floor(count * (1 - holdout));
   const model = fitRoomRest(sliceHourly(series, 0, split), options);
   if (!model) return null;
-  const delayed = delayedHeaterKw(series.heater_kw, model.heater?.lag_h ?? 0);
+  const delayed = delayedHeaterKw(series.heater_kw, model.heater?.lag_h ?? 0), sun = hourlySunWarming(series, model, options.location);
   let forecasts = 0, modelError = 0, unchanged = 0;
   for (let from = split; from + horizonH < count; from += horizonH) {
     let valid = !Number.isNaN(delayed[from]);
-    for (let t = from; t <= from + horizonH && valid; t++) valid = complete(series, t) && !Number.isNaN(series.heater_kw[t]);
+    for (let t = from; t <= from + horizonH && valid; t++) valid = completeAt(series, sun, t) && !Number.isNaN(series.heater_kw[t]);
     if (!valid) continue;
     let state = { temperature_c: series.room_c[from], delayed_kw: delayed[from] };
     for (let t = from; t < from + horizonH; t++) {
-      state = stepRoomRest(model, state, { outdoor_c: (series.outdoor_c[t] + series.outdoor_c[t + 1]) / 2,
-        peer_c: series.peer_c.map(values => (values[t] + values[t + 1]) / 2),
-        heater_kw: (series.heater_kw[t] + series.heater_kw[t + 1]) / 2 }, 1);
+      state = stepRoomRest(model, state, { ...betweenHours(series, sun, t), heater_kw: (series.heater_kw[t] + series.heater_kw[t + 1]) / 2 }, 1);
     }
     forecasts++;
     modelError += Math.abs(state.temperature_c - series.room_c[from + horizonH]);
@@ -191,12 +195,12 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
   const check: RoomRestCheck = { days, forecast_hours: 0, forecast_error_c: null, unchanged_error_c: null, metered_kwh: null, model_kwh: null,
     daily: [], start_hour: series.start_hour + split, measured_c: Array.from(series.room_c.subarray(split), present),
     model_c: new Array(count - split).fill(null), heater_kw: Array.from(kw.subarray(split), present) };
-  const between = (t: number) => ({ outdoor_c: (series.outdoor_c[t] + series.outdoor_c[t + 1]) / 2,
-    peer_c: series.peer_c.map(values => (values[t] + values[t + 1]) / 2) });
-  const surroundings = (t: number) => !Number.isNaN(series.outdoor_c[t]) && series.peer_c.every(values => !Number.isNaN(values[t]));
+  const sun = hourlySunWarming(series, model, options.location);
+  const between = (t: number) => betweenHours(series, sun, t), complete = (t: number) => completeAt(series, sun, t);
+  const surroundings = (t: number) => surroundingsAt(series, sun, t);
   let error = 0, unchanged = 0, metered = 0, needed = 0, energyDays = 0;
   for (let from = split; from + 24 <= count; from += 24) {
-    if (complete(series, from) && !Number.isNaN(delayed[from])) {
+    if (complete(from) && !Number.isNaN(delayed[from])) {
       let state = { temperature_c: series.room_c[from], delayed_kw: delayed[from] };
       check.model_c[from - split] = state.temperature_c;
       for (let t = from; t + 1 < from + 24; t++) {
@@ -212,9 +216,9 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
     }
     let dayMetered = 0, dayNeeded = 0, steps = 0;
     for (let t = from; t + 1 < from + 24 && gain > 0; t++) {
-      if (!complete(series, t) || !complete(series, t + 1) || Number.isNaN(kw[t] + kw[t + 1])) continue;
+      if (!complete(t) || !complete(t + 1) || Number.isNaN(kw[t] + kw[t + 1])) continue;
       const conditions = between(t), mid = (series.room_c[t] + series.room_c[t + 1]) / 2;
-      dayNeeded += (series.room_c[t + 1] - series.room_c[t] - heaterOffChangeCPerH(model, mid, conditions.outdoor_c, conditions.peer_c)) / gain;
+      dayNeeded += (series.room_c[t + 1] - series.room_c[t] - heaterOffChangeCPerH(model, mid, conditions.outdoor_c, conditions.peer_c, conditions.sun_c_per_h)) / gain;
       dayMetered += (kw[t] + kw[t + 1]) / 2;
       steps++;
     }

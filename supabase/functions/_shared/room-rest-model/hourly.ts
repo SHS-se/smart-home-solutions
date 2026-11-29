@@ -164,3 +164,34 @@ export function selectPeers(series: HourlyRoomSeries, peers: readonly string[]):
   });
   return { ...series, peers: [...peers], peer_c: index.map(at => series.peer_c[at]) };
 }
+
+/** A room thermometer whose hourly reading repeats exactly for this many hours is not measuring. */
+export const UNMOVING_HOURS = 12;
+
+/**
+ * Leave out thermometer readings that do not move at all. A reading repeated
+ * to the last digit for `hours` or more in a row is a dead thermometer or a
+ * recorder carrying its last value through an outage, not a room that held
+ * still: the first reading of the run is kept and the rest become missing.
+ * Applies to the room and to each connected room; outdoor temperature and
+ * electricity are untouched. `removed` counts the room's own hours.
+ */
+export function withoutUnmovingReadings(series: HourlyRoomSeries, hours = UNMOVING_HOURS): { series: HourlyRoomSeries; removed: number } {
+  let removed = 0;
+  const clean = (values: Float64Array, count: boolean) => {
+    const out = Float64Array.from(values);
+    let start = 0;
+    for (let t = 1; t <= values.length; t++) {
+      if (t < values.length && values[t] === values[start]) continue;
+      // values[start..t) are identical; NaN never equals itself, so missing hours end a run.
+      if (t - start >= hours) {
+        out.fill(NaN, start + 1, t);
+        if (count) removed += t - start - 1;
+      }
+      start = t;
+    }
+    return out;
+  };
+  if (!(hours >= 2)) return { series, removed: 0 };
+  return { series: { ...series, room_c: clean(series.room_c, true), peer_c: series.peer_c.map(values => clean(values, false)) }, removed };
+}

@@ -1,13 +1,14 @@
 // Every room below is SYNTHETIC (synthetic-room.fixture.ts); none is a measured household.
 import { assert, assertAlmostEquals, assertEquals } from "@std/assert";
-import { roomTransition, stepRoom } from "../planner/models/room/thermal.ts";
-import { bridgePeerGaps, coveredPeers, hourlyRoomSeries, mergeHourlySeries, selectPeers } from "./hourly.ts";
+import { backgroundRateForSlot, roomTransition, stepRoom } from "../planner/models/room/thermal.ts";
+import { bridgePeerGaps, coveredPeers, hourlyRoomSeries, mergeHourlySeries, selectPeers, sliceHourly, UNMOVING_HOURS, withoutUnmovingReadings } from "./hourly.ts";
 import { DEFAULT_HEATING_RATE_C_PER_H, fitRoomRest, type RoomRestModel } from "./fit.ts";
-import { holdingPowerKw, plannerRoomModel, restTemperature, steadyLiftCPerKw, stepRoomRest } from "./forecast.ts";
-import { backtestRoomRest, heatingRunPoints, restDayPoints, returnBins } from "./evidence.ts";
+import { holdingPowerKw, hourlySunWarming, plannerRoomModel, restTemperature, steadyLiftCPerKw, stepRoomRest, sunWarmingCPerH } from "./forecast.ts";
+import { SUN_WALLS, sunPosition, wallIrradiance } from "./sun.ts";
+import { backtestRoomRest, heatingRunPoints, heldOutRoomRestCheck, restDayPoints, returnBins } from "./evidence.ts";
 import { roomRestHours, roomRestView } from "./view.ts";
 import { connectedRoomKeys, roomRestRow } from "./read.ts";
-import { SYNTHETIC_ROOM, syntheticRestC, syntheticReturnPerH, syntheticRoomRows, type SyntheticRoom } from "./synthetic-room.fixture.ts";
+import { SYNTHETIC_LOCATION, SYNTHETIC_ROOM, syntheticRestC, syntheticReturnPerH, syntheticRoomRows, type SyntheticRoom } from "./synthetic-room.fixture.ts";
 
 const PEERS = ["peer-a"];
 const fit = (room: SyntheticRoom, ratedKw: number | null = room.rated_kw) => {
@@ -260,4 +261,128 @@ Deno.test("recency weighting follows a room that changed while old hours still i
   within(recent.return_per_h, truth, 0.2, "return rate after the change");
   // No half-life is exactly the unweighted fit.
   assertEquals(fitRoomRest(series, { rated_kw: 1.5, recency_half_life_days: null }), equal);
+});
+
+// A room with east-facing glass: strong sun on that wall (500 W/m²) warms it 0.6 °C per hour.
+// Its history starts on 1 November and runs into summer.
+const SUNLIT: SyntheticRoom = { ...SYNTHETIC_ROOM, days: 240, sun: { wall: "east", c_per_h_per_wm2: 0.0012 } };
+const SUN = { rated_kw: SUNLIT.rated_kw, location: SYNTHETIC_LOCATION };
+
+Deno.test("the sun stands low in the south at a winter noon and high at a summer noon, in the east before and the west after", () => {
+  const noon = (month: number) => sunPosition(Date.UTC(2026, month, 21, 10, 48), SYNTHETIC_LOCATION);
+  assert(noon(11).cos_zenith > 0.1 && noon(11).cos_zenith < 0.16 && noon(5).cos_zenith > 0.78, "about 7.5° up in December and 54° in June at 59° north");
+  assertAlmostEquals(noon(5).azimuth, Math.PI, 0.05);
+  const at = (hour: number) => wallIrradiance(Date.UTC(2026, 5, 21, hour) / 3_600_000, 500, SYNTHETIC_LOCATION);
+  const [southAm, eastAm, westAm] = at(5), [southNoon, , ] = at(10), [, eastPm, westPm] = at(15);
+  assert(eastAm > 2 * westAm && eastAm > southAm && westPm > 2 * eastPm, "east glass is lit in the morning and west glass in the afternoon");
+  // The same horizontal irradiance puts far more on a south wall under a low sun.
+  const winter = wallIrradiance(Date.UTC(2026, 1, 10, 10) / 3_600_000, 270, SYNTHETIC_LOCATION)[0];
+  assert(winter > 2 * 270 && southNoon < 500, `south wall: ${Math.round(winter)} W/m² from 270 on a clear February noon, ${Math.round(southNoon)} from 500 in June`);
+  // Under cloud the light is diffuse and no wall is favoured.
+  const [south, east, west] = wallIrradiance(Date.UTC(2026, 1, 10, 10) / 3_600_000, 60, SYNTHETIC_LOCATION);
+  assert(Math.abs(south - east) < 0.15 * south && Math.abs(south - west) < 0.15 * south, `overcast: ${south}, ${east}, ${west}`);
+  assertEquals(wallIrradiance(0, 0, SYNTHETIC_LOCATION), [0, 0, 0]);
+});
+
+Deno.test("the sun's warming is learned for the wall it comes through, and a room without it is given none", () => {
+  const sunlit = fitRoomRest(hourlyRoomSeries(syntheticRoomRows(SUNLIT), PEERS), SUN)!;
+  within(sunlit.sun!.east, SUNLIT.sun!.c_per_h_per_wm2, 0.25, "warming through the east wall");
+  assert(sunlit.sun!.south + sunlit.sun!.west < 0.25 * sunlit.sun!.east, `other walls: ${sunlit.sun!.south}, ${sunlit.sun!.west}`);
+  within(sunlit.heater!.c_per_kwh, SUNLIT.heater_c_per_kwh, 0.2, "heater lift");
+  assert(sunlit.sun!.mean_c_per_h > 0.01 && sunlit.sun!.mean_c_per_h < 0.5, `mean warming ${sunlit.sun!.mean_c_per_h}`);
+  // At 5 °C outdoors with strong morning sun the room rests warmer by the sun's share of its return rate.
+  const warming = sunWarmingCPerH(sunlit, [100, 500, 100]);
+  const dark = restTemperature(sunlit, 5, [21])!, bright = restTemperature(sunlit, 5, [21], warming)!;
+  within(bright - dark, 500 * SUNLIT.sun!.c_per_h_per_wm2 / syntheticReturnPerH(SUNLIT), 0.3, "resting temperature in sun");
+  // The same house without sun through its windows: every wall stays at or near zero and none goes negative.
+  const shaded = fitRoomRest(hourlyRoomSeries(syntheticRoomRows({ ...SUNLIT, sun: undefined }), PEERS), SUN)!;
+  for (const wall of SUN_WALLS) assert(shaded.sun![wall] >= 0 && shaded.sun![wall] < 0.0001, `shaded ${wall}: ${shaded.sun![wall]}`);
+});
+
+Deno.test("without the sun a model taught in winter overstates spring electricity; with it the estimate holds", () => {
+  // Fit on November to mid-March, then judge the following 14 days, as the season check does.
+  const series = sliceHourly(hourlyRoomSeries(syntheticRoomRows(SUNLIT), PEERS), 0, 150 * 24);
+  const withSun = heldOutRoomRestCheck(series, SUN)!, without = heldOutRoomRestCheck(series, { rated_kw: SUNLIT.rated_kw })!;
+  const over = (check: typeof withSun) => check.model_kwh! / check.metered_kwh! - 1;
+  assert(withSun.metered_kwh! > 20, "the held-out days were heated");
+  assert(over(without) > 0.1, `without the sun the model asks for ${Math.round(over(without) * 100)} % more than was used`);
+  assert(Math.abs(over(withSun)) < 0.1, `with the sun it is ${Math.round(over(withSun) * 100)} % from the meter`);
+  assert(withSun.forecast_error_c! < without.forecast_error_c!, "and the day-ahead temperature is closer");
+});
+
+Deno.test("unknown irradiance is not darkness: without enough of it, or without the home's location, there is no sun term", () => {
+  const rows = syntheticRoomRows({ ...SUNLIT, days: 120 });
+  const none = fitRoomRest(hourlyRoomSeries(rows.map(row => ({ ...row, solar_w_m2: null })), PEERS), SUN)!;
+  assertEquals(none.sun, null);
+  assertEquals(fitRoomRest(hourlyRoomSeries(rows, PEERS), { rated_kw: SUNLIT.rated_kw })!.sun, null);
+  assertEquals(hourlySunWarming(hourlyRoomSeries(rows, PEERS), none, SYNTHETIC_LOCATION).every(value => value === 0), true);
+  // Half the history without irradiance is not enough to model the sun, and costs no hours.
+  const half = fitRoomRest(hourlyRoomSeries(rows.map((row, i) => i < rows.length / 2 ? { ...row, solar_w_m2: null } : row), PEERS), SUN)!;
+  assertEquals([half.sun, half.fit.hours], [null, none.fit.hours]);
+  // A tenth without it: the sun is modelled and those hours are left out of the fit.
+  const most = fitRoomRest(hourlyRoomSeries(rows.map((row, i) => i % 960 < 96 ? { ...row, solar_w_m2: null } : row), PEERS), SUN)!;
+  assert(most.sun !== null && most.fit.hours < none.fit.hours && most.fit.hours > 0.85 * none.fit.hours);
+});
+
+Deno.test("the planner's own solar term reproduces the model's sun, with the fitted mean when no forecast exists", () => {
+  const model = fitRoomRest(hourlyRoomSeries(syntheticRoomRows(SUNLIT), PEERS), SUN)!, compiled = plannerRoomModel(model);
+  assertEquals([compiled.model.solar_gain_c_per_h_per_wm2, compiled.model.solar_mean_w_per_m2], [1, model.sun!.mean_c_per_h]);
+  let own = { temperature_c: 18.2, delayed_kw: 0 }, planner = { temperature_c: 18.2, stored_heat_c: 0 };
+  // A June day's forecast irradiance, as this room's warming in °C per hour.
+  const start = Date.UTC(2026, 5, 21) / 3_600_000;
+  const warming = Array.from({ length: 96 }, (_, quarter) => sunWarmingCPerH(model,
+    wallIrradiance(start + Math.floor(quarter / 4), Math.max(0, 600 * Math.sin((quarter - 12) / 72 * Math.PI)), SYNTHETIC_LOCATION)));
+  assert(Math.max(...warming) > 0.2, "the room is warmed on that morning");
+  for (let quarter = 0; quarter < 96; quarter++) {
+    const outdoor = 14 + 3 * Math.sin(quarter / 17), peer = [21 + Math.cos(quarter / 9)], kw = quarter % 11 < 3 ? 1.5 : 0;
+    own = stepRoomRest(model, own, { outdoor_c: outdoor, peer_c: peer, heater_kw: kw, sun_c_per_h: warming[quarter] }, 0.25);
+    planner = stepRoom(roomTransition(compiled.model, { hours: 0.25, outdoor_c: outdoor, house_c: compiled.boundary_c(peer),
+      background_c_per_h: backgroundRateForSlot(compiled.model, quarter, warming) }), planner, kw * 1000);
+    assertAlmostEquals(planner.temperature_c, own.temperature_c, 1e-9);
+  }
+  assertAlmostEquals(backgroundRateForSlot(compiled.model, 0, null), model.sun!.mean_c_per_h, 1e-12);
+  // A room with no measurable sun hands the planner no solar term at all.
+  const shaded = plannerRoomModel({ ...model, sun: { south: 0, east: 0, west: 0, mean_c_per_h: 0 } });
+  assertEquals([shaded.model.solar_gain_c_per_h_per_wm2, shaded.model.solar_mean_w_per_m2], [null, null]);
+});
+
+Deno.test("the Model tab states the sun's warming and its wall, and uses this hour's sun now and the day's sun for the day", () => {
+  const rows = syntheticRoomRows(SUNLIT), view = roomRestView(rows, PEERS, SUN);
+  within(view.numbers!.sun_c_per_h!, 500 * SUNLIT.sun!.c_per_h_per_wm2, 0.25, "warming in strong sun");
+  assertEquals([view.numbers!.sun_wall, typeof view.now!.sun_c_per_h], ["east", "number"]);
+  // The newest irradiance has not arrived: the newest hour described is the last one with it.
+  const last = rows[rows.length - 1].start_ms;
+  const late = roomRestView(rows.map(row => row.start_ms > last - 5 * 3_600_000 ? { ...row, solar_w_m2: null } : row), PEERS, SUN);
+  assert(Date.parse(late.now!.at) <= last - 5 * 3_600_000);
+  // No irradiance at all: the sun is not modelled, and the figures say so with nulls instead of zeros.
+  const blind = roomRestView(rows.map(row => ({ ...row, solar_w_m2: null })), PEERS, SUN);
+  assertEquals([blind.numbers!.sun_c_per_h, blind.numbers!.sun_wall, blind.now!.sun_c_per_h], [null, null, null]);
+  assertEquals(Date.parse(blind.now!.at), Math.floor(last / 3_600_000) * 3_600_000);
+  // A room the sun does not warm: modelled, with no wall named.
+  const shaded = roomRestView(syntheticRoomRows({ ...SUNLIT, sun: undefined }), PEERS, SUN);
+  assert(shaded.numbers!.sun_c_per_h! < 0.05 && shaded.numbers!.sun_wall === null || shaded.numbers!.sun_c_per_h! < 0.05);
+});
+
+Deno.test("a thermometer that stops moving is left out, in the room and in a connected room, and the heater is not blamed for it", () => {
+  // The room's thermometer dies for the last 25 of 60 days while the thermostat keeps heating;
+  // the neighbour's reading is carried through a 20-hour outage; a quiet 11 hours is real.
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 60 }), dead = 35 * 96, outage = 10 * 96, quiet = 20 * 96;
+  const stuck = rows.map((row, i) => ({ ...row,
+    room_c: i >= dead ? rows[dead].room_c : i >= quiet && i < quiet + 11 * 4 ? 19.5 : row.room_c,
+    peer_c: i >= outage && i < outage + 80 ? rows[outage].peer_c : row.peer_c }));
+  const series = hourlyRoomSeries(stuck, PEERS), { series: clean, removed } = withoutUnmovingReadings(series);
+  assertEquals(removed, 25 * 24 - 1);
+  assert(!Number.isNaN(clean.room_c[35 * 24]) && clean.room_c.subarray(35 * 24 + 1).every(Number.isNaN), "the first reading of the run stays; the rest are missing");
+  assert(clean.peer_c[0].subarray(10 * 24 + 1, 10 * 24 + 20).every(Number.isNaN) && !Number.isNaN(clean.peer_c[0][10 * 24 + 20]));
+  assert(clean.room_c.subarray(20 * 24, 20 * 24 + 11).every(value => value === 19.5), `fewer than ${UNMOVING_HOURS} identical hours are kept`);
+  assertEquals(Array.from(clean.outdoor_c), Array.from(series.outdoor_c));
+  assertEquals(withoutUnmovingReadings(series, 0), { series, removed: 0 });
+  // With the dead hours kept, weeks of heating that moved nothing drag the heater's lift down.
+  const kept = roomRestView(stuck, PEERS, { rated_kw: SYNTHETIC_ROOM.rated_kw, unmoving_hours: 0 });
+  const left = roomRestView(stuck, PEERS, { rated_kw: SYNTHETIC_ROOM.rated_kw });
+  assertEquals([kept.hours.unmoving, left.hours.unmoving], [0, removed]);
+  within(left.numbers!.heater_c_per_kwh!, SYNTHETIC_ROOM.heater_c_per_kwh, 0.2, "heater lift without the dead hours");
+  assert(kept.numbers!.heater_c_per_kwh! < 0.8 * SYNTHETIC_ROOM.heater_c_per_kwh, `heater lift with them: ${kept.numbers!.heater_c_per_kwh}`);
+  // The newest hour described is the last one the thermometer measured.
+  assertEquals(Date.parse(left.now!.at), rows[dead].start_ms);
 });

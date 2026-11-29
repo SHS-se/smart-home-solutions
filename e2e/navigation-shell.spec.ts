@@ -696,12 +696,12 @@ test.describe('staff navigation shell', () => {
       const views = requests.filter(sent => (sent as {view?: string} | null)?.view === 'rest').length;
       return route.fulfill({json: {rest: {kind: 'room_rest_v2', from_at: '2026-03-01T00:00:00Z', to_at: '2026-05-30T00:00:00Z',
         history: {reduced_days: 10, pending_days: views > 1 ? 0 : 80, failed: false},
-        hours: {total: 2160, usable: 2100}, peers: [], omitted_peers: ['attic_store'], peer_coverage: [{key: 'attic_store', share: .12}],
-        model: {version: 1, peers: [], constant_c_per_h: 1.2, outdoor_per_h: .02, peers_per_h: [], unobserved_per_h: .06, return_per_h: .08,
+        hours: {total: 2160, usable: 2100, unmoving: 37}, peers: [], omitted_peers: ['attic_store'], peer_coverage: [{key: 'attic_store', share: .12}],
+        model: {version: 2, peers: [], constant_c_per_h: 1.2, outdoor_per_h: .02, peers_per_h: [], unobserved_per_h: .06, sun: {south: 0, east: .00084, west: .0001, mean_c_per_h: .04}, return_per_h: .08,
           heater: {c_per_kwh: .61, lag_h: 0, standard_error_c_per_kwh: .05, measured_share: .82, heated_hours: 40, measured_kwh: 52.5, default_c_per_kwh: .67, rated_kw: 1.5},
           fit: {from_hour: 0, to_hour: 2160, hours: 2090, downweighted_hours: 12, residual_c_per_h: .12, r2: .6}},
-        numbers: {return_half_life_h: 8.66, heater_c_per_kwh: .61, steady_lift_c_per_kw: 7.63, full_power_lift_c: 11.4},
-        now: {at: '2026-05-29T23:00:00Z', room_c: 20.5, outdoor_c: 4, peer_c: [], rest_c: 16.4, heater_off_change_c_per_h: -.31, hold_kw: .51, hold_kwh_per_day: 12.2},
+        numbers: {return_half_life_h: 8.66, heater_c_per_kwh: .61, steady_lift_c_per_kw: 7.63, full_power_lift_c: 11.4, sun_c_per_h: .42, sun_wall: 'east'},
+        now: {at: '2026-05-29T23:00:00Z', room_c: 20.5, outdoor_c: 4, peer_c: [], sun_c_per_h: .15, rest_c: 16.4, heater_off_change_c_per_h: -.31, hold_kw: .51, hold_kwh_per_day: 12.2},
         check: {days: 14, forecast_hours: 322, forecast_error_c: .31, unchanged_error_c: .92, metered_kwh: 58.2, model_kwh: 61.4,
           daily: Array.from({length: 14}, (_, i) => ({hour: start + i * 24, metered_kwh: 4 + i % 3, model_kwh: 4.2 + i % 3})), start_hour: start,
           measured_c: Array.from({length: 336}, (_, i) => 20 + Math.sin(i / 4)), model_c: Array.from({length: 336}, (_, i) => 20.1 + Math.sin(i / 4)),
@@ -717,6 +717,9 @@ test.describe('staff navigation shell', () => {
     await expect(rest).toContainText('0,61 °C per kWh');
     await expect(rest).toContainText('82 % mätt från 40 timmars uppvärmning');
     await expect(rest).toContainText('12,2 kWh per dygn');
+    await expect(rest).toContainText('Värmer 0,42 °C per timme');
+    await expect(rest.getByTestId('room-rest-sun')).toHaveText('I stark sol från öster (500 W/m² mot väggen). Just nu 0,15 °C per timme.');
+    await expect(rest.getByTestId('room-rest-unmoving')).toContainText('37 timmar används inte');
     await expect(rest).toContainText('Används inte: Attic store (termometern finns 12 % av tiden).');
     await expect(rest.getByTestId('room-rest-check')).toContainText('i genomsnitt 0,31 °C fel');
     await expect(rest.getByTestId('room-rest-check')).toContainText('Modellen var närmare.');

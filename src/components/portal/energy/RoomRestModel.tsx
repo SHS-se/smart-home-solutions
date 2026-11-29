@@ -39,6 +39,9 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
   const heater = model.heater, change = now.heater_off_change_c_per_h, steady = Math.abs(change) < 0.005;
   // Beyond a few days the readings do not show where the room settles; say so instead of extrapolating.
   const settles = now.rest_c !== null && numbers.return_half_life_h !== null && numbers.return_half_life_h <= 72;
+  // Null or absent: the sun is not modelled for this room. Zero: modelled, and the room shows no warming from it.
+  const sun = numbers.sun_c_per_h ?? null, sunNow = now.sun_c_per_h ?? null;
+  const wall = numbers.sun_wall === 'south' ? t('söder', 'south') : numbers.sun_wall === 'east' ? t('öster', 'east') : numbers.sun_wall === 'west' ? t('väster', 'west') : null;
   const surroundings = t(`Rummet är ${number(now.room_c)} °C och det är ${number(now.outdoor_c)} °C ute.`, `The room is ${number(now.room_c)} °C and it is ${number(now.outdoor_c)} °C outdoors.`);
   const omitted = view.omitted_peers.map(key => {
     const share = Math.round((view.peer_coverage.find(peer => peer.key === key)?.share ?? 0) * 100);
@@ -48,7 +51,7 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
   const days = check ? check.daily.filter(row => row.metered_kwh !== null && row.model_kwh !== null)
     .map(row => ({ x: day(row.hour * HOUR_MS), metered: row.metered_kwh, model: row.model_kwh })) : [];
   return <>
-    <div className="grid gap-3 md:grid-cols-3">
+    <div className={sun === null ? 'grid gap-3 md:grid-cols-3' : 'grid gap-3 sm:grid-cols-2 xl:grid-cols-4'}>
       <Figure title={t('Med värmaren av, just nu', 'With the heater off, right now')}
         value={steady ? t('Håller sig stilla', 'Holds steady')
           : change < 0 ? t(`Svalnar ${number(-change, 2)} °C per timme`, `Cools ${number(-change, 2)} °C per hour`)
@@ -71,11 +74,23 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
         {now.hold_kw === 0 ? t('Rummet håller sig över detta utan sin värmare.', 'The room stays above this without its heater.')
           : <>{t(`Ungefär ${number(now.hold_kw, 2)} kW i genomsnitt.`, `About ${number(now.hold_kw, 2)} kW on average.`)}
             {now.hold_kw > heater.rated_kw && <>{' '}{t(`Det är mer än värmarens ${number(heater.rated_kw, 2)} kW.`, `That is more than the heater's ${number(heater.rated_kw, 2)} kW.`)}</>}</>}
+        {sun !== null && sun >= 0.005 && <>{' '}{t('Räknat med det senaste dygnets sol.', 'Counted with the last 24 hours of sun.')}</>}
+      </Figure>}
+      {sun !== null && <Figure title={t('Solen', 'The sun')}
+        value={sun >= 0.005 ? t(`Värmer ${number(sun, 2)} °C per timme`, `Warms ${number(sun, 2)} °C per hour`) : t('Ingen mätbar uppvärmning', 'No measurable warming')}>
+        <span data-testid="room-rest-sun">{sun >= 0.005 && wall
+          ? t(`I stark sol från ${wall} (500 W/m² mot väggen).`, `In strong sun from the ${wall} (500 W/m² on the wall).`)
+          : t('Rummets temperatur följer inte solinstrålningen.', 'The room\'s temperature does not follow the sunshine.')}
+          {sun >= 0.005 && sunNow !== null && <>{' '}{t(`Just nu ${number(sunNow, 2)} °C per timme.`, `Right now ${number(sunNow, 2)} °C per hour.`)}</>}</span>
       </Figure>}
     </div>
     {(view.peers.length > 0 || omitted.length > 0) && <p className="text-xs text-muted-foreground">
       {view.peers.length > 0 && t(`Använder temperaturen i: ${view.peers.map(name).join(', ')}.`, `Uses the temperature in: ${view.peers.map(name).join(', ')}.`)}
       {omitted.length > 0 && <>{' '}{t(`Används inte: ${omitted.join(', ')}.`, `Not used: ${omitted.join(', ')}.`)}</>}
+    </p>}
+    {(view.hours.unmoving ?? 0) > 0 && <p className="text-xs text-muted-foreground" data-testid="room-rest-unmoving">
+      {t(`${view.hours.unmoving} timmar används inte: termometern visade exakt samma värde i minst 12 timmar i rad, så den mätte inte rummet.`,
+        `${view.hours.unmoving} hours are not used: the thermometer showed exactly the same value for at least 12 hours in a row, so it was not measuring the room.`)}
     </p>}
     <div className="space-y-2">
       <h4 className="font-medium">{t('Stämmer modellen med vad som hände?', 'Does the model match what happened?')}</h4>

@@ -55,10 +55,12 @@ One equation per room, in °C per hour:
           + outdoor · (T_outdoor − T)
           + Σ peer_j · (T_peer_j − T)      one term per connected room
           + unobserved · (0 °C − T)
+          + Σ sun_w · G_w                  one term per wall: south, east, west
           + heater · S
 
 `S` is the heater's electrical kW, optionally passed through one first-order
-delay (a floor slab). **Every coefficient is nonnegative, the constant
+delay (a floor slab). `G_w` is the irradiance on a vertical wall facing south,
+east or west, in W/m² (see "The sun"). **Every coefficient is nonnegative, the constant
 included.** Warmth with no measured source can raise the resting temperature,
 but the only way the room can cool is a difference to somewhere colder, so
 cooling always slows as the gap closes. There is no term that cools without
@@ -128,7 +130,8 @@ candidate replacement once several rooms have fits.
   synthetic plants this biases the return rate and lift by up to about 10–15 %.
 - Heater lift is constant. Heat pumps whose output per kWh varies with outdoor
   temperature are not yet represented.
-- No solar term. Sun is treated as sporadic heat.
+- The sun reaches the room at once. Sun that first warms a floor or wall and
+  the air later is not represented.
 - One delay per room.
 
 ## Planner use
@@ -289,6 +292,103 @@ Not done here: a scheduled sync for rooms nobody is viewing. Planning does not
 read this model yet; stage 3 needs the archive and a stored model kept current
 without a view, and that is where the trigger belongs.
 
+## The sun
+
+Implemented 29 November 2026, after the stored history gave every hour its
+irradiance.
+
+**One coefficient on the weather service's horizontal irradiance was tried
+first and rejected.** On the owner's home it moved the spring electricity
+estimate only a little and made the late-November estimate worse (whole home,
+model ÷ meter: 0.93 without a sun term, 0.86 with it). The reason is geometry:
+a room is warmed through glass in its walls, and the same horizontal figure
+puts several times as much on a south wall under a low winter sun as under a
+high summer one, and reaches east glass only in the morning. Measured on the
+home's heater-off hours, irradiance on the walls explained clearly more of the
+hourly temperature change than the horizontal figure in most rooms, each with
+one dominant wall, and rooms on the same side of the house agreed.
+
+**What is fitted** (`sun.ts`): the horizontal irradiance is split into direct
+and diffuse light (Erbs' correlation with the clearness of the sky) and put
+onto three vertical walls, facing south, east and west, using the sun's
+position for the home's coordinates. The model learns one nonnegative
+coefficient per wall, °C per hour per W/m² on that wall. A north wall receives
+only diffuse light, which the other three already carry. No orientation is
+entered by anyone; a room with no glass to the sun gets coefficients of zero.
+
+- The sun is modelled when the home's stored coordinates exist and irradiance
+  is known for 80 % of the room's usable hours. Otherwise `sun` is null and the
+  room is fitted without it. An hour of unknown irradiance is left out when the
+  sun is modelled: unknown is not darkness.
+- A view never geocodes. It reads the coordinates the planner already stored.
+- The planner form uses the planner's own solar term with a gain of one: the
+  series it is given is this room's warming in °C per hour, and the fitted mean
+  warming stands in for intervals with no forecast. A test steps both and
+  requires agreement to 1e-9.
+- The Model tab shows a fourth figure, "The sun": warming in strong sun
+  (500 W/m² on the wall) and the wall it comes through, and the warming right
+  now. "Keeping the present temperature today" uses the last 24 hours' mean
+  sun, not this hour's.
+
+**Checked across seasons** with `--days-ago` and the 45-day half-life, each
+time fitted only on the history before the 14 held-out days. Whole home, model
+electricity ÷ metered:
+
+| Held-out days end | No sun term | Horizontal | Walls |
+|---|---|---|---|
+| late November | 0.93 | 0.86 | 0.92 |
+| late October | 1.65 | 1.63 | 1.66 |
+| late September | 2.80 | 2.77 | 2.81 |
+| early May | 2.53 | 2.23 | 2.01 |
+| early April | 1.36 | 1.26 | 1.20 |
+| early March | 1.23 | 1.16 | 1.17 |
+| early February | 1.15 | 1.12 | 1.11 |
+| early January | 1.22 | 1.22 | 1.23 |
+
+The wall term removes the late-November regression and about a third of the
+spring over-allocation. **It does not solve the season problem.** Spring is
+still 20 % over in April and double in May, and the autumn windows, where
+almost no heating was used, do not move at all. The remaining error is not the
+sun. In mild weather a room needs little, so a resting temperature that is a
+few tenths of a degree low turns into a large share of a small total; the fit
+deliberately down-weights warm heater-off hours as sporadic heat (requirement
+3), and the estimate then counts the heat that did arrive as electricity
+needed. That is the next thing to examine, with the split between the outdoor
+term and the fixed 0 °C term, which a winter cannot tell apart.
+
+On temperature the sun term is close to neutral: averaged over the rooms, the
+day-ahead error is a few hundredths of a degree better in the spring windows
+and the same or slightly worse in the autumn ones. Per room at the end of
+November it is mixed: the forecast improved clearly in two rooms and got worse
+in six, most in a kitchen and a bedroom (by about 0.1 °C), so two fewer rooms
+beat assuming no change than without it. The same rule is kept for every room;
+whether a room's sun term should have to earn its place, as a sparse connected
+room does, is open, and a dark held-out fortnight cannot judge it.
+
+## Thermometers that do not move
+
+Finding, 29 November 2026: the stored history contains hours that are not
+measurements. Twice a room thermometer stopped (one for 23 days, one for 45)
+and its last value was recorded hour after hour; three times the whole home's
+readings were carried through an outage of 12 to 15 hours. The read-time source
+qualification did not remove them. Outside those, a reading repeated to the
+last digit for more than seven hours was rare.
+
+Rule, the same for every room (`withoutUnmovingReadings`): a room or connected
+room temperature that repeats exactly for 12 hours or more is not a
+measurement. The first reading of the run is kept and the rest are treated as
+missing. Outdoor temperature and electricity are untouched. It is applied when
+the model reads the history, not when the history is stored, so the number can
+change without rebuilding the archive. The Model tab says how many hours were
+left out.
+
+Effect on the owner's home: the room whose thermometer had been dead for 45
+days went from no usable fit, with the heater delay at its 12-hour limit and a
+heater that was 3 % measured, to a day-ahead error well under that of assuming
+no change and a heater 86 % measured with no delay. That was half of handover
+item 4. Other rooms did not change. Whole home at the end of November with
+both changes: model 321 kWh against 324 metered.
+
 ## How much history, and how it is weighted
 
 Finding on the owner's home, 29 November 2026, from the exported hourly history
@@ -323,16 +423,15 @@ only the history before that date and the 45-day half-life:
 
 So the concern is confirmed for spring and, mildly, in direction for late
 autumn. This is one year of one home, and each spring check had only its first
-winter behind it. The likely cause is sun: at the same outdoor temperature a
-room gains more from the sun in spring than in the winter the model learned
-from, and the model has no solar term. The observations already carry
-irradiance; the hourly history and its export do not yet. Next step for this:
-add irradiance to the hourly history and a nonnegative solar term to the
-model, and repeat this check across the seasons before accepting it.
+winter behind it. The sun was the first suspect; see "The sun" for what the
+wall term did and did not fix. Those figures were repeated from the stored
+history on 29 November 2026 and differ from the first ones above: the autumn
+windows, where the home used almost no heating, are far over as well.
 
 Still wrong after this on the owner's home: one room with an unusable fit (its
-thermometer was missing for a long period and a 12-hour heater delay was
-chosen), one room whose electricity is still underestimated, and two rooms
+thermometer had stopped and a 12-hour heater delay was chosen; repaired by the
+unmoving-reading rule the same day), one room whose electricity is still
+underestimated, and two rooms
 where the forecast is no better than assuming no change. The electricity
 comparison floored each day at zero until 29 November 2026, which overstated
 the model for rooms that use almost no heating; it now sums the days first.
@@ -349,28 +448,40 @@ On real captured days, held outside this public repository:
 2. Planned kWh per room against what that room has used in similar weather.
 3. Comfort targets met.
 
-## Handover, 29 November 2026
+## Handover, 29 November 2026 (evening)
 
-State: stages 1 and 2 are on `dev` and deployed to TEST. The Model tab reads 90
-days per view with every hour counted equally. Recency weighting is in
-`fitRoomRest` but not used by the view. Nothing in planning uses this model.
+State: on `dev` and deployed to TEST. The Model tab fits each room's whole
+stored hourly history with the 45-day half-life, the sun on three walls and the
+unmoving-reading rule; a view takes about 1.5 seconds where it took 4 to 9.
+Nothing in planning uses this model.
 
-Next, in the owner's order of importance (a working model first):
+Done today, in the owner's order:
 
-1. Stored hourly history (stage 2b), with irradiance, so the view fits the whole
-   history with the 45-day half-life and loads at once.
-2. Solar term, checked across seasons with `--days-ago`.
-3. The SHS app's backup thermometer and humidity sensor (stage 2c), which also
-   repairs the room whose thermometer failed.
-4. The room whose electricity is still underestimated, and the heater delay
-   that was chosen at its 12-hour limit for a room with missing readings.
-5. The download link saves long after the click and a browser can block that;
-   make it prepare first and save on a second click.
+1. Stored hourly history with irradiance (stage 2b).
+2. Sun term, checked across seasons. It helps in spring and is not enough.
+3. Backup thermometer and humidity (stage 2c): decided and written down in
+   [room sensor inputs](room-sensor-inputs.md); **not built**. It spans the SHS
+   app, whose changes publish to the running home, and that needs the owner.
 
-To repeat the evaluation: on a room's Model tab on the TEST site, "Download
-every room's hourly history", keep the file outside this repository, and run
-`scripts/room-rest-evaluate.ts <file> --half-life 45`, with `--days-ago` for
-other seasons.
+Next, a working model first:
+
+1. The mild-weather over-allocation that the sun did not fix: resting
+   temperature bias from down-weighted free heat, and the outdoor term against
+   the fixed 0 °C term. Judge it on the season table, not on one window.
+2. The room whose electricity is still underestimated by two thirds, and the
+   bathroom beside the pool room whose heater delay sits at the 12-hour limit.
+3. Stage 2c in the app and the website.
+4. A trigger that keeps a room's archive and model current when nobody views
+   it, with stage 3.
+
+To repeat the evaluation: "Download every room's hourly history" on a room's
+Model tab on the TEST site, keep the file outside this repository, and run
+`scripts/room-rest-evaluate.ts <file> --half-life 45 --location LAT,LON`, with
+`--days-ago` for other seasons. Without `--location` the sun is not modelled,
+which gives the comparison. On 29 November the browser did not save a file
+started by a script, so the same evaluation was run inside the signed-in page
+from a bundle of this code; the download link still needs to prepare first and
+save on a second click.
 
 ## Stages
 
@@ -379,7 +490,7 @@ other seasons.
 | 1. Learner, forecast, planner form, evidence points, synthetic tests | Implemented 29 November 2026 |
 | 2. Fit from room history and show plain figures and the held-out temperature and electricity check on the Model tab | Implemented 29 November 2026 over the last 90 days; the whole-history hourly archive and the heater's configured running power are not yet used. Not accepted: on the first deployment's check the model was clearly better than assuming no change in only a minority of the owner's rooms, so the model itself needs work before stage 3 |
 | 2b. Stored hourly archive with irradiance, so the model reads the whole history with a 45-day half-life and the Model tab and export stop re-reading raw history | Implemented 29 November 2026. New or corrected days are added when a room is viewed or exported; nothing keeps a room current that nobody views, which stage 3 needs |
-| 2c. [Backup thermometer and humidity](room-sensor-inputs.md) in the SHS app and their use by the model | Not started |
+| 2c. [Backup thermometer and humidity](room-sensor-inputs.md) in the SHS app and their use by the model | Decided 29 November 2026; not built |
 | 3. Planner reads this model in Verification beside the existing path | Not started |
 | 4. Acceptance on real days; owner decides on Controlling | Not started |
 | 5. Remove the superseded learner and search | Not started |

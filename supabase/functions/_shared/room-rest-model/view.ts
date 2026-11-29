@@ -5,9 +5,10 @@
  * Every figure is computed from the same RoomRestModel; how a figure is worded
  * for the user never feeds back into the model.
  */
-import { bridgePeerGaps, hourlyRoomSeries, selectPeers, type HourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
+import { bridgePeerGaps, hourlyRoomSeries, selectPeers, UNMOVING_HOURS, withoutUnmovingReadings, type HourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
 import { fitRoomRest, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
-import { heaterOffChangeCPerH, holdingPowerKw, restTemperature, returnHalfLifeH, steadyLiftCPerKw } from "./forecast.ts";
+import { heaterOffChangeCPerH, holdingPowerKw, hourlySunWarming, restTemperature, returnHalfLifeH, steadyLiftCPerKw, sunWarms } from "./forecast.ts";
+import { SUN_WALLS, type SunWall } from "./sun.ts";
 import { heldOutRoomRestCheck, type RoomRestCheck } from "./evidence.ts";
 
 /** How current the stored hourly history is after a request. */
@@ -26,7 +27,8 @@ export interface RoomRestView {
   kind: "room_rest_v2";
   from_at: string | null;
   to_at: string | null;
-  hours: { total: number; usable: number };
+  /** `unmoving`: hours of the room's thermometer left out because its reading did not move at all for UNMOVING_HOURS or more. */
+  hours: { total: number; usable: number; unmoving?: number };
   /** Connected rooms in the model, in its peer order. */
   peers: string[];
   /** Connected rooms that are not in the model. */
@@ -40,6 +42,10 @@ export interface RoomRestView {
     heater_c_per_kwh: number | null;
     steady_lift_c_per_kw: number | null;
     full_power_lift_c: number | null;
+    /** Warming from strong sun (SUN_REFERENCE_W_M2) on the wall the room is warmed through most, °C per hour;
+     * 0 when the room shows none, null when the sun is not modelled. `sun_wall` is that wall. */
+    sun_c_per_h: number | null;
+    sun_wall: SunWall | null;
   };
   /** The newest hour with every reading, and what the model says about it. */
   now: null | {
@@ -47,11 +53,14 @@ export interface RoomRestView {
     room_c: number;
     outdoor_c: number;
     peer_c: number[];
+    /** The sun's warming in that hour, °C per hour; null when the sun is not modelled. */
+    sun_c_per_h: number | null;
     /** Where the room settles with its heater off; null with no measurable return. */
     rest_c: number | null;
     /** Change with the heater off at the room's present temperature, °C/h; negative is cooling. */
     heater_off_change_c_per_h: number;
-    /** Continuous power, and its daily electricity, that keeps the present temperature. */
+    /** Continuous power, and its daily electricity, that keeps the present temperature
+     * in the present surroundings with the last 24 hours' mean sun. */
     hold_kw: number | null;
     hold_kwh_per_day: number | null;
   };
@@ -74,6 +83,8 @@ export interface RoomRestHours {
 }
 
 const HOUR_MS = 3_600_000;
+/** The irradiance the sun's warming is quoted at: strong sun on a wall. */
+export const SUN_REFERENCE_W_M2 = 500;
 /** A connected room is used from the start when its thermometer covers this share of the room's usable hours. */
 const PEER_SHARE = 0.8;
 /** A sparser connected room is added only when it improves the held-out forecast by this factor. */
@@ -114,32 +125,43 @@ function choosePeers(all: HourlyRoomSeries, options: RoomRestOptions): { peers: 
   return { peers: chosen, coverage };
 }
 
-export function roomRestViewFromSeries(measured: HourlyRoomSeries, options: RoomRestOptions = {}): RoomRestView {
+/** `unmoving_hours`: 0 keeps readings that do not move; default UNMOVING_HOURS. */
+export type RoomRestViewOptions = RoomRestOptions & { unmoving_hours?: number };
+
+export function roomRestViewFromSeries(recorded: HourlyRoomSeries, options: RoomRestViewOptions = {}): RoomRestView {
+  // A thermometer that repeats one reading for half a day is not measuring the room.
+  const { series: measured, removed } = withoutUnmovingReadings(recorded, options.unmoving_hours ?? UNMOVING_HOURS);
   // The shares shown are of measured readings; the model also uses short bridged gaps.
   const present = peerShares(measured), all = bridgePeerGaps(measured);
   const { peers } = choosePeers(all, options), series = selectPeers(all, peers), count = series.room_c.length;
   const coverage = measured.peers.map((key, j) => ({ key, share: present[j] }));
-  let usable = 0, last = -1;
-  for (let t = 0; t < count; t++) {
-    if (Number.isNaN(series.room_c[t] + series.outdoor_c[t]) || series.peer_c.some(values => Number.isNaN(values[t]))) continue;
-    usable++;
-    last = t;
-  }
+  let usable = 0;
+  const complete = (t: number) => !Number.isNaN(series.room_c[t] + series.outdoor_c[t]) && series.peer_c.every(values => !Number.isNaN(values[t]));
+  for (let t = 0; t < count; t++) if (complete(t)) usable++;
   const view: RoomRestView = { kind: "room_rest_v2", from_at: count ? at(series.start_hour) : null,
-    to_at: count ? at(series.start_hour + count) : null, hours: { total: count, usable }, peers,
+    to_at: count ? at(series.start_hour + count) : null, hours: { total: count, usable, unmoving: removed }, peers,
     omitted_peers: all.peers.filter(key => !peers.includes(key)),
     peer_coverage: coverage.map(peer => ({ key: peer.key, share: round(peer.share, 2) })), model: null, numbers: null, now: null, check: null };
   const model = fitRoomRest(series, options);
   if (!model) return view;
-  const lift = steadyLiftCPerKw(model);
+  const lift = steadyLiftCPerKw(model), sunny = sunWarms(model), sun = hourlySunWarming(series, model, options.location);
+  const wall = model.sun ? SUN_WALLS.reduce((best, key) => model.sun![key] > model.sun![best] ? key : best) : null;
   view.model = model;
   view.numbers = { return_half_life_h: optional(returnHalfLifeH(model), 2), heater_c_per_kwh: optional(model.heater?.c_per_kwh ?? null),
-    steady_lift_c_per_kw: optional(lift, 2), full_power_lift_c: optional(lift === null || !model.heater ? null : lift * model.heater.rated_kw, 1) };
+    steady_lift_c_per_kw: optional(lift, 2), full_power_lift_c: optional(lift === null || !model.heater ? null : lift * model.heater.rated_kw, 1),
+    sun_c_per_h: model.sun && wall ? round(model.sun[wall] * SUN_REFERENCE_W_M2, 2) : null, sun_wall: sunny ? wall : null };
+  // The newest hour with every reading the model uses; unknown irradiance is not darkness.
+  let last = count - 1;
+  while (last >= 0 && !(complete(last) && !Number.isNaN(sun[last]))) last--;
   if (last >= 0) {
     const room = series.room_c[last], outdoor = series.outdoor_c[last], peerC = series.peer_c.map(values => values[last]);
-    const hold = holdingPowerKw(model, room, outdoor, peerC);
+    // A day's electricity depends on the day's sun, not on this hour's.
+    let daySun = 0, sunHours = 0;
+    for (let t = Math.max(0, last - 23); t <= last; t++) if (!Number.isNaN(sun[t])) { daySun += sun[t]; sunHours++; }
+    const hold = holdingPowerKw(model, room, outdoor, peerC, sunHours ? daySun / sunHours : 0);
     view.now = { at: at(series.start_hour + last), room_c: round(room, 2), outdoor_c: round(outdoor, 2), peer_c: peerC.map(value => round(value, 2)),
-      rest_c: optional(restTemperature(model, outdoor, peerC), 2), heater_off_change_c_per_h: round(heaterOffChangeCPerH(model, room, outdoor, peerC)),
+      sun_c_per_h: model.sun ? round(sun[last]) : null,
+      rest_c: optional(restTemperature(model, outdoor, peerC, sun[last]), 2), heater_off_change_c_per_h: round(heaterOffChangeCPerH(model, room, outdoor, peerC, sun[last])),
       hold_kw: optional(hold), hold_kwh_per_day: optional(hold === null ? null : hold * 24, 1) };
   }
   const check = heldOutRoomRestCheck(series, options);
@@ -151,7 +173,7 @@ export function roomRestViewFromSeries(measured: HourlyRoomSeries, options: Room
   return view;
 }
 
-export const roomRestView = (rows: readonly RoomRestRow[], peers: readonly string[], options: RoomRestOptions = {}): RoomRestView =>
+export const roomRestView = (rows: readonly RoomRestRow[], peers: readonly string[], options: RoomRestViewOptions = {}): RoomRestView =>
   roomRestViewFromSeries(hourlyRoomSeries(rows, peers), options);
 
 export const roomRestHours = (rows: readonly RoomRestRow[], peers: readonly string[]): RoomRestHours =>
