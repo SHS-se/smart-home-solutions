@@ -66,9 +66,20 @@ hours. Twelve hours is too slow, and a backup that has itself failed is not
 noticed at all. Two thermometers in one room should move together, so a
 failure should show in far less time.
 
-**Proposal under discussion, not yet agreed:** a room has a group of
-temperature sources, the primary first and any number of others, checked
-against each other all the time. No timer is involved.
+**Agreed by the owner the same evening:** a room has a group of temperature
+sources, any number of them, checked against each other all the time. No timer
+is involved.
+
+Owner's extension: the more sources the better. Several thermometers filter
+out what is not the room, such as a candle, a sensor being moved or one held
+in a hand while its battery is changed, and thermometers spread across a room
+give a truer room temperature than one. So the group is not a primary with
+spares. The room's temperature is formed from every healthy source, each with
+its steady offset removed; with three or more, a source that departs from the
+others is left out until it returns, whether it is stuck or disturbed. With
+two, a disagreement can be seen but only a stuck source can be told from a
+live one. How sources of different coarseness are combined is not settled: one
+that reports in 1 °C steps would make a plain average jump.
 
 - A source is stuck when it has not changed while another source in the same
   room has moved by more than a tolerance since the stuck one last changed.

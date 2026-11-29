@@ -396,7 +396,35 @@ the committed model. Whole home, model electricity ÷ metered:
   counted as heating in late September, and about 60 % in late October,
   because the heating direction was not known. If those heat pumps were
   warming the house, the model is missing that heat and credits the
-  neighbouring rooms too little for it. Open question for the owner.
+  neighbouring rooms too little for it.
+
+**The heat pumps' electricity is missing for a year** (owner confirmed the
+same evening that both were heating in September and October). In the stored
+history the two heat pump rooms have no electricity counted as heating before
+19 October 2026, last winter included. The meters are not the problem: Home
+Assistant has their power for the whole period. The cause is the heating
+direction. A reversible unit's electricity counts as heating only when the
+direction is known (`roomHeatingDirectionKnown`), and the app reads the
+direction from the climate entity's recorded states (`_mode` in
+`heating_history.py`). That home's recorder keeps states for 30 days; older
+history exists only as statistics, which do not hold the mode. Native capture
+began on 18 November, so the direction is known from 19 October and unknown
+before it. In late October the two units drew about as much electricity as
+every other room's heater together, and as heat pumps they delivered several
+times that as heat.
+
+What this means:
+
+- The two rooms' own models have had almost no heated hours to learn from.
+- Every winter window in the tables above was fitted without the home's two
+  largest heat sources. The winter cost of removing the fixed 0 °C term cannot
+  be judged until this is repaired, so this comes first.
+- The website already has a place for it: a reviewed operating fact
+  (`energy_room_operation_facts`, kind `heating_off_fan`, basis
+  `customer_assertion`) makes the direction known for a dated period. Nothing
+  writes one yet. The owner stating the periods in which a unit only heated is
+  the direct repair; inferring it from outdoor temperature is the alternative
+  and would be a new rule.
 
 ## Thermometers that do not move
 
@@ -498,15 +526,14 @@ Done today, in the owner's order:
 
 Next, a working model first:
 
-1. The mild-weather over-allocation that the sun did not fix. Spring is the
-   fixed 0 °C term (see "What the mild-weather error is"): decide what replaces
-   it without the winter cost. Autumn is heat the model does not see, most
-   likely from the air-to-air heat pumps. Judge it on the season table, not on
-   one window.
+1. Make the heat pumps' heating direction known for the history before 19
+   October 2026 (see "What the mild-weather error is"), then repeat the season
+   table. Only then decide what replaces the fixed 0 °C term, which causes the
+   spring over-allocation. Judge on the season table, not on one window.
 2. The room whose electricity is still underestimated by two thirds, and the
    bathroom beside the pool room whose heater delay sits at the 12-hour limit.
 3. Stage 2c in the app and the website. The owner rejected the 12-hour
-   failover; a cross-checked group of sources is proposed and not yet agreed.
+   failover and agreed to a cross-checked group of temperature sources.
 4. A trigger that keeps a room's archive and model current when nobody views
    it, with stage 3.
 
