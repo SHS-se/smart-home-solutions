@@ -41,7 +41,7 @@ export async function readRoomRestView(
   caller: any,
   // deno-lint-ignore no-explicit-any
   service: any,
-  homeId: string, roomKey: string, hoursOnly = false, nowMs = Date.now(),
+  homeId: string, roomKey: string, hoursOnly = false, backDays = 0, nowMs = Date.now(),
 ): Promise<{ rest: RoomRestView } | { hours: RoomRestHours }> {
   const access = await caller.rpc("get_energy_room_response_evidence", { p_home_id: homeId, p_room_key: roomKey });
   if (access.error) throw new Error(`Room access: ${access.error.message}`);
@@ -50,7 +50,9 @@ export async function readRoomRestView(
   const graph = await service.rpc("read_energy_room_connections", { p_home_id: homeId });
   if (graph.error) throw new Error(`read_energy_room_connections: ${graph.error.message}`);
   const peers = connectedRoomKeys(graph.data?.connections, roomKey);
-  const to = Math.floor(nowMs / HOUR_MS) * HOUR_MS, from = to - ROOM_REST_HISTORY_DAYS * 24 * HOUR_MS;
+  // `backDays` moves the same-sized window into the past, so a whole history is
+  // exported as several bounded requests instead of one unbounded read.
+  const to = Math.floor(nowMs / HOUR_MS) * HOUR_MS - backDays * 24 * HOUR_MS, from = to - ROOM_REST_HISTORY_DAYS * 24 * HOUR_MS;
   const rows = await readConnectedRoomPlanningRows(service, homeId, home.customer_id, roomKey,
     new Date(from).toISOString(), new Date(to).toISOString(), peers);
   // The hourly history itself, for the owner's own analysis of the same data.

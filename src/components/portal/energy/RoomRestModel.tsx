@@ -127,19 +127,34 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
 /** The room's resting-temperature model in plain figures, with a check against what happened. */
 export default function RoomRestModel({ homeId, roomId, roomNames = {} }: { homeId: string; roomId: string; roomNames?: Record<string, string> }) {
   const { t } = useLanguage();
-  const [exportFailed, setExportFailed] = useState(false);
-  // The owner's own hourly readings, exactly as the model reads them.
+  const [exporting, setExporting] = useState<{ done: number; total: number } | 'failed' | null>(null);
+  // The owner's own hourly readings for every room, exactly as the model reads
+  // them, in one file. Each room is fetched in 90-day pieces, going back until
+  // a piece holds no readings. A room that cannot be read is listed and left out.
   const download = async () => {
-    const { data, error } = await supabase.functions.invoke('energy-room-diagnostics', { body: { home_id: homeId, room_key: roomId, view: 'rest-hours' } });
-    const hours = (data as { hours?: unknown } | null)?.hours;
-    setExportFailed(Boolean(error) || !hours);
-    if (error || !hours) return;
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ room_key: roomId, ...hours as object })], { type: 'application/json' }));
+    const keys = Object.keys(roomNames).length ? Object.keys(roomNames) : [roomId];
+    const rooms: Record<string, unknown> = {}, missing: string[] = [];
+    setExporting({ done: 0, total: keys.length });
+    for (const [index, key] of keys.entries()) {
+      const segments: object[] = [];
+      for (let back = 0; back < 450; back += 90) {
+        const { data, error } = await supabase.functions.invoke('energy-room-diagnostics', { body: { home_id: homeId, room_key: key, view: 'rest-hours', back_days: back } });
+        const hours = (data as { hours?: { room_c?: unknown[] } } | null)?.hours;
+        if (error || !hours || !Array.isArray(hours.room_c) || !hours.room_c.some(value => value !== null)) break;
+        segments.push(hours);
+      }
+      if (segments.length) rooms[key] = { name: roomNames[key] ?? key, segments };
+      else missing.push(key);
+      setExporting({ done: index + 1, total: keys.length });
+    }
+    if (!Object.keys(rooms).length) { setExporting('failed'); return; }
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ kind: 'room_rest_hours_export_v1', exported_at: new Date().toISOString(), rooms, missing })], { type: 'application/json' }));
     const link = document.createElement('a');
     link.href = url;
-    link.download = `room-hours-${roomId}.json`;
+    link.download = `shs-room-hours-${new Date().toISOString().slice(0, 10)}.json`;
     link.click();
     URL.revokeObjectURL(url);
+    setExporting(null);
   };
   const query = useQuery({
     queryKey: ['room-rest-model', homeId, roomId],
@@ -159,10 +174,12 @@ export default function RoomRestModel({ homeId, roomId, roomNames = {} }: { home
     {query.data ? <>
       <RestBody view={query.data} roomNames={roomNames} />
       <p className="text-xs text-muted-foreground">
-        <button type="button" className="font-medium text-primary underline-offset-2 hover:underline" onClick={download}>
-          {t('Ladda ner rummets timhistorik', 'Download this room\'s hourly history')}
+        <button type="button" className="font-medium text-primary underline-offset-2 hover:underline disabled:opacity-60"
+          disabled={exporting !== null && exporting !== 'failed'} onClick={download}>
+          {t('Ladda ner alla rums timhistorik', 'Download every room\'s hourly history')}
         </button>
-        {exportFailed && <span role="alert">{' '}{t('Historiken kunde inte hämtas.', 'The history could not be fetched.')}</span>}
+        {exporting === 'failed' ? <span role="alert">{' '}{t('Historiken kunde inte hämtas.', 'The history could not be fetched.')}</span>
+          : exporting && <span role="status">{' '}{t(`Hämtar rum ${exporting.done} av ${exporting.total}…`, `Fetching room ${exporting.done} of ${exporting.total}…`)}</span>}
       </p>
     </>
       : <p role={query.isError ? 'alert' : 'status'} className="text-muted-foreground">

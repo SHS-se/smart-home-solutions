@@ -195,7 +195,9 @@ the meter reading and the heating direction are both known. A test covers late
 newest hours, a hole in the middle and an unavailable meter. `view:
 "rest-hours"` returns the same hourly history to the same authorized caller,
 for analysis of the model against the home's own data outside this repository;
-the section's "Download this room's hourly history" link saves it as a file.
+the section's "Download every room's hourly history" link fetches each room in
+90-day pieces (`back_days`), going back until a piece is empty, and saves one file (owner, 29 November 2026: one link for all rooms, since
+this will be needed again).
 
 The tab states where the temperature settles only when the fitted return
 half-life is within 72 hours. Beyond that it says the readings do not yet show

@@ -720,7 +720,7 @@ test.describe('staff navigation shell', () => {
     await expect(rest.getByTestId('room-rest-electricity')).toContainText('krävde 61,4 kWh');
     await expect(rest.getByRole('img', {name: 'Uppmätt temperatur och modellens prognos', exact: true}).locator('.recharts-line-curve')).toHaveCount(2);
     await expect(rest.getByRole('img', {name: 'Uppmätt el och modellens el per dygn', exact: true}).locator('.recharts-bar-rectangle')).toHaveCount(28);
-    await expect(rest.getByRole('button', {name: 'Ladda ner rummets timhistorik'})).toBeVisible();
+    await expect(rest.getByRole('button', {name: 'Ladda ner alla rums timhistorik'})).toBeVisible();
     expect(requests).toContainEqual({home_id: LINKED_HOME_ID, room_key: 'studio', view: 'rest'});
   });
 
