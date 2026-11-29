@@ -1057,6 +1057,7 @@ test.describe('requesting a replan', () => {
       off_temperature_c: 12, low_temperature_c: 18, high_temperature_c: 21, updated_at: CAPTURED_AT,
     }] }));
     await context.route('**/functions/v1/energy-room-diagnostics*', route => {
+      if (route.request().postDataJSON()?.view === 'rest') return route.fulfill({ json: {} });
       expect(route.request().postDataJSON()).toEqual({ home_id: HOME_ID, room_key: key });
       return route.fulfill({ json: {
         room: { trained: true, rejection_reason: null, last_attempted_at: '2026-11-18T12:00:00Z',

@@ -5,6 +5,8 @@ import { coveredPeers, hourlyRoomSeries, mergeHourlySeries, selectPeers } from "
 import { DEFAULT_HEATING_RATE_C_PER_H, fitRoomRest, type RoomRestModel } from "./fit.ts";
 import { holdingPowerKw, plannerRoomModel, restTemperature, steadyLiftCPerKw, stepRoomRest } from "./forecast.ts";
 import { backtestRoomRest, heatingRunPoints, restDayPoints, returnBins } from "./evidence.ts";
+import { roomRestView } from "./view.ts";
+import { connectedRoomKeys, roomRestRow } from "./read.ts";
 import { SYNTHETIC_ROOM, syntheticRestC, syntheticReturnPerH, syntheticRoomRows, type SyntheticRoom } from "./synthetic-room.fixture.ts";
 
 const PEERS = ["peer-a"];
@@ -172,4 +174,34 @@ Deno.test("400 days of quarter-hour history for a room with three neighbours fit
   within(model.return_per_h, syntheticReturnPerH(room), 0.2, "return rate");
   // Generous for a shared CI runner; the measured figure is printed above.
   assert(fitted - started < 1000, `took ${fitted - started} ms`);
+});
+
+Deno.test("the Model tab view tolerates late newest hours, a hole and an unavailable meter", () => {
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 60 });
+  const last = rows[rows.length - 1].start_ms;
+  const holed = rows.map(row => ({ ...row,
+    // The newest six hours have not arrived; two days are missing mid-history;
+    // the meter is unavailable for a day.
+    room_c: row.start_ms > last - 6 * 3_600_000 || row.start_ms >= rows[2000].start_ms && row.start_ms < rows[2192].start_ms ? null : row.room_c,
+    heat_w: row.start_ms >= rows[4000].start_ms && row.start_ms < rows[4096].start_ms ? null : row.heat_w }));
+  const view = roomRestView(holed, PEERS, { rated_kw: SYNTHETIC_ROOM.rated_kw });
+  assert(view.model && view.numbers && view.latest && view.rest_line && view.backtest);
+  assert(Date.parse(view.latest.at) <= last - 6 * 3_600_000, "the newest complete hour is before the late ones");
+  assert(Math.abs(view.latest.rest_c! - syntheticRestC(SYNTHETIC_ROOM, view.latest.outdoor_c, view.latest.peer_c)) < 0.6);
+  within(view.numbers.heater_c_per_kwh!, SYNTHETIC_ROOM.heater_c_per_kwh, 0.2, "heater lift");
+  assert(view.days.length > 40 && view.days.length < 58, `${view.days.length} complete days`);
+  assertEquals(view.omitted_peers, []);
+  // Nothing at all is still a view, with no model and no throw.
+  const empty = roomRestView([], PEERS);
+  assertEquals([empty.model, empty.latest, empty.hours.total], [null, null, 0]);
+});
+
+Deno.test("connected rooms come from either stored connection shape, and unknown heating direction is unknown electricity", () => {
+  assertEquals(connectedRoomKeys([{ rooms: ["a", "b"] }, ["c", "a"], { rooms: ["b", "c"] }, { rooms: ["a", "a"] }, "bad", null], "a"), ["b", "c"]);
+  assertEquals(connectedRoomKeys(null, "a"), []);
+  const row = { start_ms: 0, room_c: 20, outdoor_c: 1, heat_w: 800, cooling: null as boolean | null };
+  assertEquals(roomRestRow(row).heat_w, null);
+  assertEquals(roomRestRow({ ...row, cooling: false }).heat_w, 800);
+  assertEquals(roomRestRow({ ...row, cooling: true, operation_fact: "heating" }).heat_w, 800);
+  assertEquals(roomRestRow({ ...row, cooling: false, heat_w: null }).heat_w, null);
 });

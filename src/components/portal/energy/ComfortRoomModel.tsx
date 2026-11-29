@@ -7,9 +7,10 @@ import { readRoomResponseView } from '@/lib/energy-shift/room-response-view';
 import { THERMAL_REJECTION_EN, THERMAL_REJECTION_SV } from './plan/types';
 import { FittedRoomWarnings, LatestRoomSourceEvidence, LatestRoomRunEvidence } from './RoomModelEvidence';
 import RoomRunCharts from './RoomRunCharts';
+import RoomRestModel from './RoomRestModel';
 
 /** Published room response and revision-scoped measured-run evidence. */
-export default function ComfortRoomModel({ homeId, roomId }: { homeId: string; roomId: string }) {
+export default function ComfortRoomModel({ homeId, roomId, roomNames }: { homeId: string; roomId: string; roomNames?: Record<string, string> }) {
   const { t } = useLanguage();
   const query = useQuery({
     queryKey: ['room-response-evidence', homeId, roomId],
@@ -51,7 +52,9 @@ export default function ComfortRoomModel({ homeId, roomId }: { homeId: string; r
   const room = view?.room;
   const rejection = room?.rejection_reason;
   const empty = view && !view.response && view.points.length === 0;
-  return <div className="min-w-0 space-y-3 rounded-md border p-4 text-sm">
+  return <div className="min-w-0 space-y-4">
+    <RoomRestModel homeId={homeId} roomId={roomId} roomNames={roomNames} />
+    <div className="min-w-0 space-y-3 rounded-md border p-4 text-sm">
     <h3 className="font-semibold">{t('Rummets värmemodell', 'Room heating model')}</h3>
     {view && !empty ? <>
       <RoomRunCharts key={JSON.stringify([homeId, roomId, view.response?.revision])} view={view} />
@@ -67,5 +70,6 @@ export default function ComfortRoomModel({ homeId, roomId }: { homeId: string; r
     <Link className="inline-flex min-h-11 items-center font-medium text-primary" to="?tab=setup&section=thermal">
       {t('Visa temperaturhistorik', 'View temperature history')}
     </Link>
+    </div>
   </div>;
 }

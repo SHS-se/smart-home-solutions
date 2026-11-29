@@ -1054,8 +1054,10 @@ Missing data retains the measurement routines' existing incomplete-run semantics
 
 Owner direction, 29 November 2026: build a separate, self-contained room model
 beside the learner described above, explainable through the UI and cheap to
-fit. `supabase/functions/_shared/room-rest-model/` owns it. It imports only the
-planner's room type and, in tests, the planner's room kernel. No planning,
+fit. `supabase/functions/_shared/room-rest-model/` owns it. Its learner imports
+only the planner's room type and, in tests, the planner's room kernel. Its
+read-only Model tab view (`view: "rest"` of `energy-room-diagnostics`) reuses the
+existing source-qualified native history read and writes nothing. No planning,
 capture, publication or execution code imports it yet, and the existing learner
 version is unchanged. Requirements, equations, performance design, acceptance
 and stage status are in [the room resting-temperature model](room-rest-model.md).

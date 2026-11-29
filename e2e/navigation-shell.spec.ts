@@ -565,6 +565,8 @@ test.describe('staff navigation shell', () => {
       heating_rate_c_per_h: 1, r2: .9, sample_count: 700, residual_std_c: .05, heat_lag_h: .5 };
     let shared = true, assessed = runs;
     await context.route('**/functions/v1/energy-room-diagnostics*', route => {
+      // The resting-model view is a separate request with its own test.
+      if (route.request().postDataJSON()?.view === 'rest') return route.fulfill({ json: {} });
       expect(route.request().postDataJSON()).toEqual({ home_id: LINKED_HOME_ID, room_key: 'studio' });
       return route.fulfill({ json: shared ? {
         room: { trained: true, rejection_reason: null, last_fit_attempt: null, shared_attempt: { status: 'fitted', attempted_at: '2026-03-01T00:00:00Z' } },
@@ -678,6 +680,44 @@ test.describe('staff navigation shell', () => {
     const first = panel.getByRole('img', {name: 'Nettoökning per förlopp', exact: true}).locator('[data-run="connected-0"]');
     await first.focus(); await page.keyboard.press('Enter');
     await expect(page.getByTestId('room-point-detail')).toBeVisible();
+  });
+
+  test('room Model shows the resting model with its three numbers, measured points and forecast check', async ({page, context}) => {
+    // Independently synthetic numbers and points, never household data.
+    await mockComfortLink(context);
+    const requests: unknown[] = [];
+    await context.route('**/functions/v1/energy-room-diagnostics*', route => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      if (body?.view !== 'rest') return route.fulfill({json: {room: {trained: true, rejection_reason: null, last_fit_attempt: null, shared_attempt: null}, response: null, ledgers: []}});
+      return route.fulfill({json: {rest: {kind: 'room_rest_v1', from_at: '2026-03-01T00:00:00Z', to_at: '2026-05-30T00:00:00Z',
+        hours: {total: 2160, usable: 2100}, peers: [], omitted_peers: [],
+        model: {version: 1, peers: [], constant_c_per_h: 1.2, outdoor_per_h: .02, peers_per_h: [], unobserved_per_h: .06, return_per_h: .08,
+          heater: {c_per_kwh: .61, lag_h: 0, standard_error_c_per_kwh: .05, measured_share: .82, heated_hours: 40, measured_kwh: 52.5, default_c_per_kwh: .67, rated_kw: 1.5},
+          fit: {from_hour: 0, to_hour: 2160, hours: 2090, downweighted_hours: 12, residual_c_per_h: .12, r2: .6}},
+        numbers: {return_half_life_h: 8.66, heater_c_per_kwh: .61, steady_lift_c_per_kw: 7.63, full_power_lift_c: 11.4},
+        latest: {at: '2026-05-29T23:00:00Z', room_c: 19.1, outdoor_c: 4, peer_c: [], rest_c: 18.4},
+        rest_line: {peer_c: [], points: [{outdoor_c: -6, rest_c: 15.9}, {outdoor_c: 12, rest_c: 20.4}]},
+        days: Array.from({length: 30}, (_, i) => ({hour: i * 24, outdoor_c: -6 + i * .6, rest_c: 15.9 + i * .15, expected_c: 15.9 + i * .15, heater_kwh: i % 3 ? 0 : 2, kind: i % 3 ? 'off' : 'heated'})),
+        returns: Array.from({length: 9}, (_, i) => ({above_rest_c: i - 4, change_c_per_h: -.08 * (i - 4), hours: 40})),
+        runs: Array.from({length: 12}, (_, i) => ({hour: i * 48, hours: 2, heater_kwh: 2 + i * .1, outdoor_c: 2, measured_rise_c: .9 + i * .05, expected_rise_c: .95 + i * .05})),
+        backtest: {horizon_h: 12, forecasts: 40, model_error_c: .31, unchanged_error_c: .92}}}});
+    });
+    await login(page); await page.goto(COMFORT_LINK);
+    const panel = page.getByRole('region', {name: 'Valt rum'});
+    await panel.getByRole('button', {name: 'Modell', exact: true}).click();
+    const rest = panel.getByRole('region', {name: 'Rummets vilomodell'});
+    await expect(rest.getByTestId('room-rest-now')).toHaveText('18,4 °C');
+    await expect(rest).toContainText('8,7 h');
+    await expect(rest).toContainText('0,61 °C per kWh');
+    await expect(rest).toContainText('82 % mätt, från 40 värmda timmar');
+    for (const name of ['Vilotemperatur mot utetemperatur', 'Temperaturändring mot avstånd från vila', 'Uppmätt mot modellerad temperaturändring per körning']) {
+      const chart = rest.getByRole('img', {name, exact: true});
+      await expect(chart.locator('.recharts-line-curve')).toHaveAttribute('d', /^M.*L/);
+      expect(await chart.locator('circle').count()).toBeGreaterThan(8);
+    }
+    await expect(rest.getByTestId('room-rest-backtest')).toContainText('Medelfel 0,31 °C');
+    expect(requests).toContainEqual({home_id: LINKED_HOME_ID, room_key: 'studio', view: 'rest'});
   });
 
   test('room Model flags heating and cooling points separately, without reference or date paging controls', async ({ page, context }, testInfo) => {

@@ -110,6 +110,14 @@ estimate that is measured (`measured_share`), the heated hours and the kWh
 behind it. A heater that has never run uses the default exactly. A room with no
 heater has no heater term. The rule is the same for every room.
 
+Owner, 29 November 2026: the earlier eligibility limits, such as 24 hours of
+actual heating before a room could be modelled, are too long. This model has no
+such limit. "Measured" is not a threshold a room passes: every heated hour
+counts from the first one, weighted by its power squared, against the default's
+fixed weight of 3 full-power hours. One full-power hour makes the estimate
+25 % measured, three hours 50 %, nine hours 75 %. The Model tab states the
+share, the heated hours and the kWh.
+
 **Open for owner review:** the 1 °C/h default and its 3-hour weight are
 proposals. A house-wide default taken from the home's well-measured rooms is a
 candidate replacement once several rooms have fits.
@@ -138,6 +146,24 @@ horizon. The first candidate is each neighbour's recent time-of-day profile.
 ## What the UI shows
 
 `evidence.ts` supplies measured points; the lines come from the model.
+`view.ts` assembles the numbers, points and lines for one room, and the browser
+draws them as given (`RoomRestModel.tsx`); it fits nothing. The section "How
+this room behaves" sits at the top of the room's Model tab, above the earlier
+run charts, which stay until the superseded learner is removed. It says that
+the model is under evaluation and not yet used for planning.
+
+`read.ts` serves it as `view: "rest"` of the existing `energy-room-diagnostics`
+function: a separate request, so neither view can delay or fail the other. It
+authorizes through the same caller RPC as the Model tab, takes connected rooms
+from the app-owned connection map, reads the last 90 days of source-qualified
+native observations and fits on the spot. It writes nothing and creates no
+learning job. Electricity counts as heating only when the meter reading and the
+heating direction are both known. A test covers late newest hours, a hole in
+the middle and an unavailable meter.
+
+The headline figures are the resting temperature under the newest complete
+hour's conditions, the return half-life, and the heater lift with its measured
+share. Then:
 
 1. **Where the room settles:** one point per day (heater-off days measured
    directly; heated days with the heater's contribution removed, marked as
@@ -164,6 +190,11 @@ horizon. The first candidate is each neighbour's recent time-of-day profile.
   one result of a few hundred bytes. Hosted CPU has not been measured yet.
 - Because a fit is this small, it can run on demand after a correction, and
   planning reads the stored result without waiting.
+- Stage 2 fits on each Model tab view instead of storing anything. Its cost is
+  the history read (nine ten-day reads for 90 days), not the fit. The function
+  logs usable hours and wall time per request as `[ROOM-REST]`. The stored
+  hourly archive that extends this to the whole retained history, and removes
+  the repeated read, is not built yet.
 
 ## Acceptance before this model controls heating
 
@@ -179,10 +210,10 @@ On real captured days, held outside this public repository:
 | Stage | Status |
 |---|---|
 | 1. Learner, forecast, planner form, evidence points, synthetic tests | Implemented 29 November 2026 |
-| 2. Fit from stored room history on TEST and show the three graphs and the forecast check on the Model tab | Not started |
+| 2. Fit from room history and show the three numbers, three graphs and the forecast check on the Model tab | Implemented 29 November 2026 over the last 90 days; the whole-history hourly archive and the heater's configured running power are not yet used |
 | 3. Planner reads this model in Verification beside the existing path | Not started |
 | 4. Acceptance on real days; owner decides on Controlling | Not started |
 | 5. Remove the superseded learner and search | Not started |
 
 The existing learner, its stored models and its learner version are unchanged
-by stage 1. Nothing in planning or execution imports this module yet.
+by stages 1 and 2. Nothing in planning or execution imports this module yet.

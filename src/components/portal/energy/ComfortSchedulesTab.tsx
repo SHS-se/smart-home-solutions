@@ -385,7 +385,8 @@ const ComfortSchedulesTab: React.FC<{
                   <Button type="button" variant={view === 'model' ? 'secondary' : 'ghost'} aria-pressed={view === 'model'}
                     onClick={() => setView('model')}>{t('Modell', 'Model')}</Button>
                 </div>
-                {view === 'model' && homeId && <ComfortRoomModel homeId={homeId} roomId={selectedZone.id} />}
+                {view === 'model' && homeId && <ComfortRoomModel homeId={homeId} roomId={selectedZone.id}
+                  roomNames={Object.fromEntries(zones.map(zone => [zone.id, zone.name]))} />}
               </>}
               {view === 'schedule' && selectedZone && !canEdit && (
                 <p className="mb-3 text-sm text-muted-foreground">

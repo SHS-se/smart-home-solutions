@@ -1,5 +1,6 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.2";
 import { readRoomDiagnostics, RoomDiagnosticRevisionChanged } from "../_shared/room-diagnostics.ts";
+import { readRoomRestView } from "../_shared/room-rest-model/read.ts";
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
@@ -15,11 +16,20 @@ Deno.serve(async request => {
   const caller = createClient(url, Deno.env.get("SUPABASE_ANON_KEY")!, {global: {headers: {Authorization: authorization}}});
   const {data: auth, error: authError} = await caller.auth.getUser();
   if (authError || !auth.user) return json({error: "unauthorized"}, 401);
-  let body: {home_id?: unknown; room_key?: unknown};
+  let body: {home_id?: unknown; room_key?: unknown; view?: unknown};
   try { body = await request.json(); } catch { return json({error: "invalid_body"}, 400); }
   if (!body || typeof body.home_id !== "string" || typeof body.room_key !== "string") return json({error: "invalid_body"}, 400);
   try {
     const service = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
+    // The resting-temperature model is its own request so that neither view
+    // can delay or fail the other.
+    if (body.view === "rest") {
+      const started = performance.now();
+      const result = await readRoomRestView(caller, service, body.home_id, body.room_key);
+      console.log("[ROOM-REST]", JSON.stringify({hours: result.rest.hours, peers: result.rest.peers.length,
+        fitted: result.rest.model !== null, wall_ms: Math.round(performance.now() - started)}));
+      return json(result);
+    }
     return json(await readRoomDiagnostics(caller, service, body.home_id, body.room_key));
   } catch (error) {
     if (error instanceof RoomDiagnosticRevisionChanged) return json({error: "response_changed"}, 409);
