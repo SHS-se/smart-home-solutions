@@ -537,11 +537,64 @@ year, not by a share.** Model minus meter per fortnight:
 | 18 Jan | 689 | 762 | +73 | 218 W |
 | 3 Jan | 591 | 736 | +145 | 431 W |
 
-Fourteen of sixteen fortnights are over, by 40–90 kWh in most. That is 6–15 %
-in winter and 50–150 % in spring and autumn, when the heaters use little. The
-"season problem" is mostly this constant amount seen as a ratio. The latest
-fortnight is not evidence that it has gone: two rooms are 15–18 kWh under and
-cancel the rest.
+Fifteen of sixteen fortnights are over, by 40–90 kWh in most. That is 6–15 %
+in winter and 50–150 % in spring and autumn, when the heaters use little.
+
+**This whole-home reading was wrong, and the owner said so: a total hides which
+device is off.** Per room and fortnight (`model − meter`), the same data says
+something else:
+
+- **One room made most of the "constant" excess.** A bedroom whose heater used
+  0–12 kWh a fortnight all year is charged 40–120 kWh in every fortnight from
+  January to July, June included. Its heater response is 6–40 % measured, so
+  dividing its unexplained warmth by that response gives a number with no
+  meaning. Without that room the home is within −4 to +23 kWh a fortnight from
+  mid-January to mid-April, on 265–864 kWh: a few percent.
+- **What is left is specific.** The first fortnight, when the model had ten
+  weeks of history. One room with single fortnights 27–41 kWh over, at the
+  turn of the year, around the start of May and at the start of June. One room
+  42 kWh over in the fortnight to 4 March. A kitchen 9–22 kWh under from March
+  to May and 12–33 over in autumn. And September and October 2026, when six or
+  seven rooms are over at once.
+
+**Autumn 2026 is the house changing, as the owner said.** In September a
+ground-source heat pump took over the pool and hot water; the pool can now be
+heated in the cold season, which it could not be before. The same six weeks a
+year apart (20 October to 29 November, outdoors 5.6 °C then and 4.9 °C now):
+
+- The pool room was at 15 °C then and is at 25.5 °C now. The two basement
+  rooms beside it were at 14 °C and are at 19–22 °C.
+- Three rooms use 46 %, 60 % and 68 % less electricity at the same or a higher
+  room temperature. The home's room heaters together used a quarter less
+  (about 1,320 kWh then, 990 now), in slightly colder weather, with most rooms
+  half a degree to a degree and a half warmer.
+- The pool heating was off for the first half of September: the pool room's
+  fortnightly mean dips from 26–27 °C to 23 °C, and the basement room beside it
+  ran its own heater that fortnight and no other.
+
+In early autumn everything the model knows about cold weather comes from last
+winter and spring, when the basement was at 10 °C. The summer between teaches
+it nothing about cold. It therefore expected last year's house, and caught up
+by mid-November as cold days with the new house accumulated.
+
+The change is measured, so it can be corrected without a date or a special
+case: the pool room has a thermometer but is connected only to the two
+basement rooms. Tested by letting every room's fit see the pool room's
+temperature as a connected room (the fit gives it a share only where it
+helps): it takes 10–26 % of the heat exchange in five rooms and none in four,
+and the home's excess falls from 75, 92, 62 and 18 kWh in the four fortnights
+from mid-September to 41, 53, 19 and 3. About half. The connections belong to
+the owner and the SHS app.
+
+The owner also changed the heating controls in May, after solar panels, to
+draw nothing from the grid. Between the two autumns the share of heater
+electricity used between 09 and 15 rose in several rooms (10 % to 25 % in one).
+That is a different schedule, which the model takes as given; no error has
+been traced to it.
+
+The paragraphs below were written before this breakdown. The tests they report
+stand; their reading of the whole-home table as one constant cause does not.
+
 
 Cause: **not established.** Ruled out by test:
 
