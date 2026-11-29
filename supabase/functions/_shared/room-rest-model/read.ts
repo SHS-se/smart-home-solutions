@@ -6,7 +6,7 @@
  * does not touch the accepted room models or planning. Missing readings are
  * ordinary input, and a failed sync still serves the stored history.
  */
-import { readRoomRestArchive, SYNC_DAYS, syncRoomRestArchive, VIEW_SYNC_DAYS } from "./archive.ts";
+import { readRoomRestArchive, RoomRestSyncError, SYNC_DAYS, syncRoomRestArchive, VIEW_SYNC_DAYS } from "./archive.ts";
 import { ROOM_REST_HALF_LIFE_DAYS } from "./fit.ts";
 import { roomRestHoursFromSeries, roomRestViewFromSeries, type RoomRestHours, type RoomRestSync, type RoomRestView } from "./view.ts";
 
@@ -49,7 +49,7 @@ export async function readRoomRestView(
     sync = await syncRoomRestArchive(service, homeId, home.customer_id, roomKey, peers, request === "rest-sync" ? SYNC_DAYS : VIEW_SYNC_DAYS, nowMs);
   } catch (failure) {
     console.error("[ROOM-REST] sync", failure instanceof Error ? failure.message : String(failure));
-    sync = { reduced_days: 0, pending_days: 0, failed: true };
+    sync = { reduced_days: 0, pending_days: 0, failed: true, step: failure instanceof RoomRestSyncError ? failure.step : "read" };
   }
   if (request === "rest-sync") return { sync };
   const series = await readRoomRestArchive(service, homeId, roomKey, peers);

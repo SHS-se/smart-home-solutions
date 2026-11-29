@@ -17,6 +17,7 @@ Deno.test("the room history archive lists only days whose evidence changed, per 
       CREATE TABLE private.energy_heating_source_revisions(home_id uuid PRIMARY KEY, fingerprint text, learning_updated_at timestamptz);
     `);
     await db.exec(await Deno.readTextFile(new URL("../supabase/migrations/20261129150000_room_rest_hourly_archive.sql", import.meta.url)));
+    await db.exec(await Deno.readTextFile(new URL("../supabase/migrations/20261129160000_room_rest_change_listing.sql", import.meta.url)));
     const home = "00000000-0000-4000-8000-000000000001", customer = "00000000-0000-4000-8000-000000000002";
     const other = "00000000-0000-4000-8000-000000000003", otherCustomer = "00000000-0000-4000-8000-000000000004";
     await db.query("INSERT INTO homes VALUES ($1,$2),($3,$4)", [home, customer, other, otherCustomer]);
@@ -31,16 +32,21 @@ Deno.test("the room history archive lists only days whose evidence changed, per 
       INSERT INTO private.energy_heating_source_revisions VALUES ('${home}','a','2026-11-01T00:00Z');
     `);
     const day = (iso: string) => Math.floor(Date.parse(iso) / 86_400_000);
-    const changes = async (homeId: string, customerId: string, since: string | null) => (await db.query<{ result: { clock: string; policy_at: string | null; days: number[] } | null }>(
-      "SELECT get_energy_room_rest_changes($1,$2,'studio',$3) AS result", [homeId, customerId, since])).rows[0]?.result ?? null;
+    const changes = async (homeId: string, customerId: string, since: string | null, room = "studio") => (await db.query<{ result: { clock: string; policy_at: string | null; first_day: number | null; days: number[] } | null }>(
+      "SELECT get_energy_room_rest_changes($1,$2,$3,$4) AS result", [homeId, customerId, room, since])).rows[0]?.result ?? null;
     await db.exec("SET ROLE service_role");
-    const all = await changes(home, customer, null);
-    // The room's own observations, the home's thermometer readings and the room's older quarter rows; never another room or home.
-    assertEquals(all!.days, [day("2026-10-01"), day("2026-11-01"), day("2026-11-03"), day("2026-11-07")]);
-    assertEquals(Date.parse(all!.policy_at!), Date.parse("2026-11-01T00:00Z"));
-    assertEquals(Number.isFinite(Date.parse(all!.clock)), true);
+    // A first run lists no rows: the caller takes every day from the earliest native reading.
+    const first = await changes(home, customer, null);
+    assertEquals([first!.first_day, first!.days], [day("2026-11-01"), []]);
+    assertEquals(Date.parse(first!.policy_at!), Date.parse("2026-11-01T00:00Z"));
+    assertEquals(Number.isFinite(Date.parse(first!.clock)), true);
+    // Afterwards: the room's own observations and the home's thermometer readings that changed; never another room or home.
+    assertEquals((await changes(home, customer, "2026-11-01T00:00Z"))!.days, [day("2026-11-01"), day("2026-11-03"), day("2026-11-07")]);
     assertEquals((await changes(home, customer, "2026-11-04T00:00Z"))!.days, [day("2026-11-03"), day("2026-11-07")]);
     assertEquals((await changes(home, customer, "2026-11-08T00:00Z"))!.days, []);
+    // A room with thermometer readings only starts from the home's earliest one; a home without any has no first day.
+    assertEquals((await changes(home, customer, null, "hall"))!.first_day, day("2026-11-07"));
+    assertEquals((await changes(other, otherCustomer, null, "hall"))!.first_day, null);
     // A home that does not belong to the customer lists nothing at all.
     assertEquals(await changes(home, otherCustomer, null), null);
 

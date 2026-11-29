@@ -22,6 +22,13 @@ export const SYNC_DAYS = 90;
 /** Changes are listed again from this long before the stored clock, so a row
  * committed late by a slow statement is not missed. */
 const CLOCK_OVERLAP_MS = 5 * 60_000;
+/** A home with no native readings at all starts this far back, as the view did before the archive. */
+const UNDATED_HISTORY_DAYS = 90;
+
+/** A sync that stopped, with the part it stopped in. */
+export class RoomRestSyncError extends Error {
+  constructor(readonly step: NonNullable<RoomRestSync["step"]>, message: string) { super(message); }
+}
 
 export interface RoomRestDay {
   /** Days since the Unix epoch, UTC. */
@@ -130,8 +137,8 @@ export async function readRoomRestArchive(
 
 /**
  * Bring the stored history up to date: list the days whose observations are
- * new or corrected since the last sync, then reduce the newest of them within
- * `budgetDays` of raw reading. Days beyond the budget stay listed for the next
+ * new or corrected since the last sync, with the days since that sync, then
+ * reduce the newest of them within `budgetDays` of raw reading. Days beyond the budget stay listed for the next
  * call. Safe to repeat and to run twice at once: a day is always rewritten
  * whole from the raw observations, and a lost update only lists days again.
  */
@@ -142,38 +149,44 @@ export async function syncRoomRestArchive(
 ): Promise<RoomRestSync> {
   const stored = await service.from("energy_room_rest_archives").select("peers,evidence_at,policy_at,pending_days")
     .eq("home_id", homeId).eq("room_key", roomKey).maybeSingle();
-  if (stored.error) throw new Error(`energy_room_rest_archives: ${stored.error.message}`);
+  if (stored.error) throw new RoomRestSyncError("list", `energy_room_rest_archives: ${stored.error.message}`);
   const state = stored.data as { peers: string[]; evidence_at: string | null; policy_at: string | null; pending_days: number[] } | null;
-  const changes = async (since: string | null) => {
-    const { data, error } = await service.rpc("get_energy_room_rest_changes",
-      { p_home_id: homeId, p_customer_id: customerId, p_room_key: roomKey, p_since: since });
-    if (error) throw new Error(`get_energy_room_rest_changes: ${error.message}`);
-    if (!data || !Array.isArray(data.days)) throw new Error("Room history changes unavailable");
-    return data as { clock: string; policy_at: string | null; days: number[] };
-  };
   // A different set of connected rooms needs their columns for every day.
   const continued = state !== null && state.evidence_at !== null && samePeers(state.peers ?? [], peers);
-  let listed = await changes(continued ? new Date(Date.parse(state.evidence_at!) - CLOCK_OVERLAP_MS).toISOString() : null);
-  // A reviewed meter or thermometer assignment can alter any day.
-  const reviewed = continued && (listed.policy_at ?? null) !== (state.policy_at ?? null);
-  if (reviewed) listed = await changes(null);
-  const today = Math.floor(nowMs / DAY_MS);
-  const waiting = [...(continued && !reviewed ? state.pending_days ?? [] : []), ...listed.days].filter(day => day <= today);
+  const { data: listed, error: listError } = await service.rpc("get_energy_room_rest_changes", { p_home_id: homeId, p_customer_id: customerId,
+    p_room_key: roomKey, p_since: continued ? new Date(Date.parse(state.evidence_at!) - CLOCK_OVERLAP_MS).toISOString() : null });
+  if (listError) throw new RoomRestSyncError("list", `get_energy_room_rest_changes: ${listError.message}`);
+  if (!listed || !Array.isArray(listed.days)) throw new RoomRestSyncError("list", "Room history changes unavailable");
+  const changes = listed as { clock: string; policy_at: string | null; first_day: number | null; days: number[] };
+  const today = Math.floor(nowMs / DAY_MS), through = (from: number) => Array.from({ length: Math.max(0, today - from + 1) }, (_, i) => from + i);
+  // A first run, and a reviewed meter or thermometer assignment, which can
+  // alter any day: every day from the earliest reading. Otherwise the days
+  // still waiting, the days whose evidence changed, and every day since the
+  // last sync, which also covers readings the change clock does not see.
+  const everything = !continued || (changes.policy_at ?? null) !== (state.policy_at ?? null);
+  const waiting = (everything
+    ? through(Number.isSafeInteger(changes.first_day) ? changes.first_day! : today - UNDATED_HISTORY_DAYS)
+    : [...state.pending_days ?? [], ...changes.days, ...through(Math.floor(Date.parse(state.evidence_at!) / DAY_MS))]).filter(day => day <= today);
   const { runs, rest } = nextArchiveRuns(waiting, budgetDays);
   const nowHour = Math.floor(nowMs / HOUR_MS) * HOUR_MS;
   let reduced = 0;
   for (const [fromDay, toDay] of runs) {
     const from = (fromDay - ARCHIVE_CONTEXT_DAYS) * DAY_MS, to = Math.min(nowHour, (toDay + 1 + ARCHIVE_CONTEXT_DAYS) * DAY_MS);
-    const rows = to > from ? await read(service, homeId, customerId, roomKey, new Date(from).toISOString(), new Date(to).toISOString(), peers) : [];
+    let rows: Awaited<ReturnType<typeof read>> = [];
+    try {
+      if (to > from) rows = await read(service, homeId, customerId, roomKey, new Date(from).toISOString(), new Date(to).toISOString(), peers);
+    } catch (failure) {
+      throw new RoomRestSyncError("read", failure instanceof Error ? failure.message : String(failure));
+    }
     const days = archiveDays(hourlyRoomSeries(rows.map(roomRestRow), peers), fromDay, toDay);
     const { error } = await service.from("energy_room_rest_days").upsert(days.map(day => ({ ...day, day: isoDay(day.day),
       home_id: homeId, customer_id: customerId, room_key: roomKey, reduced_at: new Date(nowMs).toISOString() })), { onConflict: "home_id,room_key,day" });
-    if (error) throw new Error(`energy_room_rest_days: ${error.message}`);
+    if (error) throw new RoomRestSyncError("store", `energy_room_rest_days: ${error.message}`);
     reduced += days.length;
   }
   const saved = await service.from("energy_room_rest_archives").upsert({ home_id: homeId, customer_id: customerId, room_key: roomKey,
-    peers: [...peers], evidence_at: listed.clock, policy_at: listed.policy_at ?? null, pending_days: rest,
+    peers: [...peers], evidence_at: changes.clock, policy_at: changes.policy_at ?? null, pending_days: rest,
     updated_at: new Date(nowMs).toISOString() }, { onConflict: "home_id,room_key" });
-  if (saved.error) throw new Error(`energy_room_rest_archives: ${saved.error.message}`);
+  if (saved.error) throw new RoomRestSyncError("store", `energy_room_rest_archives: ${saved.error.message}`);
   return { reduced_days: reduced, pending_days: rest.length, failed: false };
 }

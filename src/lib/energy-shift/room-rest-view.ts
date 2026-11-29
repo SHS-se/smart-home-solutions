@@ -18,7 +18,8 @@ export function readRoomRestView(data: unknown): RoomRestView | null {
 export function readRoomRestSync(data: unknown): RoomRestSync | null {
   const sync = record(data) ? data.sync : null;
   if (!record(sync) || typeof sync.pending_days !== 'number' || !Number.isFinite(sync.pending_days) || sync.pending_days < 0) return null;
-  return { reduced_days: typeof sync.reduced_days === 'number' ? sync.reduced_days : 0, pending_days: sync.pending_days, failed: sync.failed === true };
+  return { reduced_days: typeof sync.reduced_days === 'number' ? sync.reduced_days : 0, pending_days: sync.pending_days, failed: sync.failed === true,
+    ...(sync.step === 'list' || sync.step === 'read' || sync.step === 'store' ? { step: sync.step } : {}) };
 }
 
 /**

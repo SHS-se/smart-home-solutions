@@ -254,11 +254,21 @@ view cannot read it on demand.
 - **Only new or corrected observations are processed.** The observation tables
   already carry a clock that advances only when a measured field changes
   (`learning_updated_at`). `get_energy_room_rest_changes` lists the days in
-  which a room's observations, the home's thermometer readings or the room's
-  older quarter rows changed after the archive's clock. Those days are
-  re-reduced; nothing else is read. A first run, a change of the room's
-  connections and a change of the home's reviewed meter and thermometer
-  assignments list every day, through the same path.
+  which a room's native observations or the home's thermometer readings changed
+  after the archive's clock, through an index on that clock. Those days, and
+  every day since the previous sync, are re-reduced; nothing else is read. A
+  first run, a change of the room's connections and a change of the home's
+  reviewed meter and thermometer assignments take every day from the earliest
+  native reading, through the same path.
+
+  The first deployment listed a first run's days by reading every row,
+  including the older quarter table, which has no index by room. On the TEST
+  home that request ran for 11.6 seconds and failed, so nothing was stored.
+  Corrected the same day: a first run reads no rows at all, the change clock is
+  indexed, and the older quarter table is not read by the listing. Its days are
+  inside the first run's range, and a home with no native readings starts from
+  the last 90 days, as the view did before. A failed sync now also reports
+  whether it stopped listing, reading or storing.
 - **Bounded work per request.** Days wait in the archive's `pending_days` and
   are reduced newest first: at most 10 days of raw history inside a Model tab
   view and 90 days in a `rest-sync` request, which the browser repeats while

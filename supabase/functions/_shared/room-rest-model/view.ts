@@ -18,6 +18,8 @@ export interface RoomRestSync {
   pending_days: number;
   /** True when the newest readings could not be added; the stored history is still served. */
   failed: boolean;
+  /** Where a failed sync stopped: listing what changed, reading the observations, or storing the hours. */
+  step?: "list" | "read" | "store";
 }
 
 export interface RoomRestView {
