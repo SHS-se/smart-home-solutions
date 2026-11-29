@@ -601,8 +601,52 @@ basement rooms. Tested by letting every room's fit see the pool room's
 temperature as a connected room (the fit gives it a share only where it
 helps): it takes 10–26 % of the heat exchange in five rooms and none in four,
 and the home's excess falls from 75, 92, 62 and 18 kWh in the four fortnights
-from mid-September to 41, 53, 19 and 3. About half. The connections belong to
-the owner and the SHS app.
+from mid-September to 41, 53, 19 and 3. About half. In the latest fortnight,
+when the model had already caught up, it changes each room by 2–4 kWh and
+gains nothing. So the connection matters when the pool room's temperature
+changes, and not while it is steady: a steady warm basement is what the fixed
+term already describes, and the fixed term relearns its level within about six
+weeks. The connections belong to the owner and the SHS app. The app's wording
+calls a connection a doorway, which is why only the rooms with a door to the
+pool room are connected; for heat, a shared floor or wall is a connection too.
+Recommended: connect the pool room to the rooms directly above it. A
+connection the data does not support gets a zero share, so one too many costs
+nothing but a coefficient.
+
+**Why a connection cannot carry a neighbour's heat pump.** Asked by the owner,
+29 November. The connection term is a fixed rate times the difference between
+the two thermometers. Measured over the winter fortnights with the bedroom's
+own heater off, the fitted rate to the room with the heat pump is 0.22 per
+hour, the largest term that bedroom has:
+
+| Neighbour's heat pump | Hours | Neighbour minus bedroom | Left over after every modelled term |
+|---|---|---|---|
+| Above 0.5 kW | 365 | 1.26 °C | +0.50 °C per hour |
+| 0.1–0.5 kW | 298 | 0.96 °C | +0.04 °C per hour |
+| Off | 868 | 0.18 °C | −0.06 °C per hour |
+
+About the same difference delivers three times the heat when the heat pump is
+blowing. No single rate fits both rows; the fit takes the one for the many
+quiet hours. What is left over follows the heat pump's power: 0.66 °C per kWh
+(correlation 0.68), more than the bedroom's own heater gives it (0.47 °C per
+kWh). The kitchen is the other form of the same thing: the room beside it is
+0.7–0.9 °C warmer whether its heat pump runs or not, so the difference holds
+no information, the fitted rate is 0.009 per hour, and what is left over is
++0.16 to +0.23 °C per hour with the heat pump on and −0.15 with it off
+(1.05 °C per kWh, correlation 0.60). Proposed and not built: a connected
+room's heater as a second heat input, one nonnegative coefficient each, kept
+only if it holds out of sample.
+
+**One room's thermometer was exchanged, and the model saw the room cool.** On
+about 9 November a bedroom's source changed from one indoor sensor to another
+that reads about 0.9 °C lower in the same room; Home Assistant's statistics
+for both show the offset on every day since. The stored history steps down by
+that much with no cause the model can see, and the room is 18 kWh under in the
+fortnight that follows. A third sensor in the same room reads about 4 °C
+higher than the lowest. The stored history before the change is sound: it
+matches the earlier sensor to 0.14–0.27 °C in the three months checked. See
+"A room's temperature is anchored, not averaged" in
+[room sensor inputs](room-sensor-inputs.md).
 
 The owner also changed the heating controls in May, after solar panels, to
 draw nothing from the grid. Between the two autumns the share of heater

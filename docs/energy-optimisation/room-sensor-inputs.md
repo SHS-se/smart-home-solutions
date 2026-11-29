@@ -112,6 +112,22 @@ Limits found the same day: only a third of the home's modelled rooms have a
 second thermometer today, and of the two dead periods in the stored history
 one can be rebuilt from a second sensor's statistics and the other cannot.
 
+### A room's temperature is anchored, not averaged
+
+Measured on 29 November: three sensors in one bedroom read 20.0, 20.9 and
+24.4 °C at the same time, and exchanging one for another moved that room's
+stored temperature by 0.9 °C overnight, which the resting-temperature model
+took for the room cooling.
+
+So the group's value is not the mean of whatever sources are present. Each
+source has a learned steady offset to the room's reference, and the value is
+the agreement of the offset-corrected sources. Adding, removing or losing a
+source must not move the value. A source that replaces another with no overlap
+has no offset to learn from, so the app keeps the old source in the group for
+as long as it still reports, and a replacement with no overlap at all is sent
+as a new reference so the model can treat the step as a change of instrument
+and not of the room.
+
 ### What the app sends
 
 The room keeps one identity. Readings resolved from the backup are sent as the
