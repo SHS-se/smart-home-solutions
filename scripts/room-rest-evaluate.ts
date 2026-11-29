@@ -1,7 +1,7 @@
 /**
  * Evaluate the room resting-temperature model against a home's own history.
  *
- *   deno run --no-check --allow-read scripts/room-rest-evaluate.ts <export.json> [--days N] [--half-life D] [--days-ago A] [--location LAT,LON] [--keep-unmoving] [--recorded-direction-only] [--no-fixed-term] [--idle-share S]
+ *   deno run --no-check --allow-read scripts/room-rest-evaluate.ts <export.json> [--days N] [--half-life D] [--days-ago A] [--location LAT,LON] [--keep-unmoving] [--recorded-direction-only] [--no-fixed-term]
  *
  * <export.json> is the file saved by "Download every room's hourly history" on a
  * room's Model tab. It is PRIVATE household data: keep it outside this
@@ -17,20 +17,19 @@
  * the sun is not modelled, which shows what the sun term changes. --keep-unmoving
  * keeps thermometer readings that do not move, to see what leaving them out changes.
  * --recorded-direction-only counts a heat pump's electricity only where heating
- * was recorded. --no-fixed-term leaves out the loss to a fixed 0 °C. --idle-share
- * treats a heater drawing under that share of its largest power as off.
+ * was recorded. --no-fixed-term leaves out the loss to a fixed 0 °C.
  */
 import { sliceHourly, type HourlyRoomSeries } from "../supabase/functions/_shared/room-rest-model/hourly.ts";
 import { roomRestViewFromSeries, type RoomRestHours } from "../supabase/functions/_shared/room-rest-model/view.ts";
 
 const [file, ...flags] = Deno.args;
-if (!file) throw new Error("Usage: room-rest-evaluate.ts <export.json> [--days N] [--half-life D] [--days-ago A] [--location LAT,LON] [--keep-unmoving] [--recorded-direction-only] [--no-fixed-term] [--idle-share S]");
+if (!file) throw new Error("Usage: room-rest-evaluate.ts <export.json> [--days N] [--half-life D] [--days-ago A] [--location LAT,LON] [--keep-unmoving] [--recorded-direction-only] [--no-fixed-term]");
 const flag = (name: string): number | null => {
   const at = flags.indexOf(name), value = at >= 0 ? Number(flags[at + 1]) : NaN;
   return Number.isFinite(value) && value > 0 ? value : null;
 };
 const days = flag("--days"), halfLife = flag("--half-life"), daysAgo = flag("--days-ago"), keepUnmoving = flags.includes("--keep-unmoving");
-const recordedOnly = flags.includes("--recorded-direction-only"), noFixedTerm = flags.includes("--no-fixed-term"), idleShare = flag("--idle-share");
+const recordedOnly = flags.includes("--recorded-direction-only"), noFixedTerm = flags.includes("--no-fixed-term");
 const place = (flags[flags.indexOf("--location") + 1] ?? "").split(",").map(Number);
 const location = flags.includes("--location") && place.length === 2 && place.every(Number.isFinite) ? { latitude: place[0], longitude: place[1] } : null;
 const values = (list: (number | null)[]) => Float64Array.from(list, value => value === null ? NaN : value);
@@ -65,7 +64,7 @@ console.log(`${"room".padEnd(24)}${"error °C".padStart(10)}${"no change".padSta
 for (const [key, room] of Object.entries(exported.rooms).sort()) {
   const whole = joined(room.segments), all = daysAgo ? before(whole, daysAgo) : whole, series = days ? newest(all, days) : all;
   const view = roomRestViewFromSeries(series, { recency_half_life_days: halfLife, location, ...(keepUnmoving ? { unmoving_hours: 0 } : {}),
-    ...(recordedOnly ? { default_heating: false } : {}), ...(noFixedTerm ? { fixed_sink: false } : {}), ...(idleShare ? { idle_share: idleShare } : {}) }), check = view.check, heater = view.model?.heater;
+    ...(recordedOnly ? { default_heating: false } : {}), ...(noFixedTerm ? { fixed_sink: false } : {}) }), check = view.check, heater = view.model?.heater;
   metered += check?.metered_kwh ?? 0;
   modelled += check?.metered_kwh !== null && check?.metered_kwh !== undefined ? check.model_kwh ?? 0 : 0;
   console.log(`${(room.name ?? key).slice(0, 23).padEnd(24)}${show(check?.forecast_error_c).padStart(10)}${show(check?.unchanged_error_c).padStart(11)}` +

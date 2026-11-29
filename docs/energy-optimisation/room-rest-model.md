@@ -383,8 +383,9 @@ the committed model. Whole home, model electricity ÷ metered:
 | early January | 1.21 | 1.22 | 1.26 |
 
 - **Spring: confirmed.** The `unobserved · (0 °C − T)` term lets the fit put
-  heat loss on a sink that stays at 0 °C all year. A winter cannot tell that
-  sink from the outdoor air, and in spring the model then gives the warmer air
+  heat loss on a place whose temperature does not change through the year (see
+  "What the fixed term is"; it was first described here as a sink at 0 °C,
+  which is not exact). In spring the model then gives the warmer surroundings
   too little credit. Without the term the spring over-allocation is gone. The
   cost is in winter: late November goes from 3 % under to 12 % over, and the
   day-ahead error rises by 0.05–0.08 °C in the winter windows. A slower
@@ -448,13 +449,66 @@ with an older one has every day reduced again, in the same bounded pieces.
 
 Owner's caution: in winter the fireplace is sometimes lit with a heat pump in
 fan mode. The unit then draws well under 50 W while the room rises to 24–25 °C.
-The model does not need to know about the fire. Warmth the heater's power
+The model does not need to know about the fire: warmth the heater's power
 cannot explain is down-weighted as sporadic heat in heater-off hours
-(requirement 3). A fan draws a little more than standby, though, so those
-hours are not "off" by the present test, which is a fixed 10 W.
-`idle_share` treats an hour under a stated share of the heater's largest power
-as off; it is an experiment in the evaluation script and not used by the Model
-tab.
+(requirement 3). A fan draws a little more than standby, so those hours are not
+"off" by the present test (10 W). Treating an hour under 5 % of the heater's
+largest power as off was tried on the season table and changed nothing
+measurable, so it was not kept.
+
+**Result on the owner's home**, whole home, model electricity ÷ metered, 45-day
+half-life, sun on the walls, each window fitted only on earlier history. With
+the default the two heat pump rooms join the totals, so the columns do not
+cover exactly the same rooms:
+
+| Held-out days end | Recorded direction only | With the default | And without the fixed term |
+|---|---|---|---|
+| late November | 1.01 | 0.98 | 1.10 |
+| late October | 1.59 | 1.40 | 1.41 |
+| late September | 2.72 | 2.49 | 2.48 |
+| early May | 2.15 | 1.77 | 0.98 |
+| early April | 1.24 | 1.17 | 0.95 |
+| early March | 1.21 | 1.14 | 1.06 |
+| early February | 1.13 | 1.08 | 1.14 |
+| early January | 1.23 | 1.25 | 1.26 |
+
+One heat pump room went from 567 heated hours to 4,106. Both now have their
+electricity in the held-out check: 57 kWh modelled against 72 metered in one,
+89 against 82 in the other, each with a day-ahead error well under that of
+assuming no change. The default improves every window but one and does not
+close the autumn gap.
+
+### What the fixed term is, and why it stays for now
+
+Asked by the owner. The model gives a room three places to lose heat to: the
+outdoor air and the connected rooms, both measured, and everything nobody
+measures. That third place needs a temperature, and the code writes it as
+`unobserved · (0 °C − T)`. Together with the nonnegative constant this is not
+0 °C at all: `constant + unobserved · (0 − T)` equals
+`unobserved · (T_place − T)` with `T_place = constant ÷ unobserved`. The fit
+therefore chooses a temperature for the unmeasured place, and the only thing
+it assumes is that this temperature is **the same all year**.
+
+How much it matters on the owner's home: the share of a room's heat loss on
+this path is 9–40 % in most rooms and 67 %, 93 % and 100 % in three. The room
+at 93 % rests at 15.6 °C whatever the weather. The owner's own figure for the
+home's unheated rooms in winter is 12–15 °C, so the fit has found a real
+place. It is steady in winter and is not steady across the year, which is the
+spring error: an unheated room warms up in April and the model keeps it at its
+winter temperature.
+
+Decision: the term stays. Leaving it out repairs spring and costs winter (table
+above, last column; the day-ahead error also rises by about 0.1 °C in the
+January and February windows), because in winter the steady place is real, and
+winter is the season ahead. The repair is to measure the place. Every room in
+the home has a thermometer; only the heated ones are in the room map. Once the
+owner adds the unheated rooms and their connections in the SHS app, their
+temperatures enter as connected rooms, the archive reduces every day again for
+the affected rooms on its own, and the season check is repeated with and
+without the term (`--no-fixed-term`).
+
+The ground is not part of this problem. It is warmed by the pool and steady, so
+it belongs in the constant, which is where a steady warmth already goes.
 
 ## Thermometers that do not move
 
@@ -556,10 +610,12 @@ Done today, in the owner's order:
 
 Next, a working model first:
 
-1. Make the heat pumps' heating direction known for the history before 19
-   October 2026 (see "What the mild-weather error is"), then repeat the season
-   table. Only then decide what replaces the fixed 0 °C term, which causes the
-   spring over-allocation. Judge on the season table, not on one window.
+1. Owner: add the unheated rooms and their connections in the SHS app. Then
+   repeat the season table with and without the fixed term (see "What the
+   fixed term is, and why it stays for now"). The heat pumps' direction is
+   done.
+   The autumn windows are still 40 % and 150 % over and nothing tried has
+   explained them.
 2. The room whose electricity is still underestimated by two thirds, and the
    bathroom beside the pool room whose heater delay sits at the 12-hour limit.
 3. Stage 2c in the app and the website. The owner rejected the 12-hour

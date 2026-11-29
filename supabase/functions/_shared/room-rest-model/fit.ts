@@ -53,13 +53,10 @@ export interface RoomRestOptions {
   rated_kw?: number | null;
   default_rate_c_per_h?: number;
   default_weight_h?: number;
-  /** False leaves out the loss to a fixed 0 °C. Default true. */
+  /** False leaves out the loss to a place at a steady temperature (the fixed
+   * 0 °C term, which with the constant stands for any steady temperature).
+   * Default true; for repeating the season check once more rooms are measured. */
   fixed_sink?: boolean;
-  /** Hours in which the heater draws less than this share of its largest power
-   * are treated as heater-off when unexplained warmth is down-weighted, so a
-   * fan or standby draw is not credited with someone else's heat. Default 0.
-   * Experimental: for evaluation, not used by the Model tab. */
-  idle_share?: number;
   lags_h?: readonly number[];
   /** An hour counts half as much for every this many days of age, measured
    * from the newest hour. Default: every hour counts equally. */
@@ -238,12 +235,11 @@ function nonnegative(A: Float64Array, c: Float64Array, p: number): Float64Array 
   return theta;
 }
 
-interface Prior { column: number; value: number; information: number; off_kw: number }
+interface Prior { column: number; value: number; information: number }
 interface Solved { steps: Steps; theta: Float64Array; weight: Float64Array; residual: Float64Array; A: Float64Array }
 
 /** `base` is each step's weight before sporadic disturbances are down-weighted. */
 function solveSteps(steps: Steps, prior: Prior | null, base: Float64Array | null = null): Solved {
-  const offKw = prior?.off_kw ?? HEATED_KW / 5;
   const { n, p, x, y } = steps, weight = new Float64Array(n).fill(1), residual = new Float64Array(n);
   const heater = prior?.column ?? -1;
   let theta = new Float64Array(p), A = new Float64Array(p * p);
@@ -269,7 +265,7 @@ function solveSteps(steps: Steps, prior: Prior | null, base: Float64Array | null
       let fitted = 0;
       for (let a = 0; a < p; a++) fitted += x[i * p + a] * theta[a];
       residual[i] = y[i] - fitted;
-      if (heater < 0 || x[i * p + heater] <= offKw) passive.push(Math.abs(residual[i]));
+      if (heater < 0 || x[i * p + heater] <= HEATED_KW / 5) passive.push(Math.abs(residual[i]));
     }
     if (round === ROBUST_ROUNDS || !passive.length) break;
     passive.sort((a, b) => a - b);
@@ -278,7 +274,7 @@ function solveSteps(steps: Steps, prior: Prior | null, base: Float64Array | null
     // Sporadic unmetered heat or airing shows up as large heater-off residuals.
     // Heated steps keep full weight: they are the only evidence of the heater.
     for (let i = 0; i < n; i++) {
-      const off = heater < 0 || x[i * p + heater] <= offKw;
+      const off = heater < 0 || x[i * p + heater] <= HEATED_KW / 5;
       weight[i] = off ? Math.min(1, ROBUST_SCALES * spread / Math.abs(residual[i] || spread)) : 1;
     }
   }
@@ -300,7 +296,7 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
   const peers = series.peer_c.length, sunColumn = 3 + peers, column = sunColumn + (walls ? walls.length : 0);
   const defaultGain = rated ? (options.default_rate_c_per_h ?? DEFAULT_HEATING_RATE_C_PER_H) / rated : 0;
   const fixedSink = options.fixed_sink !== false;
-  const prior: Prior | null = rated ? { column, off_kw: Math.max(HEATED_KW / 5, (options.idle_share ?? 0) * rated), value: defaultGain,
+  const prior: Prior | null = rated ? { column, value: defaultGain,
     information: (options.default_weight_h ?? DEFAULT_HEATING_WEIGHT_H) * rated * rated } : null;
 
   // Recent behaviour counts for more; old hours still pin down what recent ones cannot.
