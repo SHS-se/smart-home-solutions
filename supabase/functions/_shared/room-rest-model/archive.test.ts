@@ -1,0 +1,175 @@
+// Every room below is SYNTHETIC (synthetic-room.fixture.ts); none is a measured household.
+import { assert, assertEquals, assertRejects } from "@std/assert";
+import { ARCHIVE_CONTEXT_DAYS, archiveDays, nextArchiveRuns, readRoomRestArchive, seriesFromArchiveDays, syncRoomRestArchive, type RoomRestDay } from "./archive.ts";
+import { ROOM_REST_HALF_LIFE_DAYS, fitRoomRest } from "./fit.ts";
+import { hourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
+import { readRoomRestView } from "./read.ts";
+import { SYNTHETIC_ROOM, syntheticRoomRows } from "./synthetic-room.fixture.ts";
+
+const PEERS = ["peer-a"], DAY_MS = 86_400_000, START = Date.UTC(2025, 10, 1), HOME = "home", CUSTOMER = "customer", ROOM = "studio";
+
+/** An in-memory stand-in for the two archive tables, the change listing and the raw reader. */
+function household(rows: RoomRestRow[]) {
+  const days = new Map<string, Record<string, unknown>>();
+  let state: Record<string, unknown> | null = null, clock = 0;
+  // Each raw row carries the tick at which it last changed, as learning_updated_at does.
+  const changed = new Map<number, number>(rows.map(row => [row.start_ms, ++clock]));
+  const reads: [from: string, to: string][] = [];
+  const stamp = (tick: number) => new Date(Date.UTC(2026, 0, 1) + tick * 600_000).toISOString();
+  const table = (name: string) => {
+    const query = {
+      select: () => query, eq: () => query, order: () => query,
+      range: (from: number, to: number) => Promise.resolve({ data: [...days.values()].sort((a, b) => String(a.day).localeCompare(String(b.day))).slice(from, to + 1), error: null }),
+      maybeSingle: () => Promise.resolve({ data: state, error: null }),
+      single: () => Promise.resolve({ data: { customer_id: CUSTOMER }, error: null }),
+      upsert: (value: Record<string, unknown> | Record<string, unknown>[]) => {
+        if (name === "energy_room_rest_archives") state = value as Record<string, unknown>;
+        else for (const row of value as Record<string, unknown>[]) days.set(String(row.day), row);
+        return Promise.resolve({ error: null });
+      },
+    };
+    return query;
+  };
+  const service = {
+    from: table,
+    rpc: (name: string, args: Record<string, unknown>) => {
+      if (name === "read_energy_room_connections") return Promise.resolve({ data: { connections: [{ rooms: [ROOM, "peer-a"] }] }, error: null });
+      if (name !== "get_energy_room_rest_changes") return Promise.resolve({ data: null, error: null });
+      const since = args.p_since === null ? -Infinity : Date.parse(args.p_since as string);
+      const listed = new Set<number>();
+      for (const row of rows) if (Date.parse(stamp(changed.get(row.start_ms)!)) > since) listed.add(Math.floor(row.start_ms / DAY_MS));
+      // The listing's own clock is later than the newest change by more than the overlap.
+      return Promise.resolve({ data: { clock: stamp(clock + 1), policy_at: null, days: [...listed].sort((a, b) => a - b) }, error: null });
+    },
+  };
+  const read = (_db: unknown, _home: string, _customer: string, _room: string, from: string, to: string) => {
+    reads.push([from, to]);
+    return Promise.resolve(rows.filter(row => row.start_ms >= Date.parse(from) && row.start_ms < Date.parse(to)).map(row => ({
+      start_ms: row.start_ms, duration_s: 900 as const, room_c: row.room_c, outdoor_c: row.outdoor_c, house_c: null, peer_c: row.peer_c,
+      solar_w_per_m2: row.solar_w_m2 ?? null, heat_w: row.heat_w, cooling: false })));
+  };
+  return { service, read, reads, days, state: () => state,
+    /** A correction or a late arrival: the row changes and its clock advances by an hour. */
+    change: (at: number, patch: Partial<RoomRestRow>) => { Object.assign(rows[at], patch); clock += 6; changed.set(rows[at].start_ms, clock); } };
+}
+
+Deno.test("waiting days are taken newest first as runs of consecutive days within the budget", () => {
+  assertEquals(nextArchiveRuns([10, 11, 12, 20, 21, 30], 4), { runs: [[30, 30], [20, 21], [12, 12]], rest: [10, 11] });
+  assertEquals(nextArchiveRuns([5, 5, 4], 10), { runs: [[4, 5]], rest: [] });
+  assertEquals(nextArchiveRuns([], 10), { runs: [], rest: [] });
+  assertEquals(nextArchiveRuns([3, 2, 1], 0), { runs: [], rest: [1, 2, 3] });
+});
+
+Deno.test("stored days join into the same hours, and so the same model, as a fresh reduction", () => {
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 60 }, START).map((row, i) => ({ ...row, solar_w_m2: 100 + i % 96 }));
+  const whole = hourlyRoomSeries(rows, PEERS), first = Math.floor(START / DAY_MS);
+  // Through JSON, as the database returns it.
+  const stored = JSON.parse(JSON.stringify(archiveDays(whole, first, first + 59))) as RoomRestDay[];
+  assertEquals(stored.length, 60);
+  assertEquals(stored[0].room_c.length, 24);
+  const joined = seriesFromArchiveDays(stored, PEERS);
+  assertEquals(joined.start_hour, whole.start_hour);
+  for (const key of ["room_c", "outdoor_c", "heater_kw", "solar_w_m2"] as const) assertEquals(Array.from(joined[key]), Array.from(whole[key]));
+  assertEquals(Array.from(joined.peer_c[0]), Array.from(whole.peer_c[0]));
+  assertEquals(fitRoomRest(joined, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS }), fitRoomRest(whole, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS }));
+  // A connected room that was never stored is missing, not an error; no days is an empty series.
+  assert(seriesFromArchiveDays(stored, ["peer-a", "new-neighbour"]).peer_c[1].every(Number.isNaN));
+  assertEquals(seriesFromArchiveDays([], PEERS).room_c.length, 0);
+});
+
+Deno.test("a first sync reads the history in bounded pieces, newest first, and then only what changed", async () => {
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 40 }, START), home = household(rows);
+  const now = START + 40 * DAY_MS, sync = (budget: number) => syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, budget, now, home.read);
+  assertEquals(await sync(15), { reduced_days: 15, pending_days: 25, failed: false });
+  assertEquals(home.days.size, 15);
+  assert(home.days.has("2025-12-10") && !home.days.has("2025-11-01"), "the newest days come first");
+  assertEquals(await sync(15), { reduced_days: 15, pending_days: 10, failed: false });
+  assertEquals(await sync(15), { reduced_days: 10, pending_days: 0, failed: false });
+  const whole = hourlyRoomSeries(rows, PEERS), archived = await readRoomRestArchive(home.service, HOME, ROOM, PEERS);
+  assertEquals(Array.from(archived.room_c), Array.from(whole.room_c));
+  assertEquals(Array.from(archived.heater_kw), Array.from(whole.heater_kw));
+  assertEquals(fitRoomRest(archived), fitRoomRest(whole));
+
+  // Nothing new: nothing is read.
+  home.reads.length = 0;
+  assertEquals(await sync(15), { reduced_days: 0, pending_days: 0, failed: false });
+  assertEquals(home.reads, []);
+
+  // One corrected quarter re-reduces its own day, read with its context days.
+  const at = 20 * 96 + 5, day = Math.floor(rows[at].start_ms / DAY_MS);
+  home.change(at, { room_c: rows[at].room_c! + 4 });
+  assertEquals(await sync(15), { reduced_days: 1, pending_days: 0, failed: false });
+  assertEquals(home.reads, [[new Date((day - ARCHIVE_CONTEXT_DAYS) * DAY_MS).toISOString(), new Date((day + 1 + ARCHIVE_CONTEXT_DAYS) * DAY_MS).toISOString()]]);
+  const corrected = await readRoomRestArchive(home.service, HOME, ROOM, PEERS);
+  assertEquals(Array.from(corrected.room_c), Array.from(hourlyRoomSeries(rows, PEERS).room_c));
+});
+
+Deno.test("late newest quarters, a hole and an unavailable meter are stored as missing and repaired when they arrive", async () => {
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 30 }, START), late = rows.length - 3;
+  // The newest three quarters have not arrived, a day is missing mid-history and the meter is unavailable for a day.
+  const kept = { room_c: rows[late].room_c, heat_w: rows[late].heat_w };
+  for (let i = late; i < rows.length; i++) Object.assign(rows[i], { room_c: null, heat_w: null });
+  const present = rows.filter((_, i) => i < 10 * 96 || i >= 11 * 96).map((row, i) => i >= 15 * 96 && i < 16 * 96 ? { ...row, heat_w: null } : row);
+  const home = household(present), now = START + 30 * DAY_MS;
+  const sync = () => syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, 90, now, home.read);
+  assertEquals(await sync(), { reduced_days: 29, pending_days: 0, failed: false });
+  const archived = await readRoomRestArchive(home.service, HOME, ROOM, PEERS);
+  assert(Number.isNaN(archived.room_c[archived.room_c.length - 1]), "an hour missing a quarter of its readings is not a mean");
+  assert(archived.room_c.subarray(10 * 24, 11 * 24).every(Number.isNaN), "the missing day stays missing");
+  assert(fitRoomRest(archived), "the room is still modelled");
+  // The late quarters arrive: only the newest day is read again and its last hour is now known.
+  home.reads.length = 0;
+  const from = present.length - 3;
+  for (let i = from; i < present.length; i++) home.change(i, kept);
+  assertEquals(await sync(), { reduced_days: 1, pending_days: 0, failed: false });
+  assertEquals(home.reads.length, 1);
+  const repaired = await readRoomRestArchive(home.service, HOME, ROOM, PEERS);
+  assert(!Number.isNaN(repaired.room_c[repaired.room_c.length - 1]));
+});
+
+Deno.test("a changed set of connected rooms lists every day again, and a failed read loses nothing", async () => {
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 12 }, START), home = household(rows), now = START + 12 * DAY_MS;
+  await syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, 90, now, home.read);
+  assertEquals(await syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, ["peer-a", "peer-b"], 5, now, home.read),
+    { reduced_days: 5, pending_days: 7, failed: false });
+  assertEquals((home.state() as { peers: string[] }).peers, ["peer-a", "peer-b"]);
+  const before = JSON.stringify(home.state());
+  await assertRejects(() => syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, ["peer-a", "peer-b"], 5, now,
+    () => Promise.reject(new Error("history unavailable"))), Error, "history unavailable");
+  assertEquals(JSON.stringify(home.state()), before, "the waiting days are still listed");
+});
+
+Deno.test("the view is served from the stored history, says what is still waiting, and survives a failed sync", async () => {
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 45 }, START), home = household(rows), now = START + 45 * DAY_MS;
+  const caller = { rpc: () => Promise.resolve({ error: null }) };
+  // deno-lint-ignore no-explicit-any
+  const service: any = home.service;
+  // The first view reduces its few days and reports the rest as waiting.
+  const original = service.rpc;
+  const reader = home.read;
+  // readRoomRestView uses the real reader; route the fake through the service for this test.
+  service.rpc = (name: string, args: Record<string, unknown>) => {
+    if (name === "get_energy_room_thermal_interval_capture") {
+      return reader(null, HOME, CUSTOMER, ROOM, args.p_from as string, args.p_to as string).then(found => ({ error: null, data: { sources: [],
+        rows: found.map(row => ({ room_key: ROOM, room_name: "Studio", active_power_w: 1500, start_ts: new Date(row.start_ms).toISOString(), duration_s: 900,
+          room_temperature_c: row.room_c, cooling: false, outdoor_temperature_c: row.outdoor_c, solar_w_per_m2: null, house_temperature_c: null,
+          heat_w: row.heat_w, source: "recorder_5minute_mean", heat_attributed: false, temperature_source_key: null, probe_values: null })) } }));
+    }
+    if (name === "get_energy_room_operation_facts") return Promise.resolve({ data: [], error: null });
+    return original(name, args);
+  };
+  const first = await readRoomRestView(caller, service, HOME, ROOM, "rest", now);
+  assert("rest" in first && first.rest.history);
+  assertEquals(first.rest.history, { reduced_days: 10, pending_days: 35, failed: false });
+  const synced = await readRoomRestView(caller, service, HOME, ROOM, "rest-sync", now);
+  assertEquals(synced, { sync: { reduced_days: 35, pending_days: 0, failed: false } });
+  const hours = await readRoomRestView(caller, service, HOME, ROOM, "rest-hours", now);
+  assert("hours" in hours);
+  assertEquals([hours.hours.kind, hours.hours.room_c.length, hours.hours.solar_w_m2.length], ["room_rest_hours_v2", 45 * 24, 45 * 24]);
+  // The change listing is unavailable: the stored history is still described.
+  service.rpc = (name: string, args: Record<string, unknown>) => name === "get_energy_room_rest_changes"
+    ? Promise.resolve({ data: null, error: { message: "unavailable" } }) : original(name, args);
+  const failed = await readRoomRestView(caller, service, HOME, ROOM, "rest", now);
+  assert("rest" in failed && failed.rest.model && failed.rest.hours.usable > 1000);
+  assertEquals(failed.rest.history, { reduced_days: 0, pending_days: 0, failed: true });
+});

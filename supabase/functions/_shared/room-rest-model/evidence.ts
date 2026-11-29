@@ -5,7 +5,7 @@
  * Each point is a measurement; each line the UI draws beside it comes from the
  * RoomRestModel that also drives planning. Nothing here feeds the fit.
  */
-import type { HourlyRoomSeries } from "./hourly.ts";
+import { sliceHourly, type HourlyRoomSeries } from "./hourly.ts";
 import { delayedHeaterKw, fitRoomRest, HEATED_KW, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
 import { heaterOffChangeCPerH, restTemperature, stepRoomRest, steadyLiftCPerKw } from "./forecast.ts";
 
@@ -133,9 +133,7 @@ export interface RoomRestBacktest {
  */
 export function backtestRoomRest(series: HourlyRoomSeries, options: RoomRestOptions = {}, horizonH = 12, holdout = 0.25): RoomRestBacktest | null {
   const count = series.room_c.length, split = Math.floor(count * (1 - holdout));
-  const cut = (values: Float64Array) => values.subarray(0, split);
-  const model = fitRoomRest({ ...series, room_c: cut(series.room_c), outdoor_c: cut(series.outdoor_c),
-    heater_kw: cut(series.heater_kw), peer_c: series.peer_c.map(cut) }, options);
+  const model = fitRoomRest(sliceHourly(series, 0, split), options);
   if (!model) return null;
   const delayed = delayedHeaterKw(series.heater_kw, model.heater?.lag_h ?? 0);
   let forecasts = 0, modelError = 0, unchanged = 0;
@@ -185,9 +183,7 @@ export interface RoomRestCheck {
 export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRestOptions = {}, days = 14): RoomRestCheck | null {
   const count = series.room_c.length, split = count - days * 24;
   if (split < 48) return null;
-  const cut = (values: Float64Array) => values.subarray(0, split);
-  const model = fitRoomRest({ ...series, room_c: cut(series.room_c), outdoor_c: cut(series.outdoor_c),
-    heater_kw: cut(series.heater_kw), peer_c: series.peer_c.map(cut) }, options);
+  const model = fitRoomRest(sliceHourly(series, 0, split), options);
   if (!model) return null;
   const gain = model.heater?.c_per_kwh ?? 0, kw = series.heater_kw;
   const delayed = delayedHeaterKw(kw, model.heater?.lag_h ?? 0);

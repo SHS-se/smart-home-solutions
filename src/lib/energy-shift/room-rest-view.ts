@@ -1,6 +1,6 @@
-import type { RoomRestView } from '../../../supabase/functions/_shared/room-rest-model/view';
+import type { RoomRestSync, RoomRestView } from '../../../supabase/functions/_shared/room-rest-model/view';
 
-export type { RoomRestView };
+export type { RoomRestSync, RoomRestView };
 
 const record = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
 
@@ -12,6 +12,36 @@ export function readRoomRestView(data: unknown): RoomRestView | null {
   if (rest.model !== null && (!record(rest.model) || !record(rest.numbers))) return null;
   if (rest.check !== null && (!record(rest.check) || ![rest.check.daily, rest.check.measured_c, rest.check.model_c].every(Array.isArray))) return null;
   return rest as unknown as RoomRestView;
+}
+
+/** How current the stored history is, as a sync or history request reports it. */
+export function readRoomRestSync(data: unknown): RoomRestSync | null {
+  const sync = record(data) ? data.sync : null;
+  if (!record(sync) || typeof sync.pending_days !== 'number' || !Number.isFinite(sync.pending_days) || sync.pending_days < 0) return null;
+  return { reduced_days: typeof sync.reduced_days === 'number' ? sync.reduced_days : 0, pending_days: sync.pending_days, failed: sync.failed === true };
+}
+
+/**
+ * Ask the server to read older history, one bounded piece per request, until
+ * none is waiting. Resolves true when the stored history is complete. It stops
+ * on a failed or unreadable reply, when a request makes no progress, and after
+ * `maxRequests`, so a server that cannot finish is never asked forever.
+ */
+export async function catchUpRoomRestHistory(
+  request: () => Promise<unknown>, progress: (daysLeft: number) => void = () => undefined,
+  stopped: () => boolean = () => false, maxRequests = 40,
+): Promise<boolean> {
+  let left = Infinity;
+  for (let count = 0; count < maxRequests && !stopped(); count++) {
+    let sync: RoomRestSync | null = null;
+    try { sync = readRoomRestSync(await request()); } catch { return false; }
+    if (!sync || sync.failed || stopped()) return false;
+    if (sync.pending_days === 0) return true;
+    if (sync.pending_days >= left) return false;
+    left = sync.pending_days;
+    progress(left);
+  }
+  return false;
 }
 
 /** A readable name for a room the page has no label for. */

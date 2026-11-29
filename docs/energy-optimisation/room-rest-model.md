@@ -188,16 +188,20 @@ their tests but are no longer shown.
 `read.ts` serves the view as `view: "rest"` of the existing
 `energy-room-diagnostics` function: a separate request, so neither view can
 delay or fail the other. It authorizes through the same caller RPC as the Model
-tab, takes connected rooms from the app-owned connection map, reads the last 90
-days of source-qualified native observations and fits on the spot. It writes
-nothing and creates no learning job. Electricity counts as heating only when
-the meter reading and the heating direction are both known. A test covers late
-newest hours, a hole in the middle and an unavailable meter. `view:
-"rest-hours"` returns the same hourly history to the same authorized caller,
-for analysis of the model against the home's own data outside this repository;
-the section's "Download every room's hourly history" link fetches each room in
-90-day pieces (`back_days`), going back until a piece is empty, and saves one file (owner, 29 November 2026: one link for all rooms, since
-this will be needed again).
+tab, takes connected rooms from the app-owned connection map, adds any new or
+corrected days to the room's stored hourly history (see "Stored hourly
+history") and fits the whole stored history on the spot. It writes only that
+archive and creates no learning job. Electricity counts as heating only when
+the meter reading and the heating direction are both known. Tests cover late
+newest quarters, a hole in the middle and an unavailable meter, in the view and
+in the archive. The tab says since when the history runs and that recent hours
+count for more, and, while older history is still being read, how many days
+remain. `view: "rest-hours"` returns the stored hourly history to the same
+authorized caller, for analysis of the model against the home's own data
+outside this repository; the section's "Download every room's hourly history"
+link brings each room's archive up to date and saves one file for all rooms
+(owner, 29 November 2026: one link for all rooms, since this will be needed
+again).
 
 The tab states where the temperature settles only when the fitted return
 half-life is within 72 hours. Beyond that it says the readings do not yet show
@@ -230,11 +234,50 @@ same for every room:
   one result of a few hundred bytes. Hosted CPU has not been measured yet.
 - Because a fit is this small, it can run on demand after a correction, and
   planning reads the stored result without waiting.
-- Stage 2 fits on each Model tab view instead of storing anything. Its cost is
-  the history read (nine ten-day reads for 90 days), not the fit. The function
-  logs usable hours and wall time per request as `[ROOM-REST]`. The stored
-  hourly archive that extends this to the whole retained history, and removes
-  the repeated read, is not built yet.
+- The Model tab view fits on each request from the stored hourly history; no
+  model is stored yet. The function logs usable hours, the sync result and wall
+  time per request as `[ROOM-REST]`.
+
+## Stored hourly history (stage 2b)
+
+Decided 29 November 2026, before implementation. Measured the same day on the
+TEST site: a Model tab view that reads 90 days of native observations took 4–9
+seconds and failed once with a 503. The whole history is about 400 days, so the
+view cannot read it on demand.
+
+- **What is stored.** `energy_room_rest_days`: one row per room and UTC day
+  holding 24 hourly means of room temperature, outdoor temperature, heater kW
+  and irradiance, and the connected rooms' temperatures by room key. It is the
+  output of `hourlyRoomSeries` over the same source-qualified reader the view
+  already used, so the archive and a fresh reduction are the same numbers.
+  About 100 bytes per room-hour including connected rooms.
+- **Only new or corrected observations are processed.** The observation tables
+  already carry a clock that advances only when a measured field changes
+  (`learning_updated_at`). `get_energy_room_rest_changes` lists the days in
+  which a room's observations, the home's thermometer readings or the room's
+  older quarter rows changed after the archive's clock. Those days are
+  re-reduced; nothing else is read. A first run, a change of the room's
+  connections and a change of the home's reviewed meter and thermometer
+  assignments list every day, through the same path.
+- **Bounded work per request.** Days wait in the archive's `pending_days` and
+  are reduced newest first: at most 10 days of raw history inside a Model tab
+  view and 90 days in a `rest-sync` request, which the browser repeats while
+  days remain and reports as "N days of older history still to read". Nothing
+  is scheduled in the background and nothing is added to ingest.
+- **Each day is reduced with two days of raw history either side** so that the
+  read-time source qualification sees the same neighbours whatever the size of
+  the piece. Only the listed days are written.
+- **The view fits from the archive**: the whole stored history with a 45-day
+  half-life (`ROOM_REST_HALF_LIFE_DAYS`). If the sync fails, the view is still
+  built from what is stored and says the newest readings could not be added.
+- **Retention.** Raw observations are deleted after 400 days. Archive rows are
+  not, so the model keeps earlier winters.
+- **The export** (`rest-hours`) returns the archived series in one piece per
+  room, now with irradiance.
+
+Not done here: a scheduled sync for rooms nobody is viewing. Planning does not
+read this model yet; stage 3 needs the archive and a stored model kept current
+without a view, and that is where the trigger belongs.
 
 ## How much history, and how it is weighted
 
@@ -252,10 +295,9 @@ and `scripts/room-rest-evaluate.ts` (the figures stay outside this repository):
   recent ones cannot, such as heating in cold weather. Recency weighting inside
   a 90- or 180-day window gained little; the gain needs the older history.
 
-`fitRoomRest` therefore takes `recency_half_life_days`. The Model tab does not
-use it yet, because it reads only 90 days per view. Reading the whole history
-on every view is too slow, so the stored hourly archive below is now required
-for the model's quality as well as for speed.
+`fitRoomRest` therefore takes `recency_half_life_days`, and since the stored
+hourly history (29 November 2026) the Model tab fits the whole history with
+`ROOM_REST_HALF_LIFE_DAYS` = 45.
 
 ### Season changes
 
@@ -326,7 +368,7 @@ other seasons.
 |---|---|
 | 1. Learner, forecast, planner form, evidence points, synthetic tests | Implemented 29 November 2026 |
 | 2. Fit from room history and show plain figures and the held-out temperature and electricity check on the Model tab | Implemented 29 November 2026 over the last 90 days; the whole-history hourly archive and the heater's configured running power are not yet used. Not accepted: on the first deployment's check the model was clearly better than assuming no change in only a minority of the owner's rooms, so the model itself needs work before stage 3 |
-| 2b. Stored hourly archive, updated as observations arrive, so the model reads the whole history with a 45-day half-life and the Model tab and export stop re-reading raw history | Not started; next |
+| 2b. Stored hourly archive with irradiance, so the model reads the whole history with a 45-day half-life and the Model tab and export stop re-reading raw history | Implemented 29 November 2026. New or corrected days are added when a room is viewed or exported; nothing keeps a room current that nobody views, which stage 3 needs |
 | 2c. [Backup thermometer and humidity](room-sensor-inputs.md) in the SHS app and their use by the model | Not started |
 | 3. Planner reads this model in Verification beside the existing path | Not started |
 | 4. Acceptance on real days; owner decides on Controlling | Not started |

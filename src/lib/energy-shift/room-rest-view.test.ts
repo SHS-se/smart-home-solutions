@@ -1,5 +1,5 @@
 import { assertEquals } from '@std/assert';
-import { readRoomRestView, roomKeyLabel } from './room-rest-view.ts';
+import { catchUpRoomRestHistory, readRoomRestSync, readRoomRestView, roomKeyLabel } from './room-rest-view.ts';
 import { roomRestView } from '../../../supabase/functions/_shared/room-rest-model/view.ts';
 import { SYNTHETIC_ROOM, syntheticRoomRows } from '../../../supabase/functions/_shared/room-rest-model/synthetic-room.fixture.ts';
 
@@ -21,4 +21,28 @@ Deno.test('other payloads are not a resting view', () => {
 Deno.test('a room without a label is shown by a readable form of its key', () => {
   assertEquals(roomKeyLabel('entrance_hall'), 'Entrance hall');
   assertEquals(roomKeyLabel('studio'), 'Studio');
+});
+
+Deno.test('older history is requested until none is waiting, and a server that cannot finish is not asked forever', async () => {
+  assertEquals(readRoomRestSync({ sync: { reduced_days: 90, pending_days: 12, failed: false } }), { reduced_days: 90, pending_days: 12, failed: false });
+  for (const data of [null, {}, { sync: null }, { sync: { pending_days: -1 } }, { sync: { pending_days: 'many' } }]) assertEquals(readRoomRestSync(data), null);
+  const replies = (list: unknown[]) => { let at = 0; const seen: number[] = []; return { request: () => Promise.resolve(list[Math.min(at++, list.length - 1)]), seen, asked: () => at }; };
+  const sync = (pending_days: number, failed = false) => ({ sync: { reduced_days: 90, pending_days, failed } });
+  const done = replies([sync(200), sync(110), sync(20), sync(0)]);
+  assertEquals(await catchUpRoomRestHistory(done.request, left => done.seen.push(left)), true);
+  assertEquals([done.seen, done.asked()], [[200, 110, 20], 4]);
+  // No progress, a failed sync, an unreadable reply and a thrown request all stop at once.
+  for (const list of [[sync(50), sync(50)], [sync(50), sync(10, true)], [sync(50), { error: 'unavailable' }]]) {
+    const stuck = replies(list);
+    assertEquals([await catchUpRoomRestHistory(stuck.request), stuck.asked()], [false, 2]);
+  }
+  assertEquals(await catchUpRoomRestHistory(() => Promise.reject(new Error('offline'))), false);
+  // The request count is bounded even when every reply makes a little progress.
+  let left = 1000, asked = 0;
+  assertEquals(await catchUpRoomRestHistory(() => { asked++; return Promise.resolve(sync(--left)); }, undefined, undefined, 5), false);
+  assertEquals(asked, 5);
+  // Leaving the tab stops the requests.
+  let stop = false, calls = 0;
+  assertEquals(await catchUpRoomRestHistory(() => { calls++; stop = true; return Promise.resolve(sync(40)); }, undefined, () => stop), false);
+  assertEquals(calls, 1);
 });

@@ -1,18 +1,16 @@
 /**
- * Room resting-temperature model: read one room's history and describe it.
+ * Room resting-temperature model: bring one room's stored history up to date
+ * and describe the room from it.
  *
- * Read-only. It writes nothing, creates no learning job and does not touch the
- * accepted room models or planning. Missing readings are ordinary input.
+ * It writes only the room's own hourly archive. It creates no learning job and
+ * does not touch the accepted room models or planning. Missing readings are
+ * ordinary input, and a failed sync still serves the stored history.
  */
-import { readConnectedRoomPlanningRows } from "../device-model-learning/room.ts";
-import { roomHeatingDirectionKnown } from "../planner/models/room/observation.ts";
-import type { RoomRestRow } from "./hourly.ts";
-import { roomRestHours, roomRestView, type RoomRestHours, type RoomRestView } from "./view.ts";
+import { readRoomRestArchive, SYNC_DAYS, syncRoomRestArchive, VIEW_SYNC_DAYS } from "./archive.ts";
+import { ROOM_REST_HALF_LIFE_DAYS } from "./fit.ts";
+import { roomRestHoursFromSeries, roomRestViewFromSeries, type RoomRestHours, type RoomRestSync, type RoomRestView } from "./view.ts";
 
-/** History read per request. The hourly archive that lifts this to the whole
- * retained history is the next stage; see docs/energy-optimisation/room-rest-model.md. */
-export const ROOM_REST_HISTORY_DAYS = 90;
-const HOUR_MS = 3_600_000;
+export { roomRestRow } from "./archive.ts";
 
 /** The other end of every app-owned connection that names this room. */
 export function connectedRoomKeys(connections: unknown, roomKey: string): string[] {
@@ -26,13 +24,7 @@ export function connectedRoomKeys(connections: unknown, roomKey: string): string
   return [...peers].sort();
 }
 
-/** Electricity counts as heating only when the meter and the heating direction are both known. */
-export const roomRestRow = (row: { start_ms: number; duration_s?: number; room_c: number | null; outdoor_c: number | null;
-  heat_w: number | null; cooling: boolean | null; operation_fact?: string; peer_c?: Record<string, number | null> }): RoomRestRow => ({
-  start_ms: row.start_ms, duration_s: row.duration_s ?? 900, room_c: row.room_c, outdoor_c: row.outdoor_c,
-  heat_w: typeof row.heat_w === "number" && Number.isFinite(row.heat_w) && row.heat_w >= 0 && roomHeatingDirectionKnown(row) ? row.heat_w : null,
-  ...(row.peer_c ? { peer_c: row.peer_c } : {}),
-});
+export type RoomRestRequest = "rest" | "rest-hours" | "rest-sync";
 
 /** The caller RPC performs the same customer/staff authorization as the Model
  * tab. Service-only history is read only after it succeeds. */
@@ -41,8 +33,8 @@ export async function readRoomRestView(
   caller: any,
   // deno-lint-ignore no-explicit-any
   service: any,
-  homeId: string, roomKey: string, hoursOnly = false, backDays = 0, nowMs = Date.now(),
-): Promise<{ rest: RoomRestView } | { hours: RoomRestHours }> {
+  homeId: string, roomKey: string, request: RoomRestRequest = "rest", nowMs = Date.now(),
+): Promise<{ rest: RoomRestView } | { hours: RoomRestHours; sync: RoomRestSync } | { sync: RoomRestSync }> {
   const access = await caller.rpc("get_energy_room_response_evidence", { p_home_id: homeId, p_room_key: roomKey });
   if (access.error) throw new Error(`Room access: ${access.error.message}`);
   const { data: home, error } = await service.from("homes").select("customer_id").eq("id", homeId).single();
@@ -50,12 +42,18 @@ export async function readRoomRestView(
   const graph = await service.rpc("read_energy_room_connections", { p_home_id: homeId });
   if (graph.error) throw new Error(`read_energy_room_connections: ${graph.error.message}`);
   const peers = connectedRoomKeys(graph.data?.connections, roomKey);
-  // `backDays` moves the same-sized window into the past, so a whole history is
-  // exported as several bounded requests instead of one unbounded read.
-  const to = Math.floor(nowMs / HOUR_MS) * HOUR_MS - backDays * 24 * HOUR_MS, from = to - ROOM_REST_HISTORY_DAYS * 24 * HOUR_MS;
-  const rows = await readConnectedRoomPlanningRows(service, homeId, home.customer_id, roomKey,
-    new Date(from).toISOString(), new Date(to).toISOString(), peers);
+  // New or corrected days are added first. A view adds a few days at most and
+  // answers; the browser asks for the rest with "rest-sync" while days remain.
+  let sync: RoomRestSync;
+  try {
+    sync = await syncRoomRestArchive(service, homeId, home.customer_id, roomKey, peers, request === "rest-sync" ? SYNC_DAYS : VIEW_SYNC_DAYS, nowMs);
+  } catch (failure) {
+    console.error("[ROOM-REST] sync", failure instanceof Error ? failure.message : String(failure));
+    sync = { reduced_days: 0, pending_days: 0, failed: true };
+  }
+  if (request === "rest-sync") return { sync };
+  const series = await readRoomRestArchive(service, homeId, roomKey, peers);
   // The hourly history itself, for the owner's own analysis of the same data.
-  if (hoursOnly) return { hours: roomRestHours(rows.map(roomRestRow), peers) };
-  return { rest: roomRestView(rows.map(roomRestRow), peers) };
+  if (request === "rest-hours") return { hours: roomRestHoursFromSeries(series), sync };
+  return { rest: { ...roomRestViewFromSeries(series, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS }), history: sync } };
 }

@@ -33,6 +33,9 @@ export const REST_LAGS_H: readonly number[] = [0, 0.25, 0.5, 0.75, 1, 1.5, 2, 3,
 export const DEFAULT_HEATING_RATE_C_PER_H = 1;
 /** The default counts as this many hours of measured full-power heating. */
 export const DEFAULT_HEATING_WEIGHT_H = 3;
+/** Recent hours count for more: an hour counts half as much for every this
+ * many days of age. Found on the owner's whole history, 29 November 2026. */
+export const ROOM_REST_HALF_LIFE_DAYS = 45;
 /** An hour counts as heated above this mean power. */
 export const HEATED_KW = 0.05;
 /** A delay must cut the heated-step error by this factor to replace "immediate". */

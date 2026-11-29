@@ -14,7 +14,7 @@
  * --days-ago A evaluates as if today were A days earlier, hiding everything
  * after that, so the same check can be repeated in another season.
  */
-import type { HourlyRoomSeries } from "../supabase/functions/_shared/room-rest-model/hourly.ts";
+import { sliceHourly, type HourlyRoomSeries } from "../supabase/functions/_shared/room-rest-model/hourly.ts";
 import { roomRestViewFromSeries, type RoomRestHours } from "../supabase/functions/_shared/room-rest-model/view.ts";
 
 const [file, ...flags] = Deno.args;
@@ -31,27 +31,21 @@ function joined(pieces: RoomRestHours[]): HourlyRoomSeries {
   const parts = [...pieces].sort((a, b) => a.start_hour - b.start_hour), peers = parts[parts.length - 1].peers;
   const start = parts[0].start_hour, end = Math.max(...parts.map(part => part.start_hour + part.room_c.length));
   const blank = () => new Float64Array(end - start).fill(NaN);
-  const out: HourlyRoomSeries = { start_hour: start, peers, room_c: blank(), outdoor_c: blank(), heater_kw: blank(), peer_c: peers.map(blank) };
+  const out: HourlyRoomSeries = { start_hour: start, peers, room_c: blank(), outdoor_c: blank(), heater_kw: blank(), solar_w_m2: blank(), peer_c: peers.map(blank) };
   for (const part of parts) {
     const at = part.start_hour - start;
     out.room_c.set(values(part.room_c), at);
     out.outdoor_c.set(values(part.outdoor_c), at);
     out.heater_kw.set(values(part.heater_kw), at);
+    // Exports made before 29 November 2026 carry no irradiance.
+    if (part.solar_w_m2) out.solar_w_m2.set(values(part.solar_w_m2), at);
     peers.forEach((key, j) => { const from = part.peers.indexOf(key); if (from >= 0) out.peer_c[j].set(values(part.peer_c[from]), at); });
   }
   return out;
 }
 
-function newest(series: HourlyRoomSeries, keepDays: number): HourlyRoomSeries {
-  const from = Math.max(0, series.room_c.length - keepDays * 24), cut = (list: Float64Array) => list.subarray(from);
-  return { ...series, start_hour: series.start_hour + from, room_c: cut(series.room_c), outdoor_c: cut(series.outdoor_c),
-    heater_kw: cut(series.heater_kw), peer_c: series.peer_c.map(cut) };
-}
-
-function before(series: HourlyRoomSeries, ago: number): HourlyRoomSeries {
-  const to = Math.max(0, series.room_c.length - ago * 24), cut = (list: Float64Array) => list.subarray(0, to);
-  return { ...series, room_c: cut(series.room_c), outdoor_c: cut(series.outdoor_c), heater_kw: cut(series.heater_kw), peer_c: series.peer_c.map(cut) };
-}
+const newest = (series: HourlyRoomSeries, keepDays: number) => sliceHourly(series, Math.max(0, series.room_c.length - keepDays * 24));
+const before = (series: HourlyRoomSeries, ago: number) => sliceHourly(series, 0, Math.max(0, series.room_c.length - ago * 24));
 
 const exported = JSON.parse(await Deno.readTextFile(file)) as { rooms: Record<string, { name?: string; segments: RoomRestHours[] }> };
 const show = (value: number | null | undefined, digits = 2) => value === null || value === undefined ? "–" : value.toFixed(digits);

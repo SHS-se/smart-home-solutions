@@ -10,6 +10,16 @@ import { fitRoomRest, type RoomRestModel, type RoomRestOptions } from "./fit.ts"
 import { heaterOffChangeCPerH, holdingPowerKw, restTemperature, returnHalfLifeH, steadyLiftCPerKw } from "./forecast.ts";
 import { heldOutRoomRestCheck, type RoomRestCheck } from "./evidence.ts";
 
+/** How current the stored hourly history is after a request. */
+export interface RoomRestSync {
+  /** Days listed as new or corrected that this request reduced. */
+  reduced_days: number;
+  /** Days still waiting; the caller repeats the sync while this is above zero. */
+  pending_days: number;
+  /** True when the newest readings could not be added; the stored history is still served. */
+  failed: boolean;
+}
+
 export interface RoomRestView {
   kind: "room_rest_v2";
   from_at: string | null;
@@ -44,16 +54,20 @@ export interface RoomRestView {
     hold_kwh_per_day: number | null;
   };
   check: RoomRestCheck | null;
+  /** How current the stored history behind this view is; absent when the view was built from rows directly. */
+  history?: RoomRestSync;
 }
 
 /** Compact hourly history, for analysis outside the model. */
 export interface RoomRestHours {
-  kind: "room_rest_hours_v1";
+  kind: "room_rest_hours_v2";
   start_hour: number;
   peers: string[];
   room_c: (number | null)[];
   outdoor_c: (number | null)[];
   heater_kw: (number | null)[];
+  /** Mean global irradiance on the horizontal, W/m². */
+  solar_w_m2: (number | null)[];
   peer_c: (number | null)[][];
 }
 
@@ -138,9 +152,12 @@ export function roomRestViewFromSeries(measured: HourlyRoomSeries, options: Room
 export const roomRestView = (rows: readonly RoomRestRow[], peers: readonly string[], options: RoomRestOptions = {}): RoomRestView =>
   roomRestViewFromSeries(hourlyRoomSeries(rows, peers), options);
 
-export function roomRestHours(rows: readonly RoomRestRow[], peers: readonly string[]): RoomRestHours {
-  const series = hourlyRoomSeries(rows, peers);
+export const roomRestHours = (rows: readonly RoomRestRow[], peers: readonly string[]): RoomRestHours =>
+  roomRestHoursFromSeries(hourlyRoomSeries(rows, peers));
+
+export function roomRestHoursFromSeries(series: HourlyRoomSeries): RoomRestHours {
   const compact = (values: Float64Array, digits: number) => Array.from(values, value => Number.isNaN(value) ? null : round(value, digits));
-  return { kind: "room_rest_hours_v1", start_hour: series.start_hour, peers: series.peers, room_c: compact(series.room_c, 2),
-    outdoor_c: compact(series.outdoor_c, 1), heater_kw: compact(series.heater_kw, 3), peer_c: series.peer_c.map(values => compact(values, 2)) };
+  return { kind: "room_rest_hours_v2", start_hour: series.start_hour, peers: series.peers, room_c: compact(series.room_c, 2),
+    outdoor_c: compact(series.outdoor_c, 2), heater_kw: compact(series.heater_kw, 3), solar_w_m2: compact(series.solar_w_m2, 0),
+    peer_c: series.peer_c.map(values => compact(values, 2)) };
 }

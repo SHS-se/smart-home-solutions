@@ -16,20 +16,19 @@ Deno.serve(async request => {
   const caller = createClient(url, Deno.env.get("SUPABASE_ANON_KEY")!, {global: {headers: {Authorization: authorization}}});
   const {data: auth, error: authError} = await caller.auth.getUser();
   if (authError || !auth.user) return json({error: "unauthorized"}, 401);
-  let body: {home_id?: unknown; room_key?: unknown; view?: unknown; back_days?: unknown};
+  let body: {home_id?: unknown; room_key?: unknown; view?: unknown};
   try { body = await request.json(); } catch { return json({error: "invalid_body"}, 400); }
   if (!body || typeof body.home_id !== "string" || typeof body.room_key !== "string") return json({error: "invalid_body"}, 400);
   try {
     const service = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
     // The resting-temperature model is its own request so that neither view
     // can delay or fail the other.
-    if (body.view === "rest" || body.view === "rest-hours") {
+    if (body.view === "rest" || body.view === "rest-hours" || body.view === "rest-sync") {
       const started = performance.now();
-      const back = body.view === "rest-hours" && Number.isSafeInteger(body.back_days) && (body.back_days as number) > 0
-        ? Math.min(body.back_days as number, 1080) : 0;
-      const result = await readRoomRestView(caller, service, body.home_id, body.room_key, body.view === "rest-hours", back);
+      const result = await readRoomRestView(caller, service, body.home_id, body.room_key, body.view);
       console.log("[ROOM-REST]", JSON.stringify({view: body.view, wall_ms: Math.round(performance.now() - started),
-        ..."rest" in result ? {hours: result.rest.hours, peers: result.rest.peers.length, fitted: result.rest.model !== null} : {}}));
+        ..."rest" in result ? {hours: result.rest.hours, peers: result.rest.peers.length, fitted: result.rest.model !== null, history: result.rest.history}
+          : {history: result.sync}}));
       return json(result);
     }
     return json(await readRoomDiagnostics(caller, service, body.home_id, body.room_key));

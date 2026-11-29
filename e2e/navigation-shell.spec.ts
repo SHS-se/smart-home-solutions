@@ -690,8 +690,12 @@ test.describe('staff navigation shell', () => {
     await context.route('**/functions/v1/energy-room-diagnostics*', route => {
       const body = route.request().postDataJSON();
       requests.push(body);
+      // Older history is still waiting on the first view; one sync request finishes it and the view is read again.
+      if (body?.view === 'rest-sync') return route.fulfill({json: {sync: {reduced_days: 90, pending_days: 0, failed: false}}});
       if (body?.view !== 'rest') return route.fulfill({json: {room: {trained: true, rejection_reason: null, last_fit_attempt: null, shared_attempt: null}, response: null, ledgers: []}});
+      const views = requests.filter(sent => (sent as {view?: string} | null)?.view === 'rest').length;
       return route.fulfill({json: {rest: {kind: 'room_rest_v2', from_at: '2026-03-01T00:00:00Z', to_at: '2026-05-30T00:00:00Z',
+        history: {reduced_days: 10, pending_days: views > 1 ? 0 : 80, failed: false},
         hours: {total: 2160, usable: 2100}, peers: [], omitted_peers: ['attic_store'], peer_coverage: [{key: 'attic_store', share: .12}],
         model: {version: 1, peers: [], constant_c_per_h: 1.2, outdoor_per_h: .02, peers_per_h: [], unobserved_per_h: .06, return_per_h: .08,
           heater: {c_per_kwh: .61, lag_h: 0, standard_error_c_per_kwh: .05, measured_share: .82, heated_hours: 40, measured_kwh: 52.5, default_c_per_kwh: .67, rated_kw: 1.5},
@@ -721,7 +725,10 @@ test.describe('staff navigation shell', () => {
     await expect(rest.getByRole('img', {name: 'Uppmätt temperatur och modellens prognos', exact: true}).locator('.recharts-line-curve')).toHaveCount(2);
     await expect(rest.getByRole('img', {name: 'Uppmätt el och modellens el per dygn', exact: true}).locator('.recharts-bar-rectangle')).toHaveCount(28);
     await expect(rest.getByRole('button', {name: 'Ladda ner alla rums timhistorik'})).toBeVisible();
+    await expect(rest.getByTestId('room-rest-history')).toHaveText('Bygger på rummets sparade timhistorik sedan 1 mars 2026. Nyare timmar väger tyngre.');
     expect(requests).toContainEqual({home_id: LINKED_HOME_ID, room_key: 'studio', view: 'rest'});
+    expect(requests.filter(sent => (sent as {view?: string} | null)?.view === 'rest-sync')).toEqual([{home_id: LINKED_HOME_ID, room_key: 'studio', view: 'rest-sync'}]);
+    expect(requests.filter(sent => (sent as {view?: string} | null)?.view === 'rest')).toHaveLength(2);
   });
 
   test('room Model flags heating and cooling points separately, without reference or date paging controls', async ({ page, context }, testInfo) => {

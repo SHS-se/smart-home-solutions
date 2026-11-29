@@ -235,7 +235,7 @@ Deno.test("a connected room that skips single hours is bridged, and a sparse one
 
 Deno.test("the hourly history export holds the same hours the model reads", () => {
   const hours = roomRestHours(syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 3 }), PEERS);
-  assertEquals([hours.kind, hours.room_c.length, hours.peer_c.length, hours.peer_c[0].length], ["room_rest_hours_v1", 72, 1, 72]);
+  assertEquals([hours.kind, hours.room_c.length, hours.peer_c.length, hours.peer_c[0].length], ["room_rest_hours_v2", 72, 1, 72]);
 });
 
 Deno.test("connected rooms come from either stored connection shape, and unknown heating direction is unknown electricity", () => {

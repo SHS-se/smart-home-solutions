@@ -15,6 +15,8 @@ export interface RoomRestRow {
   /** Mean electrical heating watts. Null when the meter reading or the
    * heating direction is unknown: unknown electricity stays unknown. */
   heat_w: number | null;
+  /** Mean global irradiance on the horizontal, W/m². Absent or null when unknown. */
+  solar_w_m2?: number | null;
   peer_c?: Record<string, number | null>;
 }
 
@@ -28,6 +30,8 @@ export interface HourlyRoomSeries {
   outdoor_c: Float64Array;
   /** Mean heater kW over the hour, numerically its kWh. */
   heater_kw: Float64Array;
+  /** Mean global irradiance on the horizontal over the hour, W/m². */
+  solar_w_m2: Float64Array;
   peer_c: Float64Array[];
 }
 
@@ -41,7 +45,7 @@ const finite = (value: number | null | undefined): value is number => typeof val
 
 export function emptyHourlySeries(peers: readonly string[] = []): HourlyRoomSeries {
   return { start_hour: 0, peers: [...peers], room_c: new Float64Array(0), outdoor_c: new Float64Array(0),
-    heater_kw: new Float64Array(0), peer_c: peers.map(() => new Float64Array(0)) };
+    heater_kw: new Float64Array(0), solar_w_m2: new Float64Array(0), peer_c: peers.map(() => new Float64Array(0)) };
 }
 
 /** Reduce native rows to hourly means. Rows may arrive in any order and may
@@ -55,7 +59,7 @@ export function hourlyRoomSeries(rows: readonly RoomRestRow[], peers: readonly s
     if (hour > last) last = hour;
   }
   if (!(last >= first)) return emptyHourlySeries(peers);
-  const n = last - first + 1, fields = 3 + peers.length;
+  const n = last - first + 1, fields = 4 + peers.length;
   const sum = new Float64Array(n * fields), cover = new Float64Array(n * fields);
   const add = (at: number, field: number, value: number | null | undefined, hours: number) => {
     if (!finite(value)) return;
@@ -70,7 +74,8 @@ export function hourlyRoomSeries(rows: readonly RoomRestRow[], peers: readonly s
     add(at, 0, row.room_c, hours);
     add(at, 1, row.outdoor_c, hours);
     add(at, 2, finite(row.heat_w) && row.heat_w >= 0 ? row.heat_w / 1000 : null, hours);
-    for (let j = 0; j < peers.length; j++) add(at, 3 + j, row.peer_c?.[peers[j]], hours);
+    add(at, 3, finite(row.solar_w_m2) && row.solar_w_m2 >= 0 ? row.solar_w_m2 : null, hours);
+    for (let j = 0; j < peers.length; j++) add(at, 4 + j, row.peer_c?.[peers[j]], hours);
   }
   const column = (field: number, needed: number) => {
     const out = new Float64Array(n);
@@ -82,7 +87,7 @@ export function hourlyRoomSeries(rows: readonly RoomRestRow[], peers: readonly s
   };
   return { start_hour: first, peers: [...peers], room_c: column(0, TEMPERATURE_COVERAGE_H),
     outdoor_c: column(1, TEMPERATURE_COVERAGE_H), heater_kw: column(2, HEATER_COVERAGE_H),
-    peer_c: peers.map((_, j) => column(3 + j, TEMPERATURE_COVERAGE_H)) };
+    solar_w_m2: column(3, TEMPERATURE_COVERAGE_H), peer_c: peers.map((_, j) => column(4 + j, TEMPERATURE_COVERAGE_H)) };
 }
 
 /** Replace the hours covered by `update` and extend the range as needed.
@@ -102,7 +107,14 @@ export function mergeHourlySeries(base: HourlyRoomSeries, update: HourlyRoomSeri
   };
   return { start_hour: start, peers: [...base.peers], room_c: merge(base.room_c, update.room_c),
     outdoor_c: merge(base.outdoor_c, update.outdoor_c), heater_kw: merge(base.heater_kw, update.heater_kw),
-    peer_c: base.peer_c.map((values, j) => merge(values, update.peer_c[j])) };
+    solar_w_m2: merge(base.solar_w_m2, update.solar_w_m2), peer_c: base.peer_c.map((values, j) => merge(values, update.peer_c[j])) };
+}
+
+/** The hours `from` (inclusive) to `to` (exclusive), counted from the first hour, sharing the arrays. */
+export function sliceHourly(series: HourlyRoomSeries, from: number, to: number = series.room_c.length): HourlyRoomSeries {
+  const cut = (values: Float64Array) => values.subarray(from, to);
+  return { start_hour: series.start_hour + Math.max(0, from), peers: [...series.peers], room_c: cut(series.room_c), outdoor_c: cut(series.outdoor_c),
+    heater_kw: cut(series.heater_kw), solar_w_m2: cut(series.solar_w_m2), peer_c: series.peer_c.map(cut) };
 }
 
 /** A connected room's missing hours are estimated across gaps up to this long. */

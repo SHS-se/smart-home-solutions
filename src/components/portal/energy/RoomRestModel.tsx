@@ -1,10 +1,10 @@
-import { useState, type ReactNode } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Bar, CartesianGrid, ComposedChart, Line, XAxis, YAxis } from 'recharts';
 import { ChartContainer } from '@/components/ui/chart';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { supabase } from '@/integrations/supabase/client';
-import { readRoomRestView, roomKeyLabel, type RoomRestView } from '@/lib/energy-shift/room-rest-view';
+import { catchUpRoomRestHistory, readRoomRestView, roomKeyLabel, type RoomRestView } from '@/lib/energy-shift/room-rest-view';
 
 const ACCENT = 'hsl(var(--primary))';
 const MUTED = 'hsl(var(--muted-foreground))';
@@ -126,29 +126,31 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
 
 /** The room's resting-temperature model in plain figures, with a check against what happened. */
 export default function RoomRestModel({ homeId, roomId, roomNames = {} }: { homeId: string; roomId: string; roomNames?: Record<string, string> }) {
-  const { t } = useLanguage();
+  const { t, language } = useLanguage();
   const [exporting, setExporting] = useState<{ done: number; total: number } | 'failed' | null>(null);
+  const invoke = async (key: string, view: 'rest-sync' | 'rest-hours') => {
+    const { data, error } = await supabase.functions.invoke('energy-room-diagnostics', { body: { home_id: homeId, room_key: key, view } });
+    if (error) throw error;
+    return data as unknown;
+  };
   // The owner's own hourly readings for every room, exactly as the model reads
-  // them, in one file. Each room is fetched in 90-day pieces, going back until
-  // a piece holds no readings. A room that cannot be read is listed and left out.
+  // them, in one file. Each room's stored history is first brought up to date,
+  // then fetched in one piece. A room that cannot be read is listed and left out.
   const download = async () => {
     const keys = Object.keys(roomNames).length ? Object.keys(roomNames) : [roomId];
     const rooms: Record<string, unknown> = {}, missing: string[] = [];
     setExporting({ done: 0, total: keys.length });
     for (const [index, key] of keys.entries()) {
-      const segments: object[] = [];
-      for (let back = 0; back < 450; back += 90) {
-        const { data, error } = await supabase.functions.invoke('energy-room-diagnostics', { body: { home_id: homeId, room_key: key, view: 'rest-hours', back_days: back } });
-        const hours = (data as { hours?: { room_c?: unknown[] } } | null)?.hours;
-        if (error || !hours || !Array.isArray(hours.room_c) || !hours.room_c.some(value => value !== null)) break;
-        segments.push(hours);
-      }
-      if (segments.length) rooms[key] = { name: roomNames[key] ?? key, segments };
-      else missing.push(key);
+      try {
+        await catchUpRoomRestHistory(() => invoke(key, 'rest-sync'));
+        const hours = (await invoke(key, 'rest-hours') as { hours?: { room_c?: unknown[] } } | null)?.hours;
+        if (hours && Array.isArray(hours.room_c) && hours.room_c.some(value => value !== null)) rooms[key] = { name: roomNames[key] ?? key, segments: [hours] };
+        else missing.push(key);
+      } catch { missing.push(key); }
       setExporting({ done: index + 1, total: keys.length });
     }
     if (!Object.keys(rooms).length) { setExporting('failed'); return; }
-    const url = URL.createObjectURL(new Blob([JSON.stringify({ kind: 'room_rest_hours_export_v1', exported_at: new Date().toISOString(), rooms, missing })], { type: 'application/json' }));
+    const url = URL.createObjectURL(new Blob([JSON.stringify({ kind: 'room_rest_hours_export_v2', exported_at: new Date().toISOString(), rooms, missing })], { type: 'application/json' }));
     const link = document.createElement('a');
     link.href = url;
     link.download = `shs-room-hours-${new Date().toISOString().slice(0, 10)}.json`;
@@ -166,6 +168,26 @@ export default function RoomRestModel({ homeId, roomId, roomNames = {} }: { home
       return readRoomRestView(data);
     },
   });
+  // Older history that the view did not have time to read is fetched in the
+  // background, one bounded request at a time; the view is then read again.
+  const [daysLeft, setDaysLeft] = useState<number | null>(null);
+  const waiting = query.data?.history?.pending_days ?? 0, { refetch } = query;
+  useEffect(() => {
+    if (waiting <= 0) return;
+    let stop = false;
+    setDaysLeft(waiting);
+    void catchUpRoomRestHistory(async () => {
+      const { data, error } = await supabase.functions.invoke('energy-room-diagnostics', { body: { home_id: homeId, room_key: roomId, view: 'rest-sync' } });
+      if (error) throw error;
+      return data as unknown;
+    }, left => { if (!stop) setDaysLeft(left); }, () => stop).then(complete => {
+      if (stop) return;
+      setDaysLeft(null);
+      if (complete) void refetch();
+    });
+    return () => { stop = true; };
+  }, [waiting, homeId, roomId, refetch]);
+  const since = query.data?.from_at ? new Date(query.data.from_at).toLocaleDateString(language, { day: 'numeric', month: 'short', year: 'numeric' }) : null;
   return <section aria-label={t('Rummets vilomodell', 'Room resting model')} className="min-w-0 space-y-3 rounded-md border p-4 text-sm">
     <div>
       <h3 className="font-semibold">{t('Så beter sig rummet', 'How this room behaves')}</h3>
@@ -173,6 +195,11 @@ export default function RoomRestModel({ homeId, roomId, roomNames = {} }: { home
     </div>
     {query.data ? <>
       <RestBody view={query.data} roomNames={roomNames} />
+      {query.data.history && since && <p className="text-xs text-muted-foreground" data-testid="room-rest-history">
+        {t(`Bygger på rummets sparade timhistorik sedan ${since}. Nyare timmar väger tyngre.`, `Built from the room's stored hourly history since ${since}. Recent hours count for more.`)}
+        {daysLeft !== null && daysLeft > 0 && <span role="status">{' '}{t(`Läser in äldre historik: ${daysLeft} dygn kvar.`, `Reading older history: ${daysLeft} days to go.`)}</span>}
+        {query.data.history.failed && <span role="status">{' '}{t('De senaste mätningarna kunde inte läggas till just nu.', 'The newest readings could not be added right now.')}</span>}
+      </p>}
       <p className="text-xs text-muted-foreground">
         <button type="button" className="font-medium text-primary underline-offset-2 hover:underline disabled:opacity-60"
           disabled={exporting !== null && exporting !== 'failed'} onClick={download}>
