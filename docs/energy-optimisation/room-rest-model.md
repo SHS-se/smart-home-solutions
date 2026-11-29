@@ -510,6 +510,93 @@ without the term (`--no-fixed-term`).
 The ground is not part of this problem. It is warmed by the pool and steady, so
 it belongs in the constant, which is where a steady warmth already goes.
 
+## Where the model stands (29 November 2026, late evening)
+
+Asked by the owner: where, in general, is the model wrong? From the stored
+history with every change above, each fortnight fitted only on earlier history.
+
+**The whole home's electricity is over-estimated by about the same amount all
+year, not by a share.** Model minus meter per fortnight:
+
+| Fortnight ending | Meter kWh | Model kWh | Over by | As steady power |
+|---|---|---|---|---|
+| 29 Nov | 423 | 415 | −8 | −24 W |
+| 14 Nov | 259 | 278 | +18 | 55 W |
+| 30 Oct | 153 | 214 | +62 | 183 W |
+| 15 Oct | 118 | 210 | +92 | 274 W |
+| 30 Sep | 50 | 125 | +75 | 222 W |
+| 15 Sep | 43 | 89 | +46 | 137 W |
+| 18 May | 75 | 162 | +87 | 258 W |
+| 3 May | 117 | 208 | +91 | 270 W |
+| 18 Apr | 265 | 291 | +26 | 76 W |
+| 3 Apr | 319 | 373 | +54 | 160 W |
+| 19 Mar | 379 | 440 | +61 | 182 W |
+| 4 Mar | 590 | 673 | +83 | 247 W |
+| 17 Feb | 864 | 917 | +53 | 157 W |
+| 2 Feb | 725 | 783 | +58 | 173 W |
+| 18 Jan | 689 | 762 | +73 | 218 W |
+| 3 Jan | 591 | 736 | +145 | 431 W |
+
+Fourteen of sixteen fortnights are over, by 40–90 kWh in most. That is 6–15 %
+in winter and 50–150 % in spring and autumn, when the heaters use little. The
+"season problem" is mostly this constant amount seen as a ratio. The latest
+fortnight is not evidence that it has gone: two rooms are 15–18 kWh under and
+cancel the rest.
+
+Cause: **not established.** Ruled out by test:
+
+- The sun: it accounts for part of spring only.
+- The heat pumps' direction: it improved most windows by a few points.
+- The down-weighting of unexplained warmth in heater-off hours. With it
+  switched off the table is the same within a few kWh, except the coldest
+  fortnight, which comes right. So the model is not over because it leaves
+  sporadic heat out.
+- A fan-mode heat pump beside a lit fire.
+
+What is known about it: in the autumn fortnights the rooms sit 1–3.5 °C above
+the model's resting temperature with their heaters off, and the warmth the
+model cannot explain is positive in nearly every room. In bedrooms it comes at
+night, at about 0.1 °C per hour, which is about 100 W; in a kitchen and a
+bathroom it comes by day. That is the pattern of ordinary household heat, from
+people and equipment. It has not been shown that this is the cause. Next: the
+unexplained warmth by hour of day for each room over the whole year. A stable
+daily shape per room would be household heat, which can be learned as a
+profile; no shape would mean the model's structure.
+
+**By room** (12 rooms; labels are kept out of this repository):
+
+- Four are in good shape: electricity within about a tenth and a day-ahead
+  error half or less of assuming no change.
+- One almost never uses its heater. Its heater response is 22–42 % measured,
+  62–94 % of its heat loss is on the steady-place term, and in late October it
+  was charged 1–3 kWh every day while it used none. Its forecast barely beats
+  assuming no change.
+- One is wrong in both directions: charged 10–13 kWh in autumn fortnights when
+  it used none, and credited 12 kWh in late November when it used 30. Its
+  forecast is worse than assuming no change. A second sensor in that room read
+  5 °C above its thermometer on 29 November, where the one other pair checked
+  agreed within 0.1 °C; the thermometer may not be measuring the room.
+- One uses half of what the model says; its heater is 40 % measured.
+- Two are heated by the pool room and hardly run their own heaters, so their
+  heater response is under 20 % measured and their electricity comparison
+  carries no information. One has its heater delay at the 12-hour limit; the
+  other's model is the steady-place term alone.
+- The two heat pump rooms are now in the check and within about a fifth. A
+  heat pump's output per kWh changes with the outdoor temperature and the
+  model uses one number. One of them has a sun coefficient that looks too
+  large and seven weeks without a thermometer.
+- One good room has single days that are not: on one October day it averaged
+  25.5 °C and was charged 7.4 kWh against 1.6 used. That is the bathing case
+  the humidity sensor is for.
+
+**By season:** what the model learns over a summer serves September badly.
+Windows are open, so the outdoor share is inflated (75 % in one room in
+mid-September against 41 % now); every room is at the same temperature, so
+connected rooms cannot be told apart; and no heater runs, so its response
+fades toward the starting value. Fitted with hindsight, the late September
+excess halves. The first fortnight of January 2026 is the worst of all: the
+model then had ten weeks of history.
+
 ## Thermometers that do not move
 
 Finding, 29 November 2026: the stored history contains hours that are not
