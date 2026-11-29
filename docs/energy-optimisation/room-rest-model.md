@@ -365,6 +365,39 @@ beat assuming no change than without it. The same rule is kept for every room;
 whether a room's sun term should have to earn its place, as a sparse connected
 room does, is open, and a dark held-out fortnight cannot judge it.
 
+### What the mild-weather error is (experiment, 29 November 2026, evening)
+
+Owner's view: the change in outdoor temperature through spring and autumn
+should matter more than the sun. Tested on the stored history without changing
+the committed model. Whole home, model electricity ÷ metered:
+
+| Held-out days end | Committed model | Without the fixed 0 °C term | With outdoor temperature averaged over 3 days as well |
+|---|---|---|---|
+| late November | 0.97 | 1.12 | 0.98 |
+| late October | 1.83 | 1.87 | 1.88 |
+| late September | 2.89 | 2.92 | 2.89 |
+| early May | 1.93 | 1.06 | 1.57 |
+| early April | 1.25 | 0.98 | 1.13 |
+| early March | 1.20 | 1.09 | 1.24 |
+| early February | 1.13 | 1.19 | 1.13 |
+| early January | 1.21 | 1.22 | 1.26 |
+
+- **Spring: confirmed.** The `unobserved · (0 °C − T)` term lets the fit put
+  heat loss on a sink that stays at 0 °C all year. A winter cannot tell that
+  sink from the outdoor air, and in spring the model then gives the warmer air
+  too little credit. Without the term the spring over-allocation is gone. The
+  cost is in winter: late November goes from 3 % under to 12 % over, and the
+  day-ahead error rises by 0.05–0.08 °C in the winter windows. A slower
+  outdoor temperature, standing for the building's mass, helps less. Not
+  committed; what replaces the fixed term needs deciding.
+- **Autumn: neither.** The excess sits in four rooms that stayed at 21–22 °C
+  with their own heaters off while it was 9–13 °C outside. In the same weeks
+  the two rooms with air-to-air heat pumps had none of their electricity
+  counted as heating in late September, and about 60 % in late October,
+  because the heating direction was not known. If those heat pumps were
+  warming the house, the model is missing that heat and credits the
+  neighbouring rooms too little for it. Open question for the owner.
+
 ## Thermometers that do not move
 
 Finding, 29 November 2026: the stored history contains hours that are not
@@ -465,12 +498,15 @@ Done today, in the owner's order:
 
 Next, a working model first:
 
-1. The mild-weather over-allocation that the sun did not fix: resting
-   temperature bias from down-weighted free heat, and the outdoor term against
-   the fixed 0 °C term. Judge it on the season table, not on one window.
+1. The mild-weather over-allocation that the sun did not fix. Spring is the
+   fixed 0 °C term (see "What the mild-weather error is"): decide what replaces
+   it without the winter cost. Autumn is heat the model does not see, most
+   likely from the air-to-air heat pumps. Judge it on the season table, not on
+   one window.
 2. The room whose electricity is still underestimated by two thirds, and the
    bathroom beside the pool room whose heater delay sits at the 12-hour limit.
-3. Stage 2c in the app and the website.
+3. Stage 2c in the app and the website. The owner rejected the 12-hour
+   failover; a cross-checked group of sources is proposed and not yet agreed.
 4. A trigger that keeps a room's archive and model current when nobody views
    it, with stage 3.
 

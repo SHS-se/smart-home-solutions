@@ -60,13 +60,46 @@ its thermometer is dead; the backup sensor does.
 
 ### When the primary has a problem
 
-The app uses the backup for an interval when the primary has no recorded mean
-for it, or when the primary's recorded minimum and maximum have been one and
-the same value for 12 hours up to and including it. It returns to the primary
-at the first interval in which the primary reports a different value. The rule
-is evaluated on Recorder statistics at capture, so a replay of old history
-gives the same answer. Twelve hours is the model's own number; the app's
-existing 24-hour flat-reading warning stays as it is.
+**Rejected by the owner, 29 November 2026 (evening):** the first proposal here
+switched to the backup when the primary had no reading or had not moved for 12
+hours. Twelve hours is too slow, and a backup that has itself failed is not
+noticed at all. Two thermometers in one room should move together, so a
+failure should show in far less time.
+
+**Proposal under discussion, not yet agreed:** a room has a group of
+temperature sources, the primary first and any number of others, checked
+against each other all the time. No timer is involved.
+
+- A source is stuck when it has not changed while another source in the same
+  room has moved by more than a tolerance since the stuck one last changed.
+  The error a stuck source can cause is therefore bounded by the tolerance,
+  not by a duration: detection is slow only while the room itself is still,
+  when the stuck value is still nearly right.
+- It applies to every source alike. A stuck backup is reported at once, so the
+  redundancy is restored before the primary fails too.
+- With every source stuck or unavailable no reading is sent. The interval is
+  missing, not carried forward. The model's 12-hour rule stays as the last
+  resort for history and for rooms with one thermometer.
+- The steady offset between sources is learned while both are healthy and
+  applied on a switch, so the room's temperature does not jump. The origin is
+  still sent.
+- It is evaluated on Recorder statistics, so replaying retained history gives
+  the same answer and rebuilds past dead periods where a second sensor
+  recorded them.
+
+Checked against a day of two sensors in one room, a thermometer and a smoke
+alarm's own: they differed by a steady 0.1 °C; on 15-minute and hourly means
+they stayed within about 0.55 °C of each other nine times in ten and within
+1.0 °C at worst, during fast heating, because the coarser one reports only on
+a 1 °C change or once an hour. With the tolerance at 0.8 °C on 15-minute
+means, a thermometer frozen at 40 different moments of that day was noticed
+after 1.8 hours at the median and 4.4 at worst, and within half an hour when
+heating was running. The tolerance has to be about the coarser sensor's
+reporting step.
+
+Limits found the same day: only a third of the home's modelled rooms have a
+second thermometer today, and of the two dead periods in the stored history
+one can be rebuilt from a second sensor's statistics and the other cannot.
 
 ### What the app sends
 
