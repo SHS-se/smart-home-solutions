@@ -823,9 +823,34 @@ the owner had added thermometers to several rooms:
 hours before the UTC day an interval falls on, and 24 are needed. A source
 added one evening is therefore used from 00:00 UTC two days later, a little
 over a day. Given an earlier "In this room since", it is used at once, and
-the readings from that time are sent again for every room: about three hours
-of history a minute at the app's ordinary pace, during which the newest
-readings wait their turn.
+that room's readings from that time are sent again (see "Only the changed
+room sends again").
+
+**Only the changed room sends again (owner, 1 December).** As first built, a
+change to one room's thermometers, its own probe or a further one, moved
+every room's sending back to the time of the change: each room's cursor
+compared every room's thermometers. The home then caught up at about three
+hours of history a minute, and every room's newest readings waited. The owner
+asked for the concerns to be separated and the catching up to be faster.
+
+- Each room compares only its own thermometers. A room whose own changed
+  sends its history again from the change. Every other room goes on from
+  where it was.
+- The room that sends again carries the home's thermometer readings for that
+  time, which is what its neighbours see of it, so those are no longer read
+  again for every room as well. A room with a thermometer and no heater sends
+  no history of its own, so a change there still has them read again for the
+  home, from the time of the change.
+- A room that is behind is sent at the pace of the older history, a step a
+  second and not one a minute, and shares each upload only with the other
+  rooms that are behind: one room alone moves twelve hours a step.
+- Consequence, accepted with the request: the house temperature that the
+  other rooms sent for that time is not sent again, so it still holds the
+  changed room's earlier reading as one of its votes. The house temperature
+  is a median over the rooms.
+- This also changes "Only what changed is sent again" under "A moved or
+  replaced thermometer": an exchanged probe now sends only its own room's
+  history again.
 
 **Checked.** 22 new tests of the rules, the capture and the exchange on
 synthetic rooms, with the app's 1,926 core tests, 218 app tests and 94
