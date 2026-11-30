@@ -1032,12 +1032,13 @@ Next, in the owner's order (settled later on 30 November):
    and stay on. No switch for this exists yet. Open with the owner: whether
    the pause covers this home only, every home on the test site, or every
    home. Its removal stays stage 5, after stages 3 and 4 are verified.
-2. Then the group of temperature sources. Still open with the owner: that
-   coarse sources only watch and fine sources measure; that a source counts
-   from when it was added unless an earlier date is given; the tolerance at
-   which a source is called stuck or disturbed, which needs the second
-   sensors' hourly statistics. The group's spec is not complete: see the open
-   points in room sensor inputs.
+2. Then the group of temperature sources. Agreed by the owner on 30 November
+   (evening), on the condition that it works: the finest healthy sources form
+   the room's temperature and coarser ones watch and stand in, and no reading
+   is sent while two sources disagree and neither is stuck. Still open: that a
+   source counts from when it was added unless an earlier date is given; the
+   tolerance at which a source is called stuck or disturbed; the step that
+   separates fine from coarse. See "Before any code" in room sensor inputs.
 3. Then measure the model again with the same walk-forward review, and only
    then consider the offline test of a second heat store.
 
