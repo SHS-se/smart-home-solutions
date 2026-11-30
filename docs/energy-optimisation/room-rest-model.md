@@ -1019,8 +1019,7 @@ Next, in the owner's order (settled later on 30 November):
    website derives its dated assignments from the list and keeps the read-time
    alignment. The website's side is built and on `dev`: it changes nothing
    until an app sends a list, and a change then has only the days from it read
-   again. The app's side, on `main`, which the owner allowed and deploys
-   himself, is not built. The hand-entered assignment for the one exchange in
+   again. The app's side is built and on `main`; the owner deploys it. The hand-entered assignment for the one exchange in
    the history is to be removed by the list and the exchange entered again
    through the app as the acceptance test; that section also records that a
    thermometer's first hour after a move is still settling, which is open.

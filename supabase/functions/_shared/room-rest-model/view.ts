@@ -72,7 +72,7 @@ export interface RoomRestView {
   history?: RoomRestSync;
   /** Each exchange of the room's thermometer in the history, oldest first, and the
    * shift applied to earlier readings for it; absent when there was none. */
-  thermometers?: { at: string; offset_c: number | null }[];
+  thermometers?: { at: string; offset_c: number | null; settling_hours?: number }[];
 }
 
 /** Compact hourly history, for analysis outside the model. */
@@ -156,7 +156,8 @@ export function roomRestViewFromSeries(recorded: HourlyRoomSeries, options: Room
     to_at: count ? at(series.start_hour + count) : null, hours: { total: count, usable, unmoving: removed, assumed_heating: directed.assumed }, peers,
     omitted_peers: all.peers.filter(key => !peers.includes(key)),
     peer_coverage: coverage.map(peer => ({ key: peer.key, share: round(peer.share, 2) })), model: null, numbers: null, now: null, check: null,
-    ...(options.thermometers?.length ? { thermometers: options.thermometers.map(change => ({ at: at(change.hour), offset_c: change.offset_c })) } : {}) };
+    ...(options.thermometers?.length ? { thermometers: options.thermometers.map(change => ({ at: at(change.hour), offset_c: change.offset_c,
+      ...(change.settling_hours ? { settling_hours: change.settling_hours } : {}) })) } : {}) };
   const model = fitRoomRest(series, options);
   if (!model) return view;
   const lift = steadyLiftCPerKw(model), sunny = sunWarms(model), sun = hourlySunWarming(series, model, options.location);

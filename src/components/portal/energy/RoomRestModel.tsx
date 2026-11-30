@@ -113,6 +113,8 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
             `The room's thermometer was exchanged on ${on}. Its difference from the old one could not be measured, so earlier readings are unchanged.`)
           : t(`Rummets termometer byttes ${on}. Den nya visar ${number(Math.abs(change.offset_c), 1)} °C ${change.offset_c < 0 ? 'lägre' : 'högre'} än den gamla, så äldre mätvärden har flyttats lika mycket.`,
             `The room's thermometer was exchanged on ${on}. The new one reads ${number(Math.abs(change.offset_c), 1)} °C ${change.offset_c < 0 ? 'lower' : 'higher'} than the old one, so earlier readings are shifted by the same amount.`)}
+        {(change.settling_hours ?? 0) > 0 && <> {t('Dess första timme i rummet används inte: den hade ännu inte nått rummets temperatur.',
+          'Its first hour in the room is not used: it had not yet reached the room\'s temperature.')}</>}
       </p>;
     })}
     <div className="space-y-2">

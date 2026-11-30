@@ -69,3 +69,24 @@ Deno.test("readings missing at the exchange, a hole before it and a short histor
   // An exchange in the second hour of the history has no earlier days at all.
   assert(alignThermometers(exchanged(whole, 1, 0.9), [whole.start_hour + 1]).thermometers[0].offset_c !== null);
 });
+
+Deno.test("a thermometer still reaching the room's temperature has its first hour left out and the step measured after it", () => {
+  const whole = room(), at = 30 * 24 + 21;
+  // Carried in from somewhere colder: half a degree short in its first hour, then steady 0.9 °C below the old one.
+  const settling = exchanged(whole, at, 0.9);
+  settling.room_c[at] -= 0.5;
+  const read = alignThermometers(settling, [whole.start_hour + at]);
+  assertEquals(read.thermometers[0].settling_hours, 1);
+  assert(Math.abs(read.thermometers[0].offset_c! + 0.9) < 0.2, `offset ${read.thermometers[0].offset_c}`);
+  assert(Number.isNaN(read.series.room_c[at]), "the settling hour is not a reading of the room");
+  assert(worst(read.series.room_c, whole.room_c) < 0.2);
+  // One that was already at the room's temperature keeps its first hour.
+  const steady = alignThermometers(exchanged(whole, at, 0.9), [whole.start_hour + at]);
+  assertEquals("settling_hours" in steady.thermometers[0], false);
+  assert(!Number.isNaN(steady.series.room_c[at]));
+  // With a missing hour already between the two thermometers nothing more is left out.
+  const apart = exchanged(whole, at, 0.9);
+  apart.room_c[at] = NaN;
+  apart.room_c[at + 1] -= 0.5;
+  assertEquals("settling_hours" in alignThermometers(apart, [whole.start_hour + at]).thermometers[0], false);
+});

@@ -20,6 +20,8 @@ export interface ThermometerChange {
   /** New minus old at the exchange, °C, applied to every earlier reading.
    * Null when it could not be measured; earlier readings are then left as they were. */
   offset_c: number | null;
+  /** Hours after the exchange left out because the new thermometer was still settling. Absent when none. */
+  settling_hours?: number;
 }
 
 /** The last old reading and the first new one must be this close for the step to be the instruments'. */
@@ -27,6 +29,8 @@ export const EXCHANGE_GAP_HOURS = 3;
 /** Two thermometers in one room have not been seen further apart than this; a
  * larger step says the new one is somewhere else, which no shift repairs. */
 export const EXCHANGE_LIMIT_C = 5;
+/** A new thermometer's first hour is still settling when its change to the next hour is this far from what the room does. */
+export const SETTLING_C = 0.3;
 /** Earlier days used for what the room usually does over the same hours. */
 const USUAL_DAYS = 7;
 const USUAL_DAYS_NEEDED = 3;
@@ -79,26 +83,58 @@ function ownChange(room: Float64Array, before: number, after: number, lower: num
 }
 
 /**
+ * Whether the new thermometer's first hour, at `first`, is still reaching the
+ * room's temperature. A sensor carried in from somewhere colder or warmer reads
+ * between the two places for a while, so its first hour is not a reading of
+ * the room and would be taken for part of the difference between the
+ * instruments. It shows as a change from its first hour to its second that
+ * the room does not make: compared with the same hours on earlier days, or,
+ * without those, with its own next hour. When neither is known the hour stays.
+ */
+function stillSettling(room: Float64Array, first: number, lower: number, upper: number): boolean {
+  const second = first + 1, third = first + 2;
+  if (second >= upper || Number.isNaN(room[second])) return false;
+  let usual = 0, days = 0;
+  for (let day = 1; day <= USUAL_DAYS; day++) {
+    const x = first - 24 * day, y = second - 24 * day;
+    if (x < lower || Number.isNaN(room[x]) || Number.isNaN(room[y])) continue;
+    usual += room[y] - room[x];
+    days++;
+  }
+  const expected = days >= USUAL_DAYS_NEEDED ? usual / days : third < upper && !Number.isNaN(room[third]) ? room[third] - room[second] : null;
+  return expected !== null && Math.abs(room[second] - room[first] - expected) > SETTLING_C;
+}
+
+/**
  * Put every reading in the frame of the newest thermometer. `changeHours` are
  * the first hours read by each new thermometer, in hours since the Unix epoch.
  * An exchange whose step cannot be measured is reported with a null offset and
- * shifts nothing.
+ * shifts nothing. A first hour in which the new thermometer was still settling
+ * is left out of the readings, and the step is measured to the hour after it.
  */
 export function alignThermometers(series: HourlyRoomSeries, changeHours: readonly number[]): { series: HourlyRoomSeries; thermometers: ThermometerChange[] } {
   const count = series.room_c.length, room = series.room_c;
   const at = [...new Set(changeHours)].filter(Number.isSafeInteger).map(hour => hour - series.start_hour)
     .filter(t => t > 0 && t < count).sort((a, b) => a - b);
   if (!at.length) return { series, thermometers: [] };
+  const settling: number[] = [];
   const offsets = at.map((t, k): number | null => {
-    const from = k ? at[k - 1] : 0;
+    const from = k ? at[k - 1] : 0, upper = at[k + 1] ?? count;
     let before = t - 1, after = t;
     while (before >= from && Number.isNaN(room[before])) before--;
-    while (after < count && after < (at[k + 1] ?? count) && Number.isNaN(room[after])) after++;
-    if (before < from || after >= (at[k + 1] ?? count) || after - before > EXCHANGE_GAP_HOURS) return null;
-    const offset = room[after] - room[before] - ownChange(room, before, after, from, at[k + 1] ?? count);
+    while (after < upper && Number.isNaN(room[after])) after++;
+    if (before < from || after >= upper) return null;
+    // Read straight after the old thermometer's last hour, the new one may not have reached the room's temperature yet.
+    if (after === before + 1 && stillSettling(room, after, from, upper)) {
+      settling.push(after);
+      after++;
+    }
+    if (after - before > EXCHANGE_GAP_HOURS) return null;
+    const offset = room[after] - room[before] - ownChange(room, before, after, from, upper);
     return Math.abs(offset) <= EXCHANGE_LIMIT_C ? offset : null;
   });
   const aligned = Float64Array.from(room);
+  for (const t of settling) aligned[t] = NaN;
   // From the newest exchange backwards, each earlier stretch carries every later offset.
   let shift = 0;
   for (let k = at.length - 1; k >= 0; k--) {
@@ -106,7 +142,8 @@ export function alignThermometers(series: HourlyRoomSeries, changeHours: readonl
     if (shift !== 0) for (let t = k ? at[k - 1] : 0; t < at[k]; t++) aligned[t] += shift;
   }
   return { series: { ...series, room_c: aligned },
-    thermometers: at.map((t, k) => ({ hour: series.start_hour + t, offset_c: offsets[k] === null ? null : Math.round(offsets[k]! * 100) / 100 })) };
+    thermometers: at.map((t, k) => ({ hour: series.start_hour + t, offset_c: offsets[k] === null ? null : Math.round(offsets[k]! * 100) / 100,
+      ...(settling.includes(t) ? { settling_hours: 1 } : {}) })) };
 }
 
 /**
