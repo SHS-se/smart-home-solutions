@@ -220,6 +220,20 @@ Rules:
 The past is filled in by the stored days being reduced again, which every room
 does once on its next view.
 
+On the test site, 30 November: all twelve modelled rooms have been reduced
+again with nothing pending and none failed. One exchange is in the stored
+history, the bedroom's on 9 November, read as −0.89 °C; no other room reports
+one. That room's check for the fortnight to 29 November went from 0.51 °C
+(worse than "unchanged") to 0.29 °C (better than "unchanged", 0.38), and its
+electricity from 18 kWh under on 30 to 7 under.
+
+Across the whole walk-forward review the change is small, as one exchange in
+one room must be: 2,296 to 2,291 kWh of absolute error, 11.9 to 11.7 % in the
+rooms that heat. In that bedroom the fortnight after the exchange goes from
+−18 to −5 kWh and the fortnight containing it from +3 to +10: the step had
+been hiding part of that fortnight's error. The repair matters for the
+forecast the room gets now, not for the year's score.
+
 ### What the app sends
 
 Superseded on 30 November. The text that stood here described a primary sensor
