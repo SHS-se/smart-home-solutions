@@ -19,6 +19,7 @@ Deno.test("the room history archive lists only days whose evidence changed, per 
     await db.exec(await Deno.readTextFile(new URL("../supabase/migrations/20261129150000_room_rest_hourly_archive.sql", import.meta.url)));
     await db.exec(await Deno.readTextFile(new URL("../supabase/migrations/20261129160000_room_rest_change_listing.sql", import.meta.url)));
     await db.exec(await Deno.readTextFile(new URL("../supabase/migrations/20261129200000_room_rest_undirected_power.sql", import.meta.url)));
+    await db.exec(await Deno.readTextFile(new URL("../supabase/migrations/20261130100000_room_rest_thermometer.sql", import.meta.url)));
     const home = "00000000-0000-4000-8000-000000000001", customer = "00000000-0000-4000-8000-000000000002";
     const other = "00000000-0000-4000-8000-000000000003", otherCustomer = "00000000-0000-4000-8000-000000000004";
     await db.query("INSERT INTO homes VALUES ($1,$2),($3,$4)", [home, customer, other, otherCustomer]);
@@ -67,6 +68,11 @@ Deno.test("the room history archive lists only days whose evidence changed, per 
       "SELECT d.undirected_kw AS undirected, a.reduction FROM energy_room_rest_days d JOIN energy_room_rest_archives a USING (home_id, room_key)");
     assertEquals(older.rows, [{ undirected: null, reduction: 1 }]);
     await db.exec(`UPDATE energy_room_rest_days SET undirected_kw = ${hours}`);
+    // The thermometer of a day: stored days predate it and say nothing; it is a short digest prefix and an hour after midnight.
+    assertEquals((await db.query("SELECT source, source_hour FROM energy_room_rest_days")).rows, [{ source: null, source_hour: null }]);
+    await db.exec("UPDATE energy_room_rest_days SET source = 'a1b2c3d4', source_hour = 11");
+    await assertRejects(() => db.exec("UPDATE energy_room_rest_days SET source = 'Living room'"), Error, "check");
+    await assertRejects(() => db.exec("UPDATE energy_room_rest_days SET source_hour = 0"), Error, "check");
     await assertRejects(() => db.exec("UPDATE energy_room_rest_days SET undirected_kw = ARRAY[1]::real[]"), Error, "check");
 
     for (const role of ["authenticated", "anon"]) {

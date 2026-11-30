@@ -22,6 +22,8 @@ export interface RoomRestRow {
   /** Mean global irradiance on the horizontal, W/m². Absent or null when unknown. */
   solar_w_m2?: number | null;
   peer_c?: Record<string, number | null>;
+  /** The thermometer `room_c` was read from, as its source key. Absent or null when not known. */
+  source?: string | null;
 }
 
 /** NaN marks a missing hour in every array. */

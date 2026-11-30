@@ -1,6 +1,9 @@
 # Room sensor inputs: backup thermometer and humidity
 
-Owner requirements, 29 November 2026. Decided the same day (see "Decisions"); not built. This spans the SHS app
+Owner requirements, 29 November 2026. Decided the same day (see "Decisions").
+Built on 30 November: an exchanged thermometer is aligned when the website
+reads a room's history (see "An exchanged thermometer"). Not built: the group
+of sources and the humidity sensor, which are app work. This spans the SHS app
 (`shs-ha-integration`), the upload contract and the room model, and must be
 planned against the app repository's own `AGENTS.md` before any change there.
 
@@ -128,53 +131,145 @@ as long as it still reports, and a replacement with no overlap at all is sent
 as a new reference so the model can treat the step as a change of instrument
 and not of the room.
 
-### Knowing which instrument a reading came from (proposed, not decided)
+### Knowing which instrument a reading came from
 
 Raised by the owner on 29 November: the app could remember what was entered so
 an exchange is known, but then a wrong entry is recorded as faithfully as a
-right one, and nothing says which is which.
+right one, and nothing says which is which. The owner accepted the four points
+below on 30 November, with one condition: keep the data compact, no new
+identifier on every reading, and fill in the past.
 
-Proposed answer: do not judge an entry against another entry. Judge each
-sensor against the room's own heater, whose meter is the one thing known to be
-in the room.
+What already existed, found on 30 November when the two repositories were read
+for this work:
 
-1. **Readings carry their instrument.** The app records which Home Assistant
-   entity and device a room's reading came from and since when, and sends a
-   change of instrument with the history. Nothing is overwritten, so a wrong
-   entry can be withdrawn later with the hours it produced.
-2. **An exchange needs no correction, only a marker.** A steady offset `b` in
-   a room's thermometer adds `b` times the room's return rate to the constant
-   term and changes nothing else. One constant per instrument absorbs an
-   exchange exactly without knowing the offset or which sensor is right.
+- **Every native reading already names its thermometer.** The app sends
+  `source_key`, a digest of the Home Assistant entity, with each observation,
+  and the website stores it. Nothing new is needed per reading.
+- **Dated assignments already exist.** The website keeps, per room, which
+  entity served it between which dates (`energy_heating_history_sources`), and
+  the app replays those dates from the right entity. That is why a room whose
+  thermometer was exchanged in November still has its earlier history from the
+  earlier thermometer. The rows are entered by hand in the database; nothing
+  creates one when a setting changes.
+
+The four points and where each stands:
+
+1. **Readings carry their instrument.** Already true on the wire and in the raw
+   observations. The room's stored hourly history now keeps it too: eight
+   characters per room and day, and an hour of the day only on a day when the
+   thermometer changed. Built. Still to do: the app writing the dated
+   assignment itself when the room's thermometer is changed in its settings,
+   so no row is entered by hand.
+2. **An exchange needs no correction by the owner, only the marker.** Built,
+   see "An exchanged thermometer" below.
 3. **A sensor is accepted when it answers the room's heater.** A sensor in the
    room warms when the heater runs. One that does not, or that follows the
    outdoor temperature, is shown beside the room as a warning with one
    question, and its hours are left out while the room keeps the model it had.
+   Not built. Until it is, a step of more than 5 °C at an exchange is not
+   treated as a difference between two thermometers in one room and shifts
+   nothing.
 4. **A sensor moved without a change in settings** shows as a step against the
    room's neighbours and against its own heater response. The same warning
-   asks; the model does not decide silently.
+   asks; the model does not decide silently. Not built.
+
+### An exchanged thermometer (built, website, 30 November)
+
+Decision: the history is shifted, the model is not changed. The first design
+gave the fit one constant per instrument. Both were tried on the stored history
+of the bedroom whose thermometer was exchanged on 9 November, for the fortnight
+that followed:
+
+| | Electricity, model minus meter | Day-ahead forecast |
+|---|---|---|
+| As stored | −18 kWh on 30 | 0.51 °C, worse than "unchanged" (0.44) |
+| One constant per instrument | −8 kWh | 0.31 °C |
+| Earlier readings shifted by the step | −5 kWh | 0.29 °C |
+
+The shift is at least as good, adds nothing to the model, and leaves a new
+thermometer usable from its first hour, where a new constant would start with
+no readings behind it.
+
+How: a room cannot move far in an hour, so the step from the old thermometer's
+last hour to the new one's first, less what the room itself did over that
+hour, is the difference between the two. What the room itself did is taken by
+whichever of four rules was closest for the same hours on the seven days
+before: the same hours on earlier days, the hour before carried forward, the
+hour after carried back, or the mean of those two. Checked by adding a known
+0.9 °C at 17,935 random hours of the home's stored history: read back to
+within 0.07 °C at the median, 0.31 °C nine times in ten and 0.93 °C in the
+worst hundredth. Comparing several hours each side was tried and is worse (two
+hours each side: 0.49 °C nine times in ten; six hours: 0.80). On the real
+exchange it reads −0.89 °C; Home Assistant's statistics for the two sensors
+show about 0.9 °C on every day since.
+
+Rules:
+
+- The shift is applied when the history is read, to every earlier hour. The
+  stored hours stay as measured, so a better rule later needs no migration.
+- An hour read partly by each thermometer is a reading of neither and is not
+  stored.
+- When the old thermometer's last reading and the new one's first are more than
+  three hours apart, or the step is more than 5 °C, nothing is shifted and the
+  Model tab says the difference could not be measured.
+- The Model tab says when the thermometer was exchanged and by how much the
+  earlier readings were shifted.
+- Limit: a connected room's thermometer being exchanged is not aligned in its
+  neighbours' histories. No such case is in the stored history.
+
+The past is filled in by the stored days being reduced again, which every room
+does once on its next view.
 
 ### What the app sends
 
-The room keeps one identity. Readings resolved from the backup are sent as the
-room's temperature under the room's existing source key, so the website's
-source rules need no change and never see two sensors. Two optional fields per
-observation:
+Superseded on 30 November. The text that stood here described a primary sensor
+with one backup and a `room_temperature_origin` field; the owner rejected that
+design the evening it was written.
 
-- `room_temperature_origin`: `"backup"` when the interval came from the backup
-  sensor; absent otherwise.
-- `room_humidity_pct`: the interval's mean relative humidity; absent when the
-  room has no humidity sensor.
+For the group of sources the wire does not change. The app resolves the group
+and sends one room temperature under the room's existing `source_key`, which
+stays the digest of the room's own "Room temperature" sensor. The website
+never sees the other sources. The room's entry in the home's thermometer
+readings, which is what a neighbouring room sees, carries the resolved value
+in the same way. Adding or removing a source changes the capture's identity,
+so the app sends its retained history again once by the mechanism it already
+has, and a dead stretch that another source recorded is rebuilt.
 
-The room's entry in the home's thermometer readings, which is what a
-neighbouring room sees, carries the resolved value in the same way.
+Humidity, when it is built: `room_humidity_pct`, the interval's mean relative
+humidity, absent when the room has no humidity sensor. The website's parser
+ignores fields it does not know, so the app can send it before the website
+stores it.
 
-The website's parser ignores fields it does not know, so the app can send them
-before the website stores them, and history and app versions without them read
-as primary and no humidity. Following the heat pump peaks, the website stores
-them in their own table, apart from the room evidence, so they never advance
-the existing learner's clock; the room archive's change listing reads that
-table's own clock.
+### The group of sources: what is settled and what is not
+
+Settled on 30 November from what the two repositories already do. Each can be
+changed by the owner before the app work starts.
+
+- **Setting.** The room keeps its "Room temperature" sensor. One new optional
+  setting, a list: "More thermometers in this room".
+- **A source counts from when it was added.** A thermometer added to a room
+  today may have been somewhere else last month, as one was in this home. So
+  its readings are used from the time it was added, unless the owner gives an
+  earlier "in this room since" date. The wrong default the other way would
+  bring another place's temperatures into the room's past.
+- **Coarse sources watch, fine sources measure.** Most second thermometers in
+  the home are smoke alarms that report once an hour or on a 1 °C change. On a
+  measured day one stayed within 0.55 °C of the room's thermometer nine times
+  in ten and 1.0 °C at worst, during heating. Averaged in, it would add that to
+  the room's temperature exactly when the heater's effect is being measured.
+  So a source that reports coarsely checks the others and stands in when no
+  fine one is healthy, and does not enter the value while a fine one is.
+  Fine sources are combined: the mean of two, the median of three or more,
+  each with its steady offset removed.
+- **Offsets.** The median difference over the trailing seven days of hours in
+  which both sources were healthy, recomputed from Recorder statistics in each
+  capture so that replaying history gives the same answer. Fewer than 24 such
+  hours: the source only watches.
+
+Not settled, and needing a measurement before any code: the tolerance at which
+a fine source is called stuck or disturbed, on more than the one day and one
+pair checked so far. The home's second sensors have a year of hourly
+statistics; an export of them decides it.
 
 ### What counts as a humidity jump
 
@@ -200,12 +295,11 @@ humid is not excluded wholesale.
 
 ### App work, in order
 
-1. Two optional room settings under "Add a setting", each with helper text:
-   backup temperature sensor, and humidity sensor ("only where heat and
-   moisture arrive together, such as a bathroom or a pool room").
-2. Resolve primary against backup in the heating history capture and in the
-   live room temperature, by the rule above.
-3. Send the two fields. Bump the manifest and, since the core changes, the app
-   version.
+1. The list setting "More thermometers in this room" with its "in this room
+   since" date, and the humidity sensor setting, each with helper text.
+2. Resolve the group in the heating history capture and in the live room
+   temperature, by the rules above.
+3. Write the dated assignment when a room's own thermometer is changed.
+4. Bump the manifest and, since the core changes, the app version.
 
 This publishes to the running home on push, so it is the owner's to start.

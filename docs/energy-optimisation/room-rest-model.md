@@ -663,7 +663,7 @@ been traced to it.
 | A heat pump warming the room beside it | 38–73 kWh a winter fortnight in one room, 12–33 in another in autumn | Those rooms' forecasts miss the warm-up, and a plan cannot know that running the heat pump warms the neighbour | Not built: these rooms are 4 % of the heating |
 | The check floored each room at zero | Turned three fortnights from under to over | None. Only the scoreboard | To fix in the check |
 | The pool heated in the cold season from September | 46–92 kWh a fortnight over, September and October | The model expected last winter's house; caught up by mid-November on its own | Nothing to do: no connection improves it |
-| A room's thermometer exchanged for one reading 0.9 °C lower | 18 kWh under in one fortnight | The room appears to have cooled; fades over about six weeks | Instrument change to be marked, see room sensor inputs |
+| A room's thermometer exchanged for one reading 0.9 °C lower | 18 kWh under in one fortnight | The room appears to have cooled; fades over about six weeks | Done 30 November: earlier readings are shifted by the measured step, see room sensor inputs |
 | Thermometers that stopped moving | A room with no usable fit | None now: the readings are left out | Done |
 | Heat pump direction not recorded before 19 October 2026 | Most of two rooms' heated hours missing | None now: counted as heating outside summer | Done |
 | A fixed place that in fact warms with the season | 22–122 kWh in one room, May to early July, when the meters read near zero | Mild-season forecasts in rooms beside unmeasured spaces | Waits for the unheated rooms to be connected |
@@ -854,6 +854,23 @@ on the strength of the whole-home table again. What stands between this model
 and controlling heating is item 3, and no remedy is proposed here: a second
 heat store is the kind of addition that failed before, so it has to be shown
 to win on these same scores, offline, before it is written.
+
+**Scoring the check without the days a heater was off (30 November).** Asked
+by the owner before the check is changed: what does it do to the numbers? The
+electricity figures are shown on the Model tab and nowhere else; the fit and
+the planner do not read them, so the model is the same either way. Counting
+only the days on which the room's heater used 0.1 kWh or more keeps 5,690 of
+the 5,698 kWh on the meters and half of the room-days:
+
+| Days scored | Absolute error, kWh | Signed, kWh | Fortnights with the home over |
+|---|---|---|---|
+| Every day, as now | 2,296 | +1,017 | 19 of 23 |
+| Days the heater ran | 1,005 | +140 | 7 of 23 |
+
+The 1,561 days left out hold 8 kWh of metered electricity, which the check
+prices at 885 kWh, 603 of it in one bedroom. Those days are not hidden by the
+change: the day-ahead forecast error scores them in degrees, which is what
+they are. Recommended; not changed until the owner says so.
 
 ## Thermometers that do not move
 

@@ -73,6 +73,16 @@ export async function readConnectedRoomPlanningRows(
   return qualifyProbeFreshness(raw, peerKeys).rows.map(thermalQuarter);
 }
 
+/** The same rows with the thermometer each room reading came from, for the
+ * stored hourly history. Planning does not need it and keeps the reader above. */
+export async function readConnectedRoomSourceRows(
+  // deno-lint-ignore no-explicit-any
+  db: any, homeId: string, customerId: string, roomKey: string, from: string, to: string, peerKeys: readonly string[],
+): Promise<(RoomMeanQuarter & { source_key?: string | null })[]> {
+  const raw = await readRoomQuarters(db, homeId, customerId, roomKey, from, to, true);
+  return qualifyProbeFreshness(raw, peerKeys).rows.map(row => ({ ...thermalQuarter(row), source_key: row.temperature_source_key ?? null }));
+}
+
 export function nativeRoomReadWindows(from: string, to: string): [string, string][] {
   const hour = HOUR_MS, finish = Date.parse(to), windows: [string, string][] = [];
   let start = Date.parse(from);

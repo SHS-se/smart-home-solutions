@@ -7,9 +7,10 @@
  * view reads a few hundred small rows instead of the raw history.
  * See docs/energy-optimisation/room-rest-model.md, "Stored hourly history".
  */
-import { readConnectedRoomPlanningRows } from "../device-model-learning/room.ts";
+import { readConnectedRoomSourceRows } from "../device-model-learning/room.ts";
 import { roomHeatingDirectionKnown } from "../planner/models/room/observation.ts";
 import { emptyHourlySeries, hourlyRoomSeries, type HourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
+import { alignThermometers, type ThermometerChange } from "./thermometers.ts";
 import type { RoomRestSync } from "./view.ts";
 
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
@@ -23,7 +24,9 @@ export const SYNC_DAYS = 90;
  * committed late by a slow statement is not missed. */
 const CLOCK_OVERLAP_MS = 5 * 60_000;
 /** Raised when the stored days gain or change a field, so that every room's days are reduced again. */
-export const ARCHIVE_REDUCTION = 2;
+export const ARCHIVE_REDUCTION = 3;
+/** Characters of a thermometer's source key kept with each day: enough to tell one room's thermometers apart. */
+const SOURCE_TAG = 8;
 /** A home with no native readings at all starts this far back, as the view did before the archive. */
 const UNDATED_HISTORY_DAYS = 90;
 
@@ -42,18 +45,68 @@ export interface RoomRestDay {
   undirected_kw?: (number | null)[] | null;
   solar_w_m2: (number | null)[];
   peer_c: Record<string, (number | null)[]>;
+  /** The thermometer the room was read from at the end of the day, as the first
+   * characters of its source key. Null when not known; absent in days stored before it was kept. */
+  source?: string | null;
+  /** The first hour of the day read from `source` when an earlier hour of the
+   * day was read from another thermometer; null on every other day. */
+  source_hour?: number | null;
 }
 
 /** Electricity counts as heating only when the meter and the heating direction are both known. */
 export const roomRestRow = (row: { start_ms: number; duration_s?: number; room_c: number | null; outdoor_c: number | null;
   heat_w: number | null; cooling: boolean | null; operation_fact?: string; solar_w_per_m2?: number | null;
-  peer_c?: Record<string, number | null> }): RoomRestRow => ({
+  peer_c?: Record<string, number | null>; source_key?: string | null }): RoomRestRow => ({
   start_ms: row.start_ms, duration_s: row.duration_s ?? 900, room_c: row.room_c, outdoor_c: row.outdoor_c,
   heat_w: typeof row.heat_w === "number" && Number.isFinite(row.heat_w) && row.heat_w >= 0 && roomHeatingDirectionKnown(row) ? row.heat_w : null,
   undirected_w: typeof row.heat_w === "number" && Number.isFinite(row.heat_w) && row.heat_w >= 0 && row.cooling !== true ? row.heat_w : null,
   solar_w_m2: row.solar_w_per_m2 ?? null,
   ...(row.peer_c ? { peer_c: row.peer_c } : {}),
+  ...(typeof row.source_key === "string" && row.source_key ? { source: row.source_key } : {}),
 });
+
+/**
+ * Which thermometer each day's room readings came from. An hour read from two
+ * thermometers is a reading of neither and is listed in `mixed`, to be left
+ * out of the stored day.
+ */
+export function daySources(rows: readonly RoomRestRow[], fromDay: number, toDay: number): { source: string | null; source_hour: number | null; mixed: number[] }[] {
+  const byHour = new Map<number, string>();
+  for (const row of rows) {
+    // A source key is a hexadecimal digest; anything else is not a thermometer's name and is not kept.
+    if (typeof row.source !== "string" || !/^[0-9a-f]{8,64}$/.test(row.source) || typeof row.room_c !== "number" || !Number.isFinite(row.room_c) || !Number.isFinite(row.start_ms)) continue;
+    const hour = Math.floor(row.start_ms / HOUR_MS), tag = row.source.slice(0, SOURCE_TAG), seen = byHour.get(hour);
+    byHour.set(hour, seen === undefined || seen === tag ? tag : "");
+  }
+  const out: { source: string | null; source_hour: number | null; mixed: number[] }[] = [];
+  for (let day = fromDay; day <= toDay; day++) {
+    const hours = Array.from({ length: 24 }, (_, hour) => byHour.get(day * 24 + hour));
+    const mixed = hours.flatMap((tag, hour) => tag === "" ? [hour] : []);
+    let source: string | null = null, since = 0, earlier = false;
+    for (let hour = 0; hour < 24; hour++) {
+      const tag = hours[hour];
+      if (tag === undefined) continue;
+      if (tag === "") { source = null; earlier = true; continue; }
+      if (tag !== source) { if (source !== null) earlier = true; source = tag; since = hour; }
+    }
+    out.push({ source, source_hour: source !== null && earlier ? since : null, mixed });
+  }
+  return out;
+}
+
+/** The first hour read by each new thermometer, in hours since the Unix epoch, from the stored days. */
+export function thermometerChangeHours(days: readonly RoomRestDay[]): number[] {
+  const out: number[] = [];
+  let current: string | null = null;
+  for (const row of [...days].filter(row => Number.isSafeInteger(row.day)).sort((a, b) => a.day - b.day)) {
+    if (typeof row.source !== "string" || !row.source) continue;
+    const hour = row.source_hour;
+    if (typeof hour === "number" && Number.isInteger(hour) && hour > 0 && hour < 24) out.push(row.day * 24 + hour);
+    else if (current !== null && row.source !== current) out.push(row.day * 24);
+    current = row.source;
+  }
+  return out;
+}
 
 /** The newest waiting days first, as runs of consecutive days, within `budgetDays`. */
 export function nextArchiveRuns(pending: readonly number[], budgetDays: number): { runs: [from: number, to: number][]; rest: number[] } {
@@ -124,21 +177,27 @@ const dayOf = (iso: string) => Math.floor(Date.parse(`${iso}T00:00:00Z`) / DAY_M
 const isoDay = (day: number) => new Date(day * DAY_MS).toISOString().slice(0, 10);
 const samePeers = (a: readonly string[], b: readonly string[]) => a.length === b.length && [...a].sort().join("\u0000") === [...b].sort().join("\u0000");
 
-/** The room's stored hourly history, oldest first. */
-export async function readRoomRestArchive(
+/** The room's stored hourly history, oldest first, in the frame of the thermometer it has now. */
+export const readRoomRestArchive = async (
   // deno-lint-ignore no-explicit-any
   service: any, homeId: string, roomKey: string, peers: readonly string[],
-): Promise<HourlyRoomSeries> {
+): Promise<HourlyRoomSeries> => (await readRoomRestHistory(service, homeId, roomKey, peers)).series;
+
+/** The same history with each exchange of the room's thermometer and the shift applied for it. */
+export async function readRoomRestHistory(
+  // deno-lint-ignore no-explicit-any
+  service: any, homeId: string, roomKey: string, peers: readonly string[],
+): Promise<{ series: HourlyRoomSeries; thermometers: ThermometerChange[] }> {
   const days: RoomRestDay[] = [];
   for (let from = 0;; from += 1000) {
     const { data, error } = await service.from("energy_room_rest_days")
-      .select("day,room_c,outdoor_c,heater_kw,undirected_kw,solar_w_m2,peer_c").eq("home_id", homeId).eq("room_key", roomKey)
+      .select("day,room_c,outdoor_c,heater_kw,undirected_kw,solar_w_m2,peer_c,source,source_hour").eq("home_id", homeId).eq("room_key", roomKey)
       .order("day").range(from, from + 999);
     if (error) throw new Error(`energy_room_rest_days: ${error.message}`);
     for (const row of data ?? []) days.push({ ...row, day: dayOf(row.day) });
     if ((data?.length ?? 0) < 1000) break;
   }
-  return seriesFromArchiveDays(days, peers);
+  return alignThermometers(seriesFromArchiveDays(days, peers), thermometerChangeHours(days));
 }
 
 /**
@@ -151,7 +210,7 @@ export async function readRoomRestArchive(
 export async function syncRoomRestArchive(
   // deno-lint-ignore no-explicit-any
   service: any, homeId: string, customerId: string, roomKey: string, peers: readonly string[], budgetDays: number, nowMs = Date.now(),
-  read: typeof readConnectedRoomPlanningRows = readConnectedRoomPlanningRows,
+  read: typeof readConnectedRoomSourceRows = readConnectedRoomSourceRows,
 ): Promise<RoomRestSync> {
   const stored = await service.from("energy_room_rest_archives").select("peers,evidence_at,policy_at,pending_days,reduction")
     .eq("home_id", homeId).eq("room_key", roomKey).maybeSingle();
@@ -185,7 +244,10 @@ export async function syncRoomRestArchive(
     } catch (failure) {
       throw new RoomRestSyncError("read", failure instanceof Error ? failure.message : String(failure));
     }
-    const days = archiveDays(hourlyRoomSeries(rows.map(roomRestRow), peers), fromDay, toDay);
+    const native = rows.map(roomRestRow), sources = daySources(native, fromDay, toDay);
+    const days = archiveDays(hourlyRoomSeries(native, peers), fromDay, toDay).map((day, i) => ({ ...day,
+      room_c: day.room_c.map((value, hour) => sources[i].mixed.includes(hour) ? null : value),
+      source: sources[i].source, source_hour: sources[i].source_hour }));
     const { error } = await service.from("energy_room_rest_days").upsert(days.map(day => ({ ...day, day: isoDay(day.day),
       home_id: homeId, customer_id: customerId, room_key: roomKey, reduced_at: new Date(nowMs).toISOString() })), { onConflict: "home_id,room_key,day" });
     if (error) throw new RoomRestSyncError("store", `energy_room_rest_days: ${error.message}`);

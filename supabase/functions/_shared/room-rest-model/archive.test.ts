@@ -1,6 +1,6 @@
 // Every room below is SYNTHETIC (synthetic-room.fixture.ts); none is a measured household.
 import { assert, assertEquals, assertRejects } from "@std/assert";
-import { ARCHIVE_CONTEXT_DAYS, ARCHIVE_REDUCTION, archiveDays, nextArchiveRuns, readRoomRestArchive, RoomRestSyncError, seriesFromArchiveDays, syncRoomRestArchive, type RoomRestDay } from "./archive.ts";
+import { ARCHIVE_CONTEXT_DAYS, ARCHIVE_REDUCTION, archiveDays, daySources, nextArchiveRuns, readRoomRestArchive, readRoomRestHistory, RoomRestSyncError, seriesFromArchiveDays, syncRoomRestArchive, thermometerChangeHours, type RoomRestDay } from "./archive.ts";
 import { ROOM_REST_HALF_LIFE_DAYS, fitRoomRest } from "./fit.ts";
 import { hourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
 import { readRoomRestView } from "./read.ts";
@@ -47,7 +47,7 @@ function household(rows: RoomRestRow[], nowMs: number, native = true) {
     reads.push([from, to]);
     return Promise.resolve(rows.filter(row => row.start_ms >= Date.parse(from) && row.start_ms < Date.parse(to)).map(row => ({
       start_ms: row.start_ms, duration_s: 900 as const, room_c: row.room_c, outdoor_c: row.outdoor_c, house_c: null, peer_c: row.peer_c,
-      solar_w_per_m2: row.solar_w_m2 ?? null, heat_w: row.heat_w, cooling: false })));
+      solar_w_per_m2: row.solar_w_m2 ?? null, heat_w: row.heat_w, cooling: false, ...(row.source ? { source_key: row.source } : {}) })));
   };
   return { service, read, reads, days, state: () => state,
     /** A correction or a late arrival: the row changes and its clock advances by an hour. */
@@ -167,6 +167,44 @@ Deno.test("days stored by an older reduction are all reduced again, and now keep
   // A day stored without the field reads as unknown, not as zero.
   for (const day of home.days.values()) delete day.undirected_kw;
   assert((await readRoomRestArchive(home.service, HOME, ROOM, PEERS)).undirected_kw.every(Number.isNaN));
+});
+
+Deno.test("each stored day keeps its thermometer, and an exchange is aligned when the history is read", async () => {
+  const OLD = "a1".repeat(32), NEW = "b2".repeat(32);
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 30 }, START), whole = hourlyRoomSeries(rows, PEERS);
+  // Exchanged half-way through the eleventh hour of day 20 for a thermometer reading 0.9 °C lower.
+  const at = (20 * 24 + 10) * 4 + 2;
+  const recorded = rows.map((row, i) => ({ ...row, room_c: i < at ? row.room_c! + 0.9 : row.room_c, source: i < at ? OLD : NEW }));
+  const first = Math.floor(START / DAY_MS);
+  assertEquals(daySources(recorded, first + 19, first + 21), [{ source: OLD.slice(0, 8), source_hour: null, mixed: [] },
+    { source: NEW.slice(0, 8), source_hour: 11, mixed: [10] }, { source: NEW.slice(0, 8), source_hour: null, mixed: [] }]);
+  // A key that is not a digest is not a thermometer's name, and a reading without a temperature has no thermometer.
+  assertEquals(daySources([{ ...recorded[0], source: "living room" }, { ...recorded[1], room_c: null }], first, first), [{ source: null, source_hour: null, mixed: [] }]);
+
+  const now = START + 30 * DAY_MS + 3_600_000, home = household(recorded, now);
+  // In two pieces, newest first: the exchange is found whichever piece its day falls in.
+  await syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, 12, now, home.read);
+  await syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, 90, now, home.read);
+  const stored = [...home.days.values()] as unknown as (Omit<RoomRestDay, "day"> & { day: string })[];
+  assertEquals(stored.filter(day => day.source_hour !== null).map(day => [day.day, day.source_hour]), [["2025-11-21", 11]]);
+  const exchange = whole.start_hour + 20 * 24 + 11;
+  assertEquals(thermometerChangeHours(stored.map(day => ({ ...day, day: Math.floor(Date.parse(`${day.day}T00:00:00Z`) / DAY_MS) }))), [exchange]);
+  const { series, thermometers } = await readRoomRestHistory(home.service, HOME, ROOM, PEERS);
+  assertEquals(thermometers.map(change => change.hour), [exchange]);
+  assert(Math.abs(thermometers[0].offset_c! + 0.9) < 0.15, `offset ${thermometers[0].offset_c}`);
+  assert(Number.isNaN(series.room_c[20 * 24 + 10]), "the hour read by both thermometers is a reading of neither");
+  for (let t = 0; t < whole.room_c.length; t++) if (t !== 20 * 24 + 10 && !Number.isNaN(whole.room_c[t])) {
+    assert(Math.abs(series.room_c[t] - whole.room_c[t]) < 0.15, `hour ${t}`);
+  }
+  // An exchange at midnight is the first hour of its day; days stored before the thermometer was kept say nothing.
+  const midnight = [{ day: 5, source: "a1a1a1a1", source_hour: null }, { day: 6, source: "b2b2b2b2", source_hour: null }, { day: 7, source: null }, { day: 8 },
+    { day: 9, source: "b2b2b2b2" }] as unknown as RoomRestDay[];
+  assertEquals(thermometerChangeHours(midnight), [6 * 24]);
+  // The view reports it; the hourly export carries it beside the aligned readings.
+  const viewed = await readRoomRestView({ rpc: () => Promise.resolve({ data: null, error: null }) }, home.service, HOME, ROOM, "rest", now);
+  assert("rest" in viewed && viewed.rest.thermometers?.length === 1 && viewed.rest.thermometers[0].at === new Date(exchange * 3_600_000).toISOString());
+  const exported = await readRoomRestView({ rpc: () => Promise.resolve({ data: null, error: null }) }, home.service, HOME, ROOM, "rest-hours", now);
+  assert("hours" in exported && exported.hours.thermometers?.[0].hour === exchange);
 });
 
 Deno.test("a home with no native readings starts from the last ninety days", async () => {

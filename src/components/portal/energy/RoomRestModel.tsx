@@ -96,6 +96,16 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
       {t(`${view.hours.unmoving} timmar används inte: termometern visade exakt samma värde i minst 12 timmar i rad, så den mätte inte rummet.`,
         `${view.hours.unmoving} hours are not used: the thermometer showed exactly the same value for at least 12 hours in a row, so it was not measuring the room.`)}
     </p>}
+    {(view.thermometers ?? []).map(change => {
+      const on = new Date(change.at).toLocaleDateString(language, { day: 'numeric', month: 'short', year: 'numeric' });
+      return <p key={change.at} className="text-xs text-muted-foreground" data-testid="room-rest-thermometer">
+        {change.offset_c === null
+          ? t(`Rummets termometer byttes ${on}. Skillnaden mot den gamla kunde inte mätas, så äldre mätvärden är oförändrade.`,
+            `The room's thermometer was exchanged on ${on}. Its difference from the old one could not be measured, so earlier readings are unchanged.`)
+          : t(`Rummets termometer byttes ${on}. Den nya visar ${number(Math.abs(change.offset_c), 1)} °C ${change.offset_c < 0 ? 'lägre' : 'högre'} än den gamla, så äldre mätvärden har flyttats lika mycket.`,
+            `The room's thermometer was exchanged on ${on}. The new one reads ${number(Math.abs(change.offset_c), 1)} °C ${change.offset_c < 0 ? 'lower' : 'higher'} than the old one, so earlier readings are shifted by the same amount.`)}
+      </p>;
+    })}
     <div className="space-y-2">
       <h4 className="font-medium">{t('Stämmer modellen med vad som hände?', 'Does the model match what happened?')}</h4>
       {!check || check.forecast_error_c === null || check.unchanged_error_c === null

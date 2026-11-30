@@ -6,7 +6,7 @@
  * does not touch the accepted room models or planning. Missing readings are
  * ordinary input, and a failed sync still serves the stored history.
  */
-import { readRoomRestArchive, RoomRestSyncError, SYNC_DAYS, syncRoomRestArchive, VIEW_SYNC_DAYS } from "./archive.ts";
+import { readRoomRestHistory, RoomRestSyncError, SYNC_DAYS, syncRoomRestArchive, VIEW_SYNC_DAYS } from "./archive.ts";
 import { ROOM_REST_HALF_LIFE_DAYS } from "./fit.ts";
 import { roomRestHoursFromSeries, roomRestViewFromSeries, type RoomRestHours, type RoomRestSync, type RoomRestView } from "./view.ts";
 
@@ -52,13 +52,13 @@ export async function readRoomRestView(
     sync = { reduced_days: 0, pending_days: 0, failed: true, step: failure instanceof RoomRestSyncError ? failure.step : "read" };
   }
   if (request === "rest-sync") return { sync };
-  const series = await readRoomRestArchive(service, homeId, roomKey, peers);
+  const { series, thermometers } = await readRoomRestHistory(service, homeId, roomKey, peers);
   // The sun's position needs the home's coordinates. Only the stored ones are
   // read: a view never geocodes, and without them the sun is not modelled.
   const place = request === "rest" ? await service.from("energy_home_locations").select("latitude,longitude").eq("home_id", homeId).maybeSingle() : null;
   const location = place?.data && Number.isFinite(place.data.latitude) && Number.isFinite(place.data.longitude)
     ? { latitude: place.data.latitude as number, longitude: place.data.longitude as number } : null;
   // The hourly history itself, for the owner's own analysis of the same data.
-  if (request === "rest-hours") return { hours: roomRestHoursFromSeries(series), sync };
-  return { rest: { ...roomRestViewFromSeries(series, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS, location }), history: sync } };
+  if (request === "rest-hours") return { hours: roomRestHoursFromSeries(series, thermometers), sync };
+  return { rest: { ...roomRestViewFromSeries(series, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS, location, thermometers }), history: sync } };
 }

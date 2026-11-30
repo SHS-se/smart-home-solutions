@@ -10,6 +10,7 @@ import { fitRoomRest, type RoomRestModel, type RoomRestOptions } from "./fit.ts"
 import { heaterOffChangeCPerH, holdingPowerKw, hourlySunWarming, restTemperature, returnHalfLifeH, steadyLiftCPerKw, sunWarms } from "./forecast.ts";
 import { SUN_WALLS, type SunWall } from "./sun.ts";
 import { heldOutRoomRestCheck, type RoomRestCheck } from "./evidence.ts";
+import type { ThermometerChange } from "./thermometers.ts";
 
 /** How current the stored hourly history is after a request. */
 export interface RoomRestSync {
@@ -69,6 +70,9 @@ export interface RoomRestView {
   check: RoomRestCheck | null;
   /** How current the stored history behind this view is; absent when the view was built from rows directly. */
   history?: RoomRestSync;
+  /** Each exchange of the room's thermometer in the history, oldest first, and the
+   * shift applied to earlier readings for it; absent when there was none. */
+  thermometers?: { at: string; offset_c: number | null }[];
 }
 
 /** Compact hourly history, for analysis outside the model. */
@@ -84,6 +88,8 @@ export interface RoomRestHours {
   /** Mean global irradiance on the horizontal, W/m². */
   solar_w_m2: (number | null)[];
   peer_c: (number | null)[][];
+  /** Exchanges of the room's thermometer; `room_c` already carries their shifts. Absent when there was none. */
+  thermometers?: ThermometerChange[];
 }
 
 const HOUR_MS = 3_600_000;
@@ -131,7 +137,9 @@ function choosePeers(all: HourlyRoomSeries, options: RoomRestOptions): { peers: 
 
 /** `unmoving_hours`: 0 keeps readings that do not move; default UNMOVING_HOURS.
  * `default_heating`: false counts only electricity recorded as heating. */
-export type RoomRestViewOptions = RoomRestOptions & { unmoving_hours?: number; default_heating?: boolean };
+export type RoomRestViewOptions = RoomRestOptions & { unmoving_hours?: number; default_heating?: boolean;
+  /** Exchanges of the room's thermometer already applied to `recorded`, to be reported with the view. */
+  thermometers?: readonly ThermometerChange[] };
 
 export function roomRestViewFromSeries(recorded: HourlyRoomSeries, options: RoomRestViewOptions = {}): RoomRestView {
   // A thermometer that repeats one reading for half a day is not measuring the room.
@@ -147,7 +155,8 @@ export function roomRestViewFromSeries(recorded: HourlyRoomSeries, options: Room
   const view: RoomRestView = { kind: "room_rest_v2", from_at: count ? at(series.start_hour) : null,
     to_at: count ? at(series.start_hour + count) : null, hours: { total: count, usable, unmoving: removed, assumed_heating: directed.assumed }, peers,
     omitted_peers: all.peers.filter(key => !peers.includes(key)),
-    peer_coverage: coverage.map(peer => ({ key: peer.key, share: round(peer.share, 2) })), model: null, numbers: null, now: null, check: null };
+    peer_coverage: coverage.map(peer => ({ key: peer.key, share: round(peer.share, 2) })), model: null, numbers: null, now: null, check: null,
+    ...(options.thermometers?.length ? { thermometers: options.thermometers.map(change => ({ at: at(change.hour), offset_c: change.offset_c })) } : {}) };
   const model = fitRoomRest(series, options);
   if (!model) return view;
   const lift = steadyLiftCPerKw(model), sunny = sunWarms(model), sun = hourlySunWarming(series, model, options.location);
@@ -185,9 +194,9 @@ export const roomRestView = (rows: readonly RoomRestRow[], peers: readonly strin
 export const roomRestHours = (rows: readonly RoomRestRow[], peers: readonly string[]): RoomRestHours =>
   roomRestHoursFromSeries(hourlyRoomSeries(rows, peers));
 
-export function roomRestHoursFromSeries(series: HourlyRoomSeries): RoomRestHours {
+export function roomRestHoursFromSeries(series: HourlyRoomSeries, thermometers: readonly ThermometerChange[] = []): RoomRestHours {
   const compact = (values: Float64Array, digits: number) => Array.from(values, value => Number.isNaN(value) ? null : round(value, digits));
   return { kind: "room_rest_hours_v2", start_hour: series.start_hour, peers: series.peers, room_c: compact(series.room_c, 2),
     outdoor_c: compact(series.outdoor_c, 2), heater_kw: compact(series.heater_kw, 3), undirected_kw: compact(series.undirected_kw, 3), solar_w_m2: compact(series.solar_w_m2, 0),
-    peer_c: series.peer_c.map(values => compact(values, 2)) };
+    peer_c: series.peer_c.map(values => compact(values, 2)), ...(thermometers.length ? { thermometers: [...thermometers] } : {}) };
 }
