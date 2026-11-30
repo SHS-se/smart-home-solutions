@@ -1018,8 +1018,12 @@ Next, in the owner's order (settled later on 30 November):
    follows Home Assistant's registry ID so a rename is not a change, and the
    website derives its dated assignments from the list and keeps the read-time
    alignment. The website's side is built and on `dev`: it changes nothing
-   until an app sends a list. The app's side, on `main`, which the owner
-   allowed and deploys himself, is not built.
+   until an app sends a list, and a change then has only the days from it read
+   again. The app's side, on `main`, which the owner allowed and deploys
+   himself, is not built. The hand-entered assignment for the one exchange in
+   the history is to be removed by the list and the exchange entered again
+   through the app as the acceptance test; that section also records that a
+   thermometer's first hour after a move is still settling, which is open.
 2. Then the group of temperature sources. Still open with the owner: that
    coarse sources only watch and fine sources measure; that a source counts
    from when it was added unless an earlier date is given; the tolerance at

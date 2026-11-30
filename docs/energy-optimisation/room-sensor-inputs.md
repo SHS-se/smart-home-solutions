@@ -344,29 +344,46 @@ home's readings.
 - A stretch with no thermometer, and the time before a first entry that has a
   date, is a row whose observed source is the reserved name `none`, which no
   reading carries.
-- An assignment entered by hand for the room's present thermometer keeps the
-  stretch it covers, and the list fills the rest. That keeps the one reviewed
-  exchange exactly as it is. Once that thermometer is no longer the room's, the
-  hand-entered row matches nothing and the list speaks for the whole time.
-  Rows that change a meter are still entered by hand.
+- The app's list is the only statement of a room's thermometers (owner, 30
+  November, on seeing the first version, which left a hand-entered assignment
+  in charge of the stretch it covered). A room that has a sound list loses its
+  hand-entered rows that change nothing but the thermometer. Rows that change
+  a meter are still entered by hand and keep the stretch they cover.
 - Deriving runs inside the catalogue upload and on a meter change. A failure
   there is logged and loses neither the catalogue nor the readings.
-- The assignments are returned to the app as before, the derived ones
-  included, and the app replays each stretch from them with the code it has.
-  The precedence above is therefore decided in one place. A change takes one
-  exchange to reach the app's replay; until then the website refuses the
-  readings it should refuse.
+- The rows derived from a list are not sent back to the app
+  (`get_energy_heating_history_sources`). The app replays its history from its
+  own list, so a change takes effect at once. The first version sent them back
+  and had the app wait one exchange for its own change; with the list in sole
+  charge there is no precedence left to decide in one place, and the app needs
+  its own timeline anyway to know what to send again.
 
-**Nothing earlier is sent again.** Appending an entry leaves every reading
-before its time as it was. The app is to compare its capture identity as a
-timeline and send history again only from the earliest time at which the old
-and the new timeline differ. Not built.
+**Only what changed is read again.** Built on the website on 30 November
+(`20261130160000_bound_thermometer_changes.sql`), on the owner's word that a
+change must not have everything read and sent again.
 
-Not built on the website, and not promised by the above: a changed list moves
-the assignment clock, so every room's stored days are reduced again, in the
-bounded pieces described in the room model, and the existing learner is woken
-for every room, both as after a hand-entered assignment. Bounding that to the
-days from the change needs the clock to carry the time of the change.
+- Every move of the assignment clock is now noted with the earliest reading
+  time it can affect (`energy_heating_source_changes`). A changed catalogue
+  compares the state before and after (`energy_heating_change_from`): for each
+  room, the first time at which another thermometer counts. An exchange noted
+  at a time T affects no reading before T. Giving an entry another date affects
+  the readings between the two dates.
+- The time is not known, and every reading is taken to be affected, when a
+  room or a meter came, went or changed, when an assignment that changes a
+  meter is involved, and for every move made by anything but a changed
+  catalogue. Moves from before this existed have no note, which reads as the
+  same.
+- The stored hourly history asks for that time when it finds the clock moved
+  (`get_energy_heating_change_from`) and reduces again only the days from it.
+  Without an answer it takes every day, as before.
+- Not bounded: the existing learner is still woken for every room when the
+  assignments change. It has no way to refit part of a history, and it is to
+  be removed (stage 5 of the room model).
+
+**Only what changed is sent again.** Not built; it is the app's half.
+Appending an entry leaves every reading before its time as it was. The app is
+to compare its capture identity as a timeline and send history again only from
+the earliest time at which the old and the new timeline differ.
 
 **Neighbours.** Built on 30 November. A connected room's exchange is shifted
 in its neighbours' histories as well: when a room's history is read, each
@@ -379,9 +396,42 @@ that room is viewed or exported, and the Model tab does not yet say that a
 connected room was shifted.
 
 **Filling in the past.** On upgrade the app makes each room's list from its
-present setting, "from the beginning", and from the dated assignments it has
-received for that room. Acceptance: the bedroom whose thermometer was exchanged
-on 9 November still reads −0.89 °C, and no room's stored hours change.
+present setting, "from the beginning". It does not copy the hand-entered
+assignment (owner, 30 November): the one exchange in the history is to be
+entered again through the app, as the acceptance test of the whole path.
+
+**Acceptance test: the bedroom's exchange, entered again.** Once the app's side
+is deployed:
+
+1. The room's list starts as its present thermometer from the beginning. That
+   list reaches the website, the hand-entered row is removed, and for a moment
+   the room's past is its present thermometer's own past, which is wrong and is
+   what the next steps repair.
+2. In the app the room is given its earlier thermometer, the first entry is
+   removed so that the earlier thermometer runs from the beginning, and the
+   present thermometer is chosen again with "In this room since" set to the
+   time of the physical move.
+3. Expected: the readings before that time come from the earlier thermometer
+   again, the Model tab reports one exchange of about −0.9 °C, only the days
+   from the changes are sent and read again, and the room's check returns to
+   what it was (0.29 °C day-ahead for the fortnight to 29 November).
+
+The time of the physical move, from Home Assistant's hourly statistics: the
+present thermometer read about 4 °C, outdoors, until the hour from 09:00 to
+10:00 local time on 9 November and 19.8 °C in the hour from 10:00.
+
+**A thermometer that has just been moved is still settling.** Found while
+preparing that test, not yet decided. In its first hour indoors the present
+thermometer averaged 19.8 °C and in the next 20.2 °C, while the earlier one in
+the same room moved by 0.02 °C: it had come in from 4 °C and was still warming.
+Entered at the true time of the move, the step at the exchange is therefore
+about −1.3 °C, where the steady difference in the hours after is 0.8 to 0.9 °C.
+The hand-entered row evidently ended later than the move. Proposal: the first
+hour read by a new thermometer is not a reading of the room. It is left out,
+and the step is measured to the hour after, which the three-hour rule already
+allows. On these figures that reads about −0.9 °C. It has to be checked on the
+stored history the same way the alignment was (a known difference added at
+random hours) before it is built, because a wider gap measures less exactly.
 
 **Limits.**
 
@@ -398,7 +448,8 @@ on 9 November still reads −0.89 °C, and no room's stored hours change.
 **Order of work.**
 
 1. Website, on `dev`: accept and store the list, derive the assignments, the
-   neighbours' shift. Done on 30 November.
+   neighbours' shift, and reading again only the days from a change. Done on
+   30 November.
 2. App, on `main`: registry IDs from the gateway, the list and rename
    following, the field and the list in the room's settings, the warning, the
    upload, the timeline comparison.
@@ -421,11 +472,10 @@ the next session does not have to find it again. Nothing there is changed yet.
 - The catalogue upload is where `thermometers` is added, beside `source_key`.
 - Replaying a dated stretch from another entity already exists
   (`heating_source_segments` in `shs_core/heating_lineage.py`), fed by the
-  assignments in the exchange reply. `validate_heating_lineage` requires the
-  SHA-256 of `observed_temperature_entity_id` to be the observed key, which the
-  derived rows satisfy with the entry's `id` in that field. Before replay the
-  app has to turn that `id` into the entity's present name, and `none` reads
-  nothing.
+  assignments in the exchange reply. The app is to add the stretches of its
+  own list to those in the same form, with the entity's present name; a
+  stretch with no thermometer reads nothing. Where a hand-entered change of
+  meter covers a stretch, that row wins, as on the website.
 - The capture's identity is `HeatingHistorySources.signature`, which holds
   every room's thermometer; `heating_history_window` restarts the 400 days when
   it changes. The timeline comparison replaces that restart.

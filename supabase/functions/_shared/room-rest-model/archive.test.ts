@@ -13,6 +13,8 @@ const PEERS = ["peer-a"], DAY_MS = 86_400_000, START = Date.UTC(2025, 10, 1), HO
 function household(rows: RoomRestRow[], nowMs: number, native = true) {
   const days = new Map<string, Record<string, unknown>>();
   let state: Record<string, unknown> | null = null, clock = 0, policy: string | null = null;
+  // What the home says about its latest change of assignments: nothing known, a failed answer, or a reading time (null: no reading).
+  let bounded: string | null | undefined;
   // Each raw row carries the tick at which it last changed, as learning_updated_at does.
   const changed = new Map<number, number>(rows.map(row => [row.start_ms, ++clock]));
   const reads: [from: string, to: string][] = [];
@@ -38,6 +40,8 @@ function household(rows: RoomRestRow[], nowMs: number, native = true) {
     from: table,
     rpc: (name: string, args: Record<string, unknown>) => {
       if (name === "read_energy_room_connections") return Promise.resolve({ data: { connections: [{ rooms: [ROOM, "peer-a"] }] }, error: null });
+      if (name === "get_energy_heating_change_from") return Promise.resolve(bounded === undefined ? { data: { bounded: false }, error: null }
+        : bounded === "fails" ? { data: null, error: { message: "synthetic failure" } } : { data: { bounded: true, from: bounded }, error: null });
       if (name !== "get_energy_room_rest_changes") return Promise.resolve({ data: null, error: null });
       const listed = new Set<number>();
       if (args.p_since !== null) for (const row of rows) if (Date.parse(stamp(changed.get(row.start_ms)!)) > Date.parse(args.p_since as string)) listed.add(Math.floor(row.start_ms / DAY_MS));
@@ -56,7 +60,7 @@ function household(rows: RoomRestRow[], nowMs: number, native = true) {
     /** A correction or a late arrival: the row changes and its clock advances by an hour. */
     change: (at: number, patch: Partial<RoomRestRow>) => { Object.assign(rows[at], patch); clock += 302; changed.set(rows[at].start_ms, clock); },
     /** The home's reviewed meter and thermometer assignments change. */
-    review: () => { policy = stamp(clock); } };
+    review: (from?: string | null) => { policy = stamp(++clock); bounded = from; } };
 }
 
 Deno.test("waiting days are taken newest first as runs of consecutive days within the budget", () => {
@@ -286,4 +290,32 @@ Deno.test("a connected room's exchanged thermometer is shifted in its neighbour'
   const own = alignThermometers(seriesFromArchiveDays(stored("peer-a").map(row => ({ ...row, day: Math.floor(Date.parse(row.day) / DAY_MS) })), []), [exchange]);
   assertEquals(Array.from(shiftForThermometerChanges(Float64Array.from({ length: 4 }, () => 1), exchange - 2, [{ hour: exchange, offset_c: own.thermometers[0].offset_c }])),
     [1 + own.thermometers[0].offset_c!, 1 + own.thermometers[0].offset_c!, 1, 1]);
+});
+
+Deno.test("a change of assignments that says from when it counts has only those days read again", async () => {
+  const days = 30, first = Math.floor(START / DAY_MS), nowMs = START + days * DAY_MS + 3_600_000;
+  const home = household(syntheticRoomRows({ ...SYNTHETIC_ROOM, days }, START), nowMs);
+  const sync = () => syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, 1000, nowMs, home.read);
+  // The home already has assignments when the history is first stored.
+  home.review();
+  await sync();
+  await sync();
+  const settle = async () => { home.reads.length = 0; const result = await sync(); return { result, from: home.reads.map(([from]) => Math.floor(Date.parse(from) / DAY_MS) + ARCHIVE_CONTEXT_DAYS) }; };
+  // A thermometer exchanged five days ago: the days from then, and nothing earlier.
+  home.review(new Date((first + 25) * DAY_MS + 7 * 3_600_000).toISOString());
+  let pass = await settle();
+  assertEquals(Math.min(...pass.from), first + 25);
+  assertEquals(pass.result.pending_days, 0);
+  // A change that alters no reading reads only what a sync always reads.
+  await sync();
+  home.review(null);
+  pass = await settle();
+  assert(Math.min(...pass.from) >= first + days - 1);
+  // No answer, a failed answer, and "any reading": every day, as before.
+  for (const answer of [undefined, "fails"] as const) {
+    await sync();
+    home.review(answer);
+    pass = await settle();
+    assertEquals(Math.min(...pass.from), first, String(answer));
+  }
 });

@@ -255,14 +255,28 @@ export async function syncRoomRestArchive(
   if (!listed || !Array.isArray(listed.days)) throw new RoomRestSyncError("list", "Room history changes unavailable");
   const changes = listed as { clock: string; policy_at: string | null; first_day: number | null; days: number[] };
   const today = Math.floor(nowMs / DAY_MS), through = (from: number) => Array.from({ length: Math.max(0, today - from + 1) }, (_, i) => from + i);
-  // A first run, and a reviewed meter or thermometer assignment, which can
-  // alter any day: every day from the earliest reading. Otherwise the days
-  // still waiting, the days whose evidence changed, and every day since the
-  // last sync, which also covers readings the change clock does not see.
-  const everything = !continued || (changes.policy_at ?? null) !== (state.policy_at ?? null);
+  // A first run, and a changed assignment that may alter any day: every day
+  // from the earliest reading. Otherwise the days still waiting, the days whose
+  // evidence changed, and every day since the last sync, which also covers
+  // readings the change clock does not see.
+  // A changed assignment says from which reading time it counts, when that is
+  // known: a room's thermometer exchanged today alters no earlier day. Without
+  // that, or when the answer cannot be had, every day is taken, as before.
+  const reassigned = continued && (changes.policy_at ?? null) !== (state.policy_at ?? null);
+  let reassignedFrom: number | null | undefined;
+  if (reassigned && state.policy_at) {
+    const { data, error } = await service.rpc("get_energy_heating_change_from", { p_home_id: homeId, p_customer_id: customerId, p_since: state.policy_at });
+    const at = !error && data?.bounded === true ? (data.from === null ? null : Date.parse(data.from)) : undefined;
+    if (at === null) reassignedFrom = null;
+    else if (typeof at === "number" && Number.isFinite(at)) reassignedFrom = Math.floor(at / DAY_MS);
+  }
+  const everything = !continued || (reassigned && reassignedFrom === undefined);
+  const earliest = Number.isSafeInteger(changes.first_day) ? changes.first_day! : today - UNDATED_HISTORY_DAYS;
   const waiting = (everything
-    ? through(Number.isSafeInteger(changes.first_day) ? changes.first_day! : today - UNDATED_HISTORY_DAYS)
-    : [...state.pending_days ?? [], ...changes.days, ...through(Math.floor(Date.parse(state.evidence_at!) / DAY_MS))]).filter(day => day <= today);
+    ? through(earliest)
+    : [...state.pending_days ?? [], ...changes.days, ...through(Math.floor(Date.parse(state.evidence_at!) / DAY_MS)),
+      // A change dated before the history began still reads no day the history lacks.
+      ...(typeof reassignedFrom === "number" ? through(Math.max(reassignedFrom, earliest)) : [])]).filter(day => day <= today);
   const { runs, rest } = nextArchiveRuns(waiting, budgetDays);
   const nowHour = Math.floor(nowMs / HOUR_MS) * HOUR_MS;
   let reduced = 0;
