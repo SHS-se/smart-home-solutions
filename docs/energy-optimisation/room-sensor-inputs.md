@@ -772,9 +772,12 @@ one room, the group's rules run on statistics rebuilt from the raw reports):
 **In the app.**
 
 - The setting is in the room's settings, in the temperature probe's panel
-  under "More thermometers in this room", not under "Add a setting": it
-  belongs to the room, and a heated room's probe is edited through its
-  heater. Only another temperature sensor that Home Assistant has in that
+  under "More thermometers in this room": it belongs to the room. The first
+  build had it only there, and the owner looked for it on the heater's page,
+  where a heated room's probe is edited, and found nothing. A heater with a
+  room temperature now also offers "Add another room thermometer" under "Add
+  a setting", which opens the room's list (built later the same evening).
+  Only another temperature sensor that Home Assistant has in that
   room can be added. Each one shows what it is doing, how far it reads from
   the probe and its step, and has its own "In this room since".
 - Further thermometers are a record beside the settings, like the dated
