@@ -404,6 +404,39 @@ on 9 November still reads −0.89 °C, and no room's stored hours change.
    upload, the timeline comparison.
 3. The check against the room's heater, offline on the home's history first.
 
+**App work: where it goes.** Read in the app repository on 30 November, so
+the next session does not have to find it again. Nothing there is changed yet.
+
+- The thermometer is saved by entity name in two places: the room's setting
+  (`_save_room_probe` in `app/shs_app/configuration_editor.py`, which only
+  accepts a sensor Home Assistant has in that room) and the room's heater
+  settings, which repeat it (`shs_core/configuration_schema.py`). Every save
+  passes `commit` in `app/shs_app/configuration.py`; that is where the list is
+  to be written.
+- The key is computed from the name in three places, which must all take the
+  entry's fixed key instead: the room catalogue (`async_room_observations` in
+  `shs_core/household.py`), the capture's room binding
+  (`heating_history_sources` in `shs_core/heating_history.py`) and the home's
+  thermometer readings (`probe_interval_facts` in `shs_core/probe_evidence.py`).
+- The catalogue upload is where `thermometers` is added, beside `source_key`.
+- Replaying a dated stretch from another entity already exists
+  (`heating_source_segments` in `shs_core/heating_lineage.py`), fed by the
+  assignments in the exchange reply. `validate_heating_lineage` requires the
+  SHA-256 of `observed_temperature_entity_id` to be the observed key, which the
+  derived rows satisfy with the entry's `id` in that field. Before replay the
+  app has to turn that `id` into the entity's present name, and `none` reads
+  nothing.
+- The capture's identity is `HeatingHistorySources.signature`, which holds
+  every room's thermometer; `heating_history_window` restarts the 400 days when
+  it changes. The timeline comparison replaces that restart.
+- Home Assistant's registry reaches the app through the gateway's context
+  (`custom_components/shs_energy/gateway.py`), which today carries room names
+  and each entity's room. The registry ID of each entity has to be added
+  there. The gateway already hears registry changes (`metadata_changed`) and
+  only refreshes; nothing follows a rename.
+- Every commit to `main` needs the manifest bump, and the app version as well
+  when `shs_core` changes.
+
 ### What the app sends
 
 Superseded on 30 November. The text that stood here described a primary sensor
