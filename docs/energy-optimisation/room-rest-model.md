@@ -609,9 +609,11 @@ term already describes, and the fixed term relearns its level within about six
 weeks. The connections belong to the owner and the SHS app. The app's wording
 calls a connection a doorway, which is why only the rooms with a door to the
 pool room are connected; for heat, a shared floor or wall is a connection too.
-Recommended: connect the pool room to the rooms directly above it. A
-connection the data does not support gets a zero share, so one too many costs
-nothing but a coefficient.
+That recommendation was withdrawn the next day. The owner's objection stands:
+a connection names a pair of rooms for the fit to relate, every room exchanges
+heat with its neighbours through walls and floors, and the pool room is not
+special. Measured in the review of 30 November below, offering the pool room to
+every room above it does not improve the rooms that heat.
 
 **Why a connection cannot carry a neighbour's heat pump.** Asked by the owner,
 29 November. The connection term is a fixed rate times the difference between
@@ -633,9 +635,9 @@ kWh). The kitchen is the other form of the same thing: the room beside it is
 0.7–0.9 °C warmer whether its heat pump runs or not, so the difference holds
 no information, the fitted rate is 0.009 per hour, and what is left over is
 +0.16 to +0.23 °C per hour with the heat pump on and −0.15 with it off
-(1.05 °C per kWh, correlation 0.60). Proposed and not built: a connected
-room's heater as a second heat input, one nonnegative coefficient each, kept
-only if it holds out of sample.
+(1.05 °C per kWh, correlation 0.60). A connected room's heater as a second heat input was proposed here and
+is not being built: the two rooms concerned use 4 % of the home's heating, see
+the review of 30 November below.
 
 **One room's thermometer was exchanged, and the model saw the room cool.** On
 about 9 November a bedroom's source changed from one indoor sensor to another
@@ -658,9 +660,9 @@ been traced to it.
 
 | Cause | Size in the check | What it does to the model | Status |
 |---|---|---|---|
-| A heat pump warming the room beside it | 38–73 kWh a winter fortnight in one room, 12–33 in another in autumn | Those rooms' forecasts miss the warm-up, and a plan cannot know that running the heat pump warms the neighbour | Term proposed, not built |
+| A heat pump warming the room beside it | 38–73 kWh a winter fortnight in one room, 12–33 in another in autumn | Those rooms' forecasts miss the warm-up, and a plan cannot know that running the heat pump warms the neighbour | Not built: these rooms are 4 % of the heating |
 | The check floored each room at zero | Turned three fortnights from under to over | None. Only the scoreboard | To fix in the check |
-| The pool heated in the cold season from September | 46–92 kWh a fortnight over, September and October | The model expected last winter's house; caught up by mid-November on its own | Owner to connect the pool room to the floor above |
+| The pool heated in the cold season from September | 46–92 kWh a fortnight over, September and October | The model expected last winter's house; caught up by mid-November on its own | Nothing to do: no connection improves it |
 | A room's thermometer exchanged for one reading 0.9 °C lower | 18 kWh under in one fortnight | The room appears to have cooled; fades over about six weeks | Instrument change to be marked, see room sensor inputs |
 | Thermometers that stopped moving | A room with no usable fit | None now: the readings are left out | Done |
 | Heat pump direction not recorded before 19 October 2026 | Most of two rooms' heated hours missing | None now: counted as heating outside summer | Done |
@@ -728,6 +730,130 @@ connected rooms cannot be told apart; and no heater runs, so its response
 fades toward the starting value. Fitted with hindsight, the late September
 excess halves. The first fortnight of January 2026 is the worst of all: the
 model then had ten weeks of history.
+
+## Review of the whole model (30 November 2026)
+
+Asked by the owner before anything further is added: where, precisely, does the
+model still fail to predict the heating that happened? The model has been made
+worse twice before by additions that did not make it more accurate, so every
+part and every proposal is scored the same way here.
+
+**Method.** Every room, 23 fortnights from 20 December 2025, each fitted only
+on the history before it: 236 room-fortnights, 3,150 room-days, 5,698 kWh on
+the meters. Two scores: the electricity the model says the measured
+temperatures needed against the meter, and the day-ahead temperature forecast
+given the electricity that was used. Two naive methods are scored on the same
+days: a straight line of a room's daily kWh against its indoor-minus-outdoor
+difference, with the same weighting of recent days, and "the same shape as
+yesterday" for temperature. The records stay outside the repository.
+
+**1. In the rooms that heat, the fortnight's electricity is right to 4–10 %,
+and a straight line does as well.** Fortnights with 20 kWh or more on the
+meter, first fortnight and the autumn of the house change set aside:
+
+| Room | Meter, kWh | Error per fortnight | Typical |
+|---|---|---|---|
+| Ground-floor bathroom | 515 | 3.5 % | 3 % |
+| Bathroom with floor heating upstairs | 705 | 7.1 % | 9 % |
+| Living room | 1,013 | 8.2 % | 8 % |
+| Room with a heat pump upstairs | 587 | 8.6 % | 10 % |
+| Bedroom, the largest of the small heaters | 835 | 10.0 % | 7 % |
+| Guest room | 352 | 15 % | 15 % |
+| Second bedroom | 190 | 20 % | 17 % |
+| Basement bathroom | 103 | 21 % | 17 % |
+| Kitchen | 64 | 77 % | 79 % |
+
+Over every such fortnight the model is 11.9 % off and the straight line
+12.7 %. Per day the line is better (0.55 against 1.08 kWh a day). The model
+does not explain the fortnight's heating better than two numbers per room do.
+What it adds is the hour-by-hour course, which the line cannot give.
+
+**2. Where the error is.** Of 2,296 kWh of absolute error over the
+room-fortnights:
+
+| Where | Meter, kWh | Share of the error |
+|---|---|---|
+| One bedroom whose heater hardly runs | 43 | 33 % |
+| Fortnights with under 5 kWh on the meter, other rooms | 53 | 15 % |
+| Fortnights with 5–20 kWh | 296 | 14 % |
+| September and October 2026, the house change | 364 | 13 % |
+| The first fortnight, 63 days of history | 579 | 6 % |
+| Fortnights with 20 kWh or more | 4,364 | 19 % |
+
+Almost half of the error is in rooms and fortnights where a heater is
+essentially off. There the check prices any warmth the model did not expect as
+electricity. That is a fault of the check as a score more than of the model.
+The largest single misses outside that bedroom are in the kitchen, six
+fortnights of 22–44 kWh on a meter of 0–35, in both directions.
+
+**3. The hour-by-hour course is where the model is weak.**
+
+- *After a heater run every directly heated room shows the same signature.*
+  In the second hour of heating the room warms 0.2–0.6 °C more than the model
+  says, in the first hour after the heater stops it cools 0.06–0.18 °C more,
+  and for the nine hours after that it cools 0.05–0.16 °C an hour less. Over a
+  run the model gives 70–84 % of the measured rise in five rooms. The two
+  rooms with floor heating do not show it. A room has air that answers within
+  the hour and a structure that answers over a day; the model has one store.
+- *The cooling rate is not pinned down.* Within one heating season, seven fits
+  three weeks apart: the time for a room to lose most of its gap ranges 34–59
+  hours in one room, 23–60 in another, 16–111 in a third, 5–14 in a fourth.
+  The guest room's is 2–4 hours with 71–82 % of the loss going to the fixed
+  place: there the fit has taken the air giving its heat to the room's own
+  walls for the room losing heat. The share of loss assigned to outdoors
+  ranges from 0.15 to 0.88 in one room across the same fits.
+- *Day-ahead forecasts.* Over all rooms the model is at 0.46 °C against 0.71
+  for "unchanged" and 0.62 for "yesterday's shape". In the heating season it
+  clearly beats yesterday's shape in three heated rooms (0.94 against 1.40,
+  0.52 against 0.72, 0.59 against 1.05), ties in two, and loses in the
+  second-largest consumer (0.67 against 0.42, forecasting half a degree cold),
+  in a second bedroom (0.56 against 0.52) and in the basement bathroom (0.34
+  against 0.19 for "unchanged"). Two rooms win only because the forecast is
+  handed the measured temperature of the open room beside them: without it
+  they are at 1.17 and 0.88 against 0.69 and 0.72.
+
+**4. What was ruled out.** The model's loss to outdoors per degree agrees with
+the measured line within about 20 % in the rooms that heat (0.48 against 0.59
+kWh a day per °C, 0.28 against 0.31, 0.58 against 0.64, 0.30 against 0.37),
+and the error does not follow the weather turning (slope 0.01 kWh a day per °C
+over 94 room-fortnights).
+
+**5. Does each part earn its place?** Removing one part at a time, same days.
+Electricity error in fortnights of 20 kWh or more, and forecast error:
+
+| Model | Electricity | Forecast, °C | Verdict |
+|---|---|---|---|
+| As it is | 11.9 % | 0.457 | |
+| Without the sun | 14.3 % | 0.501 | Earns its place |
+| Every hour counted equally | 14.6 % | 0.513 | Recency earns its place |
+| Half-life 20 days in place of 45 | 11.1 % | 0.437 | Shorter scores better; 10 days 10.7 % |
+| Without the heater delay | 13.0 % | 0.459 | Small gain |
+| Without the fixed term | 12.8 % | 0.487 | Small gain per room; the whole-home excess of 1,017 kWh becomes 55 |
+| Without down-weighting | 11.6 % | 0.466 | Does not earn its place on electricity |
+| Without connected rooms | 12.0 % | 0.537 | Nothing for electricity; the forecast gain is from being given the neighbours' measured temperatures |
+| Keeping unmoving readings | 12.2 % | | Small gain, and one room has no fit without it |
+
+That a shorter memory scores better says the model follows the house more than
+it explains it.
+
+**6. The proposals, scored before building.**
+
+| Proposal | Electricity, now → with it | Verdict |
+|---|---|---|
+| Pool room offered to every room on the floor above | 11.8 % → 12.6 % | No gain |
+| Every room on the same floor offered | 12.1 % → 11.8 % | No gain |
+| Every room on the same and adjacent floors offered | 12.0 % → 11.0 % | One point, for a full map of the house and a fifth of the days lost to a neighbour's missing hour |
+| A neighbour's heat pump as a second heat input | Not properly tested | The rooms concerned are 4 % of the heating |
+
+None is being built. A map of which rooms adjoin is not worth the owner's
+configuration.
+
+**Consequences.** The energy the model assigns to a room with its heater off is
+not evidence about the model and is to leave the score. Nothing is to be added
+on the strength of the whole-home table again. What stands between this model
+and controlling heating is item 3, and no remedy is proposed here: a second
+heat store is the kind of addition that failed before, so it has to be shown
+to win on these same scores, offline, before it is written.
 
 ## Thermometers that do not move
 
