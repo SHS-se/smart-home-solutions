@@ -1,5 +1,5 @@
 import { assertEquals } from '@std/assert';
-import { catchUpRoomRestHistory, readRoomRestSync, readRoomRestView, roomKeyLabel } from './room-rest-view.ts';
+import { catchUpRoomRestHistory, midnightTicks, readRoomRestSync, readRoomRestView, roomKeyLabel } from './room-rest-view.ts';
 import { roomRestView } from '../../../supabase/functions/_shared/room-rest-model/view.ts';
 import { SYNTHETIC_ROOM, syntheticRoomRows } from '../../../supabase/functions/_shared/room-rest-model/synthetic-room.fixture.ts';
 
@@ -11,6 +11,25 @@ Deno.test('the Model tab reads the resting view a synthetic room produces', () =
   assertEquals(view!.check!.daily.length, 14);
   assertEquals(view!.check!.measured_c.length, 14 * 24);
   assertEquals(typeof view!.now?.heater_off_change_c_per_h, 'number');
+});
+
+Deno.test('chart date ticks sit on local midnights inside the span, not at steps from where the span begins', () => {
+  // A fortnight that begins mid-afternoon, as the held-out check's does.
+  const from = Date.UTC(2026, 10, 16, 15) / 3_600_000, to = from + 14 * 24 - 1, ticks = midnightTicks(from, to);
+  assertEquals(ticks.length, 7);
+  for (const tick of ticks) {
+    const at = new Date(tick * 3_600_000);
+    assertEquals([at.getHours(), at.getMinutes(), tick >= from && tick <= to], [0, 0, true]);
+  }
+  // Two calendar days apart, and the first is the first midnight after the span begins.
+  ticks.slice(1).forEach((tick, index) => assertEquals(Math.round((tick - ticks[index]) / 24), 2));
+  assertEquals(ticks[0] - from < 24, true);
+  // Thirteen where the viewer's midnight falls within the last half hour before the span begins.
+  assertEquals(midnightTicks(from, to, 1).length >= 13, true);
+  // A span that begins on a midnight is ticked there.
+  const midnight = new Date(2026, 5, 1).getTime() / 3_600_000;
+  assertEquals(midnightTicks(midnight, midnight + 48)[0], midnight);
+  for (const [a, b] of [[to, from], [NaN, to], [from, Infinity], [0, from]]) assertEquals(midnightTicks(a, b), []);
 });
 
 Deno.test('other payloads are not a resting view', () => {

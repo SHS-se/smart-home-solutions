@@ -14,6 +14,21 @@ export function readRoomRestView(data: unknown): RoomRestView | null {
   return rest as unknown as RoomRestView;
 }
 
+/**
+ * Chart ticks at the viewer's local midnights within a span given in hours
+ * since the epoch, every `every` days. A date label then marks where that date begins.
+ */
+export function midnightTicks(fromHour: number, toHour: number, every = 2): number[] {
+  const ticks: number[] = [], hourMs = 3_600_000;
+  if (!Number.isFinite(fromHour) || !Number.isFinite(toHour) || toHour < fromHour || toHour - fromHour > 24 * 400) return ticks;
+  const at = new Date(fromHour * hourMs);
+  at.setHours(0, 0, 0, 0);
+  if (at.getTime() < fromHour * hourMs) at.setDate(at.getDate() + 1);
+  // Stepping the calendar date keeps the tick on midnight across a clock change.
+  for (; at.getTime() <= toHour * hourMs; at.setDate(at.getDate() + Math.max(1, Math.round(every)))) ticks.push(at.getTime() / hourMs);
+  return ticks;
+}
+
 /** How current the stored history is, as a sync or history request reports it. */
 export function readRoomRestSync(data: unknown): RoomRestSync | null {
   const sync = record(data) ? data.sync : null;

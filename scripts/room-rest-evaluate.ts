@@ -9,7 +9,8 @@
  *
  * For every room it fits without the last 14 days and prints the day-ahead
  * forecast error against the error of assuming no change, and the metered
- * heating electricity against what the model says the temperatures needed.
+ * heating electricity against what the model says the temperatures needed,
+ * over the days on which the heater ran.
  * --days keeps only the newest N days; --half-life sets recency weighting.
  * --days-ago A evaluates as if today were A days earlier, hiding everything
  * after that, so the same check can be repeated in another season. --location
@@ -60,7 +61,7 @@ const before = (series: HourlyRoomSeries, ago: number) => sliceHourly(series, 0,
 const exported = JSON.parse(await Deno.readTextFile(file)) as { rooms: Record<string, { name?: string; segments: RoomRestHours[] }> };
 const show = (value: number | null | undefined, digits = 2) => value === null || value === undefined ? "–" : value.toFixed(digits);
 let metered = 0, modelled = 0;
-console.log(`${"room".padEnd(24)}${"error °C".padStart(10)}${"no change".padStart(11)}${"meter kWh".padStart(11)}${"model kWh".padStart(11)}  heater °C/kWh, measured share, sun °C/h in strong sun and its wall, heater delay h, unmoving hours left out, hours assumed heating, connected rooms used`);
+console.log(`${"room".padEnd(24)}${"error °C".padStart(10)}${"no change".padStart(11)}${"meter kWh".padStart(11)}${"model kWh".padStart(11)}${"heated days".padStart(13)}  heater °C/kWh, measured share, sun °C/h in strong sun and its wall, heater delay h, unmoving hours left out, hours assumed heating, connected rooms used`);
 for (const [key, room] of Object.entries(exported.rooms).sort()) {
   const whole = joined(room.segments), all = daysAgo ? before(whole, daysAgo) : whole, series = days ? newest(all, days) : all;
   const view = roomRestViewFromSeries(series, { recency_half_life_days: halfLife, location, ...(keepUnmoving ? { unmoving_hours: 0 } : {}),
@@ -68,6 +69,6 @@ for (const [key, room] of Object.entries(exported.rooms).sort()) {
   metered += check?.metered_kwh ?? 0;
   modelled += check?.metered_kwh !== null && check?.metered_kwh !== undefined ? check.model_kwh ?? 0 : 0;
   console.log(`${(room.name ?? key).slice(0, 23).padEnd(24)}${show(check?.forecast_error_c).padStart(10)}${show(check?.unchanged_error_c).padStart(11)}` +
-    `${show(check?.metered_kwh, 1).padStart(11)}${show(check?.model_kwh, 1).padStart(11)}  ${show(heater?.c_per_kwh)}, ${show(heater?.measured_share)}, ${show(view.numbers?.sun_c_per_h)} ${view.numbers?.sun_wall ?? ""}, ${show(heater?.lag_h, 1)}, ${view.hours.unmoving ?? 0}, ${view.hours.assumed_heating ?? 0}, [${view.peers.join(", ")}]`);
+    `${show(check?.metered_kwh, 1).padStart(11)}${show(check?.model_kwh, 1).padStart(11)}${(check ? `${check.heated_days} of ${check.energy_days}` : "–").padStart(13)}  ${show(heater?.c_per_kwh)}, ${show(heater?.measured_share)}, ${show(view.numbers?.sun_c_per_h)} ${view.numbers?.sun_wall ?? ""}, ${show(heater?.lag_h, 1)}, ${view.hours.unmoving ?? 0}, ${view.hours.assumed_heating ?? 0}, [${view.peers.join(", ")}]`);
 }
 console.log(`${"all rooms".padEnd(24)}${"".padStart(21)}${metered.toFixed(1).padStart(11)}${modelled.toFixed(1).padStart(11)}`);

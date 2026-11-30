@@ -1,10 +1,10 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Bar, CartesianGrid, ComposedChart, Line, XAxis, YAxis } from 'recharts';
+import { Bar, CartesianGrid, ComposedChart, Line, ReferenceLine, XAxis, YAxis } from 'recharts';
 import { ChartContainer } from '@/components/ui/chart';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { supabase } from '@/integrations/supabase/client';
-import { catchUpRoomRestHistory, readRoomRestView, roomKeyLabel, type RoomRestView } from '@/lib/energy-shift/room-rest-view';
+import { catchUpRoomRestHistory, midnightTicks, readRoomRestView, roomKeyLabel, type RoomRestView } from '@/lib/energy-shift/room-rest-view';
 
 const ACCENT = 'hsl(var(--primary))';
 const MUTED = 'hsl(var(--muted-foreground))';
@@ -48,8 +48,14 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
     return t(`${name(key)} (termometern finns ${share} % av tiden)`, `${name(key)} (thermometer present ${share}% of the time)`);
   });
   const hours = check ? check.measured_c.map((measured, index) => ({ x: check.start_hour + index, measured, model: check.model_c[index] })) : [];
-  const days = check ? check.daily.filter(row => row.metered_kwh !== null && row.model_kwh !== null)
+  // A day the heater did not run has a metered bar and none for the model: electricity is not compared then.
+  const days = check ? check.daily.filter(row => row.metered_kwh !== null)
     .map(row => ({ x: day(row.hour * HOUR_MS), metered: row.metered_kwh, model: row.model_kwh })) : [];
+  const ticks = hours.length ? midnightTicks(hours[0].x, hours[hours.length - 1].x) : [];
+  // Absent from a reply written before the comparison was limited to days the heater ran.
+  const heated = typeof check?.heated_days === 'number' ? check.heated_days : null;
+  const compared = typeof check?.energy_days === 'number' ? check.energy_days : null;
+  const below = days.some(row => row.model !== null && row.model < 0);
   return <>
     <div className={sun === null ? 'grid gap-3 md:grid-cols-3' : 'grid gap-3 sm:grid-cols-2 xl:grid-cols-4'}>
       <Figure title={t('Med värmaren av, just nu', 'With the heater off, right now')}
@@ -122,7 +128,7 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
           <ChartContainer className="h-64 w-full min-w-0" config={{}} role="img" aria-label={t('Uppmätt temperatur och modellens prognos', 'Measured temperature and the model\'s forecast')}>
             <ComposedChart data={hours} margin={{ top: 10, right: 16, left: 0, bottom: 4 }}>
               <CartesianGrid className="stroke-border" />
-              <XAxis dataKey="x" type="number" domain={['dataMin', 'dataMax']} tickCount={8} tickFormatter={(hour: number) => day(hour * HOUR_MS)} />
+              <XAxis dataKey="x" type="number" domain={['dataMin', 'dataMax']} ticks={ticks} tickFormatter={(hour: number) => day(hour * HOUR_MS)} />
               <YAxis type="number" width={44} domain={['auto', 'auto']} tickFormatter={(value: number) => number(value)} unit="°" />
               <Line dataKey="measured" type="linear" stroke={MEASURED} strokeWidth={1.25} dot={false} isAnimationActive={false} connectNulls={false} />
               <Line dataKey="model" type="linear" stroke={ACCENT} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls={false} />
@@ -131,22 +137,40 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
           <Key items={[{ colour: MEASURED, label: t('Uppmätt', 'Measured') }, { colour: ACCENT, label: t('Modellens prognos', 'The model\'s forecast') }]} />
           <p className="text-xs text-muted-foreground">{t('Prognosen börjar om vart 24:e timme från den uppmätta temperaturen och använder den uppvärmning som faktiskt skedde.',
             'The forecast starts again every 24 hours from the measured temperature and uses the heating that actually happened.')}</p>
+          {heated === 0 && <p data-testid="room-rest-electricity">
+            <span className="font-medium">{t('El till uppvärmning.', 'Electricity for heating.')}</span>{' '}
+            {t(`Värmaren gick inte under de här ${check.days} dygnen, så det finns ingen el att jämföra.`,
+              `The heater did not run in these ${check.days} days, so there is no electricity to compare.`)}
+          </p>}
           {check.metered_kwh !== null && check.model_kwh !== null && <>
             <p data-testid="room-rest-electricity">
               <span className="font-medium">{t('El till uppvärmning.', 'Electricity for heating.')}</span>{' '}
-              {t(`Uppmätt: ${number(check.metered_kwh)} kWh. Modellen säger att de uppmätta temperaturerna krävde ${number(check.model_kwh)} kWh.`,
-                `Measured: ${number(check.metered_kwh)} kWh. The model says the measured temperatures needed ${number(check.model_kwh)} kWh.`)}
+              {heated !== null && compared !== null && heated < compared
+                ? t(`De ${heated} av ${compared} dygn då värmaren gick: uppmätt ${number(check.metered_kwh)} kWh.`,
+                  `On the ${heated} of ${compared} days the heater ran: measured ${number(check.metered_kwh)} kWh.`)
+                : t(`Uppmätt: ${number(check.metered_kwh)} kWh.`, `Measured: ${number(check.metered_kwh)} kWh.`)}{' '}
+              {t(`Modellen säger att de uppmätta temperaturerna krävde ${number(check.model_kwh)} kWh.`,
+                `The model says the measured temperatures needed ${number(check.model_kwh)} kWh.`)}
             </p>
             <ChartContainer className="h-48 w-full min-w-0" config={{}} role="img" aria-label={t('Uppmätt el och modellens el per dygn', 'Measured electricity and the model\'s electricity per day')}>
               <ComposedChart data={days} margin={{ top: 10, right: 16, left: 0, bottom: 4 }}>
                 <CartesianGrid className="stroke-border" vertical={false} />
                 <XAxis dataKey="x" interval="preserveStartEnd" />
                 <YAxis type="number" width={44} tickFormatter={(value: number) => number(value)} />
+                {below && <ReferenceLine y={0} stroke={MUTED} />}
                 <Bar dataKey="metered" fill={MUTED} isAnimationActive={false} />
                 <Bar dataKey="model" fill={ACCENT} isAnimationActive={false} />
               </ComposedChart>
             </ChartContainer>
             <Key items={[{ colour: MUTED, label: t('Uppmätt, kWh per dygn', 'Measured, kWh per day') }, { colour: ACCENT, label: t('Modellen, kWh per dygn', 'The model, kWh per day') }]} />
+            {heated !== null && compared !== null && heated < compared && <p className="text-xs text-muted-foreground" data-testid="room-rest-heater-off">
+              {t(`Dygn utan stapel för modellen: värmaren använde mindre än ${number(check.heater_ran_kwh)} kWh, och då jämförs inte elen.`,
+                `Days with no bar for the model: the heater used less than ${number(check.heater_ran_kwh)} kWh, and electricity is not compared then.`)}
+            </p>}
+            {below && <p className="text-xs text-muted-foreground" data-testid="room-rest-below-zero">
+              {t('En stapel under noll: det dygnet blev rummet kallare än modellen väntar sig med värmaren av.',
+                'A bar below zero: that day the room got colder than the model expects with the heater off.')}
+            </p>}
           </>}
         </>}
     </div>

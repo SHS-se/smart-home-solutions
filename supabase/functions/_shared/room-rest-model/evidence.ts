@@ -166,9 +166,18 @@ export interface RoomRestCheck {
   forecast_error_c: number | null;
   /** The same for "the temperature stays where the period began". */
   unchanged_error_c: number | null;
-  /** Heating electricity over the periods: metered, and what the model says the measured temperatures needed. */
+  /**
+   * Heating electricity over the periods in which the heater ran: metered, and
+   * what the model says the measured temperatures needed. Null when it ran in none.
+   */
   metered_kwh: number | null;
   model_kwh: number | null;
+  /** Periods observed well enough to compare electricity, and those of them in which the heater ran. */
+  energy_days: number;
+  heated_days: number;
+  /** The electricity in a period at or above which the heater counts as having run, kWh. */
+  heater_ran_kwh: number;
+  /** Per period. The model's figure is signed, and null for a period in which the heater did not run. */
   daily: { hour: number; metered_kwh: number | null; model_kwh: number | null }[];
   /** Hour-by-hour series over the periods; null where a reading or forecast is missing. */
   start_hour: number;
@@ -183,7 +192,15 @@ export interface RoomRestCheck {
  * electricity and surroundings that occurred, and (b) work out the electricity
  * the measured temperatures would have needed. The model sees neither the
  * temperatures inside a forecast nor the metered electricity it is compared with.
+ *
+ * Electricity is compared only over periods in which the heater ran. With the
+ * heater off, whatever warmed the room (a door, a neighbour's heat pump, people)
+ * would be priced as heater electricity against a meter that read nothing; those
+ * periods are judged by the forecast, in degrees.
  */
+/** A heater that used less than this in a 24-hour period did not run: standby draw is not heating. */
+export const HEATER_RAN_KWH = 0.1;
+
 export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRestOptions = {}, days = 14): RoomRestCheck | null {
   const count = series.room_c.length, split = count - days * 24;
   if (split < 48) return null;
@@ -193,12 +210,12 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
   const delayed = delayedHeaterKw(kw, model.heater?.lag_h ?? 0);
   const present = (value: number) => Number.isNaN(value) ? null : value;
   const check: RoomRestCheck = { days, forecast_hours: 0, forecast_error_c: null, unchanged_error_c: null, metered_kwh: null, model_kwh: null,
-    daily: [], start_hour: series.start_hour + split, measured_c: Array.from(series.room_c.subarray(split), present),
+    energy_days: 0, heated_days: 0, heater_ran_kwh: HEATER_RAN_KWH, daily: [], start_hour: series.start_hour + split, measured_c: Array.from(series.room_c.subarray(split), present),
     model_c: new Array(count - split).fill(null), heater_kw: Array.from(kw.subarray(split), present) };
   const sun = hourlySunWarming(series, model, options.location);
   const between = (t: number) => betweenHours(series, sun, t), complete = (t: number) => completeAt(series, sun, t);
   const surroundings = (t: number) => surroundingsAt(series, sun, t);
-  let error = 0, unchanged = 0, metered = 0, needed = 0, energyDays = 0;
+  let error = 0, unchanged = 0, metered = 0, needed = 0;
   for (let from = split; from + 24 <= count; from += 24) {
     if (complete(from) && !Number.isNaN(delayed[from])) {
       let state = { temperature_c: series.room_c[from], delayed_kw: delayed[from] };
@@ -223,13 +240,14 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
       steps++;
     }
     // A period counts toward the electricity comparison when most of it was observed.
-    const counted = steps >= 20;
-    check.daily.push({ hour: series.start_hour + from, metered_kwh: counted ? dayMetered : null, model_kwh: counted ? Math.max(0, dayNeeded) : null });
-    // Days are summed before flooring at zero: flooring each day would count a
-    // room's unexplained warm days and discard its cold ones.
-    if (counted) { metered += dayMetered; needed += dayNeeded; energyDays++; }
+    const counted = steps >= 20, ran = counted && dayMetered >= HEATER_RAN_KWH;
+    // A day's figure keeps its sign, so the days add up to the total: flooring
+    // each day would count a room's unexplained warm days and discard its cold ones.
+    check.daily.push({ hour: series.start_hour + from, metered_kwh: counted ? dayMetered : null, model_kwh: ran ? dayNeeded : null });
+    if (counted) check.energy_days++;
+    if (ran) { metered += dayMetered; needed += dayNeeded; check.heated_days++; }
   }
   if (check.forecast_hours) { check.forecast_error_c = error / check.forecast_hours; check.unchanged_error_c = unchanged / check.forecast_hours; }
-  if (energyDays) { check.metered_kwh = metered; check.model_kwh = Math.max(0, needed); }
+  if (check.heated_days) { check.metered_kwh = metered; check.model_kwh = Math.max(0, needed); }
   return check;
 }

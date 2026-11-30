@@ -5,7 +5,7 @@ import { bridgePeerGaps, coveredPeers, hourlyRoomSeries, mergeHourlySeries, sele
 import { DEFAULT_HEATING_RATE_C_PER_H, fitRoomRest, type RoomRestModel } from "./fit.ts";
 import { holdingPowerKw, hourlySunWarming, plannerRoomModel, restTemperature, steadyLiftCPerKw, stepRoomRest, sunWarmingCPerH } from "./forecast.ts";
 import { SUN_WALLS, sunPosition, wallIrradiance } from "./sun.ts";
-import { backtestRoomRest, heatingRunPoints, heldOutRoomRestCheck, restDayPoints, returnBins } from "./evidence.ts";
+import { backtestRoomRest, HEATER_RAN_KWH, heatingRunPoints, heldOutRoomRestCheck, restDayPoints, returnBins } from "./evidence.ts";
 import { roomRestHours, roomRestView, roomRestViewFromSeries } from "./view.ts";
 import { connectedRoomKeys, roomRestRow } from "./read.ts";
 import { SYNTHETIC_LOCATION, SYNTHETIC_ROOM, syntheticRestC, syntheticReturnPerH, syntheticRoomRows, type SyntheticRoom } from "./synthetic-room.fixture.ts";
@@ -208,6 +208,46 @@ Deno.test("the plain figures and the held-out check agree with the synthetic roo
   // The electricity the model derives from the temperatures matches the meter it never saw.
   within(check.model_kwh!, check.metered_kwh!, 0.15, "held-out electricity");
   assert(check.metered_kwh! > 20);
+});
+
+Deno.test("electricity is compared only over the days the heater ran, and a room that was never heated has none to compare", () => {
+  const room = SYNTHETIC_ROOM, { series } = fit(room), count = series.room_c.length, split = count - 14 * 24;
+  const options = { rated_kw: room.rated_kw }, whole = heldOutRoomRestCheck(series, options)!;
+  assertEquals([whole.energy_days, whole.heated_days], [14, 14]);
+  // The room keeps the temperatures the heater gave it; the meter reads nothing on these
+  // days. Whatever warmed the room then is not heater electricity and must not be priced as it.
+  const off = [2, 3, 9], unmetered = { ...series, heater_kw: Float64Array.from(series.heater_kw) };
+  for (const day of off) unmetered.heater_kw.fill(0, split + day * 24, split + (day + 1) * 24);
+  const check = heldOutRoomRestCheck(unmetered, options)!;
+  assertEquals([check.energy_days, check.heated_days, check.daily.length], [14, 11, 14]);
+  check.daily.forEach((day, index) => {
+    const ran = day.metered_kwh! >= HEATER_RAN_KWH;
+    assertEquals([ran, day.model_kwh === null], [!off.includes(index), off.includes(index)], `day ${index}`);
+  });
+  const ran = check.daily.filter(day => day.model_kwh !== null);
+  assertAlmostEquals(check.metered_kwh!, ran.reduce((sum, day) => sum + day.metered_kwh!, 0), 1e-9);
+  // Days keep their sign and add up to the total.
+  assertAlmostEquals(check.model_kwh!, Math.max(0, ran.reduce((sum, day) => sum + day.model_kwh!, 0)), 1e-9);
+  // The unmetered days no longer inflate the total: the heated days still match their meter.
+  within(check.model_kwh!, check.metered_kwh!, 0.2, "electricity on the days the heater ran");
+  // The forecast still covers every day, in degrees.
+  assertEquals(check.forecast_hours, whole.forecast_hours);
+
+  const never = { ...series, heater_kw: Float64Array.from(series.heater_kw) };
+  never.heater_kw.fill(0, split);
+  const idle = heldOutRoomRestCheck(never, options)!;
+  assertEquals([idle.energy_days, idle.heated_days, idle.metered_kwh, idle.model_kwh], [14, 0, null, null]);
+  assert(idle.daily.every(day => day.metered_kwh === 0 && day.model_kwh === null));
+
+  // A day with too few readings is neither compared nor counted, and nothing is thrown:
+  // the newest day, a day in the middle, and an unavailable meter.
+  for (const [day, field] of [[13, "room_c"], [6, "room_c"], [6, "heater_kw"]] as const) {
+    const gap = { ...series, [field]: Float64Array.from(series[field]) };
+    gap[field].fill(NaN, split + day * 24, split + (day + 1) * 24);
+    const partial = heldOutRoomRestCheck(gap, options)!;
+    assertEquals([partial.energy_days, partial.heated_days, partial.daily[day].metered_kwh, partial.daily[day].model_kwh], [13, 13, null, null], `${field} missing on day ${day}`);
+    assert(partial.metered_kwh! > 0 && partial.model_kwh !== null);
+  }
 });
 
 Deno.test("a connected room that skips single hours is bridged, and a sparse one is used only when it improves held-out forecasts", () => {

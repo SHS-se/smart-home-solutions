@@ -704,7 +704,10 @@ test.describe('staff navigation shell', () => {
         numbers: {return_half_life_h: 8.66, heater_c_per_kwh: .61, steady_lift_c_per_kw: 7.63, full_power_lift_c: 11.4, sun_c_per_h: .42, sun_wall: 'east'},
         now: {at: '2026-05-29T23:00:00Z', room_c: 20.5, outdoor_c: 4, peer_c: [], sun_c_per_h: .15, rest_c: 16.4, heater_off_change_c_per_h: -.31, hold_kw: .51, hold_kwh_per_day: 12.2},
         check: {days: 14, forecast_hours: 322, forecast_error_c: .31, unchanged_error_c: .92, metered_kwh: 58.2, model_kwh: 61.4,
-          daily: Array.from({length: 14}, (_, i) => ({hour: start + i * 24, metered_kwh: 4 + i % 3, model_kwh: 4.2 + i % 3})), start_hour: start,
+          energy_days: 14, heated_days: 12, heater_ran_kwh: .1,
+          // Two days the heater did not run, and one on which the room got colder than the model expects.
+          daily: Array.from({length: 14}, (_, i) => ({hour: start + i * 24, metered_kwh: i === 3 || i === 8 ? .05 : 4 + i % 3,
+            model_kwh: i === 3 || i === 8 ? null : i === 5 ? -1.2 : 4.2 + i % 3})), start_hour: start,
           measured_c: Array.from({length: 336}, (_, i) => 20 + Math.sin(i / 4)), model_c: Array.from({length: 336}, (_, i) => 20.1 + Math.sin(i / 4)),
           heater_kw: Array.from({length: 336}, (_, i) => i % 6 ? 0 : 1.5)}}}});
     });
@@ -726,8 +729,10 @@ test.describe('staff navigation shell', () => {
     await expect(rest).toContainText('Används inte: Attic store (termometern finns 12 % av tiden).');
     await expect(rest.getByTestId('room-rest-check')).toContainText('i genomsnitt 0,31 °C fel');
     await expect(rest.getByTestId('room-rest-check')).toContainText('Modellen var närmare.');
-    await expect(rest.getByTestId('room-rest-electricity')).toContainText('Uppmätt: 58,2 kWh');
+    await expect(rest.getByTestId('room-rest-electricity')).toContainText('De 12 av 14 dygn då värmaren gick: uppmätt 58,2 kWh.');
     await expect(rest.getByTestId('room-rest-electricity')).toContainText('krävde 61,4 kWh');
+    await expect(rest.getByTestId('room-rest-heater-off')).toContainText('värmaren använde mindre än 0,1 kWh');
+    await expect(rest.getByTestId('room-rest-below-zero')).toContainText('En stapel under noll');
     await expect(rest.getByRole('img', {name: 'Uppmätt temperatur och modellens prognos', exact: true}).locator('.recharts-line-curve')).toHaveCount(2);
     await expect(rest.getByRole('img', {name: 'Uppmätt el och modellens el per dygn', exact: true}).locator('.recharts-bar-rectangle')).toHaveCount(28);
     await expect(rest.getByRole('button', {name: 'Ladda ner alla rums timhistorik'})).toBeVisible();

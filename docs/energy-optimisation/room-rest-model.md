@@ -870,7 +870,38 @@ the 5,698 kWh on the meters and half of the room-days:
 The 1,561 days left out hold 8 kWh of metered electricity, which the check
 prices at 885 kWh, 603 of it in one bedroom. Those days are not hidden by the
 change: the day-ahead forecast error scores them in degrees, which is what
-they are. Recommended; not changed until the owner says so.
+they are.
+
+Changed on 30 November, on the owner's word (`heldOutRoomRestCheck`,
+`HEATER_RAN_KWH`). It is a change to what the Model tab and the evaluation
+script show; the fit, the forecast and the planner are as before.
+
+- Electricity is compared over the 24-hour periods in which the heater used
+  0.1 kWh or more. Standby draw (about 0.05 kWh a day here) is not heating.
+- The Model tab says how many days that was when it is not all of them ("On
+  the 4 of 13 days the heater ran"), and when it is none it says the heater did
+  not run instead of printing a comparison.
+- A day's bar for the model keeps its sign and is absent on a day the heater
+  did not run, so the bars add up to the sentence above them. Before, each bar
+  was floored at zero while the total netted the days, and the two disagreed
+  (bars summing to about 12.7 kWh under a sentence saying 7.7). A note beside
+  the chart says what a missing bar and a bar below zero mean, only when the
+  chart has one.
+- The room's total is still floored at zero.
+
+What it does not do, by room, on the fortnight to 29 November: seven rooms were
+heated every day and are unchanged. A basement room heated on 4 days of 13 goes
+from 2.1 metered against 9.0 to 1.7 against 2.0; the 9.0 was a warm spell of
+three days that began with temperature and humidity rising together within an
+hour and 0.2 kWh on the heater's meter, so not the heater. A bedroom heated on
+5 days of 13 goes from 9.1 against 17.7 to 9.1 against 1.4: still wrong, in the
+other direction, and now showing the days its own heater ran rather than the
+days a neighbour's heat pump warmed it. Over the year no room's total error
+rises; 9 of 236 room-fortnights get worse, by at most 2.7 kWh.
+
+The temperature chart's date marks were at even steps from where the fortnight
+begins (every 50 hours), so a mark read "22 Nov" at 16:00 on the 22nd and
+"26 Nov" at 20:00 on the 26th. They are now at the viewer's midnights.
 
 ## Thermometers that do not move
 
@@ -954,6 +985,43 @@ On real captured days, held outside this public repository:
    actually consumed.
 2. Planned kWh per room against what that room has used in similar weather.
 3. Comfort targets met.
+
+## Handover, 30 November 2026
+
+State: on `dev` and deployed to TEST. Nothing in planning uses this model. The
+fit is unchanged since 29 November.
+
+Done:
+
+1. A review of the whole model against naive methods ("Review of the whole
+   model"). Nothing is to be added on the strength of the whole-home table.
+2. A room's history is aligned when its thermometer is exchanged, on the
+   website, at read time (see [room sensor inputs](room-sensor-inputs.md)).
+   Every room's stored days are reduced again; one exchange is in the history.
+3. The electricity check counts only days the heater ran, its bars add up to
+   its sentence, and the temperature chart's dates sit at midnight ("Scoring
+   the check without the days a heater was off").
+
+Next, in a new session, in the owner's order:
+
+1. The exchanged or moved thermometer, and the group of temperature sources.
+   The owner's view on 30 November: **both belong in the SHS app.** The
+   website's read-time alignment in item 2 above was built before he said so;
+   whether it stays, or the app sends an aligned or annotated history instead,
+   is the first thing to settle. The app repository's changes publish to the
+   running home on push to `main`, and no permission to push there has been
+   given. Read its `AGENTS.md` first.
+2. Open with the owner before the group is built: that coarse sources only
+   watch and fine sources measure; that a source counts from when it was added
+   unless an earlier date is given; an export of the second sensors' hourly
+   statistics to set the stuck or disturbed tolerance.
+3. Then measure the model again with the same walk-forward review, and only
+   then consider the offline test of a second heat store.
+
+Seen in passing on 30 November: one basement room's thermometer reports an
+empty battery while still sending readings.
+
+The older handover follows; where the two differ, this one stands.
 
 ## Handover, 29 November 2026 (evening)
 
