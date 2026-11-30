@@ -1023,6 +1023,15 @@ Next, in the owner's order (settled later on 30 November):
    the history is to be removed by the list and the exchange entered again
    through the app as the acceptance test; that section also records that a
    thermometer's first hour after a move is still settling, which is open.
+   **Before the app is deployed and the exchange is tested: pause the existing
+   room learner** (owner, 30 November). It is not replaced: planning's room
+   heating still uses its models until stage 3, and it is woken for every room
+   whenever the assignments change, which the first list from the app does.
+   The pause stops its room refits and keeps its last published models, so
+   planning goes on with them; pool and device learning share its job runner
+   and stay on. No switch for this exists yet. Open with the owner: whether
+   the pause covers this home only, every home on the test site, or every
+   home. Its removal stays stage 5, after stages 3 and 4 are verified.
 2. Then the group of temperature sources. Still open with the owner: that
    coarse sources only watch and fine sources measure; that a source counts
    from when it was added unless an earlier date is given; the tolerance at

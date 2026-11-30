@@ -405,8 +405,18 @@ present setting, "from the beginning". It does not copy the hand-entered
 assignment (owner, 30 November): the one exchange in the history is to be
 entered again through the app, as the acceptance test of the whole path.
 
-**Acceptance test: the bedroom's exchange, entered again.** Once the app's side
-is deployed:
+**Acceptance test: the bedroom's exchange, entered again.** To be run after
+the existing room learner is paused, not before (owner, 30 November). The
+first list the app sends removes the hand-entered row, which changes the
+assignments and wakes that learner for every room; its refit of one home has
+taken hours and is not what this test is about. Order:
+
+- Pause the existing learner's room refits. The pause is not built, and its
+  scope (this home, the test site, or everywhere) is not decided; see "Next" in
+  the handover of the [room model](room-rest-model.md).
+- Then deploy the app and run the steps below.
+
+Once the app's side is deployed:
 
 1. The room's list starts as its present thermometer from the beginning. That
    list reaches the website, the hand-entered row is removed, and for a moment
