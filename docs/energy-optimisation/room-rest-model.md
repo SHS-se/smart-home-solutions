@@ -1010,19 +1010,21 @@ Done:
    its sentence, and the temperature chart's dates sit at midnight ("Scoring
    the check without the days a heater was off").
 
-Next, in a new session, in the owner's order:
+Next, in the owner's order (settled later on 30 November):
 
-1. The exchanged or moved thermometer, and the group of temperature sources.
-   The owner's view on 30 November: **both belong in the SHS app.** The
-   website's read-time alignment in item 2 above was built before he said so;
-   whether it stays, or the app sends an aligned or annotated history instead,
-   is the first thing to settle. The app repository's changes publish to the
-   running home on push to `main`, and no permission to push there has been
-   given. Read its `AGENTS.md` first.
-2. Open with the owner before the group is built: that coarse sources only
-   watch and fine sources measure; that a source counts from when it was added
-   unless an earlier date is given; an export of the second sensors' hourly
-   statistics to set the stuck or disturbed tolerance.
+1. The moved or replaced thermometer, before the group of sources. The owner
+   agreed the design in [room sensor inputs](room-sensor-inputs.md), "A moved
+   or replaced thermometer": the app keeps a dated list per room, identity
+   follows Home Assistant's registry ID so a rename is not a change, and the
+   website derives its dated assignments from the list and keeps the read-time
+   alignment. Website first on `dev`, then the app on `main`, which the owner
+   allowed and deploys himself. Not built when this was written.
+2. Then the group of temperature sources. Still open with the owner: that
+   coarse sources only watch and fine sources measure; that a source counts
+   from when it was added unless an earlier date is given; the tolerance at
+   which a source is called stuck or disturbed, which needs the second
+   sensors' hourly statistics. The group's spec is not complete: see the open
+   points in room sensor inputs.
 3. Then measure the model again with the same walk-forward review, and only
    then consider the offline test of a second heat store.
 

@@ -2,8 +2,10 @@
 
 Owner requirements, 29 November 2026. Decided the same day (see "Decisions").
 Built on 30 November: an exchanged thermometer is aligned when the website
-reads a room's history (see "An exchanged thermometer"). Not built: the group
-of sources and the humidity sensor, which are app work. This spans the SHS app
+reads a room's history (see "An exchanged thermometer"). Agreed on 30 November
+and not yet built: the app keeps the dated list of a room's thermometers (see
+"A moved or replaced thermometer"). Not built: the group of sources and the
+humidity sensor, which are app work. This spans the SHS app
 (`shs-ha-integration`), the upload contract and the room model, and must be
 planned against the app repository's own `AGENTS.md` before any change there.
 
@@ -157,21 +159,24 @@ The four points and where each stands:
 1. **Readings carry their instrument.** Already true on the wire and in the raw
    observations. The room's stored hourly history now keeps it too: eight
    characters per room and day, and an hour of the day only on a day when the
-   thermometer changed. Built. Still to do: the app writing the dated
-   assignment itself when the room's thermometer is changed in its settings,
-   so no row is entered by hand.
+   thermometer changed. Built. The app writing the dated assignment itself is
+   designed in "A moved or replaced thermometer" below.
 2. **An exchange needs no correction by the owner, only the marker.** Built,
    see "An exchanged thermometer" below.
 3. **A sensor is accepted when it answers the room's heater.** A sensor in the
    room warms when the heater runs. One that does not, or that follows the
    outdoor temperature, is shown beside the room as a warning with one
    question, and its hours are left out while the room keeps the model it had.
-   Not built. Until it is, a step of more than 5 °C at an exchange is not
-   treated as a difference between two thermometers in one room and shifts
-   nothing.
+   Not built. The owner wants it (30 November); it comes after the dated
+   list and is to be tested on the home's history before any code, because
+   rooms whose heater hardly runs give it little to judge by. Until it exists,
+   a step of more than 5 °C at an exchange is not treated as a difference
+   between two thermometers in one room and shifts nothing.
 4. **A sensor moved without a change in settings** shows as a step against the
    room's neighbours and against its own heater response. The same warning
-   asks; the model does not decide silently. Not built.
+   asks; the model does not decide silently. Not built. A first form of the
+   warning needs no statistics and is part of the design below: Home Assistant
+   assigning the room's thermometer to another room.
 
 ### An exchanged thermometer (built, website, 30 November)
 
@@ -234,6 +239,143 @@ rooms that heat. In that bedroom the fortnight after the exchange goes from
 been hiding part of that fortnight's error. The repair matters for the
 forecast the room gets now, not for the year's score.
 
+### A moved or replaced thermometer: the app keeps the dated list (agreed 30 November, not built)
+
+**What happens today,** read from both repositories on 30 November. The room's
+thermometer setting means "this is the room's thermometer and always was":
+
+- The app stores the Home Assistant entity name as text and derives each
+  reading's `source_key` from that name. Nothing records when the setting
+  changed.
+- A changed setting changes the identity of the app's history capture, for
+  every room, because the capture's signature holds every room's thermometer.
+  The app sends its retained history again, up to 400 days, reading the room's
+  temperature from the new entity for all of it.
+- The website qualifies a room's readings against the thermometer in the app's
+  current room catalogue. Readings from the previous thermometer stop counting
+  (they stay stored), and the new one's past, wherever it was, becomes the
+  room's past. The change also moves the assignment clock, so every room's
+  stored days are reduced again.
+- The read-time alignment above does not run. It needs the history to pass
+  from one `source_key` to another, and the history now holds one.
+- The one exchange in the stored history came out right only because a dated
+  assignment for it had been entered by hand in
+  `energy_heating_history_sources`.
+- A renamed entity is not followed. The saved name no longer exists: a
+  heater's device setting reports the missing entity on that field, a room
+  with only a thermometer stops sending readings (no warning for it was
+  found), and choosing the sensor again under its new name counts as a
+  different thermometer.
+
+**Owner's decisions, 30 November.**
+
+1. The app owns the dated list of which thermometer served a room and since
+   when. The website keeps measuring the step and shifting. The rule that only
+   a hand-reviewed row may state a room's past thermometer is obsolete: the
+   app owns the configuration, not the website.
+2. A thermometer is the Home Assistant device, not its entity name. A rename
+   is expected at a move and must not count as a change of thermometer.
+3. A physical move and the change in the app should happen close together. A
+   gap between them leaves readings that are not the room's, and nothing
+   repairs that afterwards.
+4. A warning that a thermometer appears to be in the wrong room is wanted.
+5. Changes to the app repository may be pushed to `main`; the owner runs the
+   deploy.
+
+**In the app.**
+
+- Each room has a short list, oldest first: the thermometer and the time from
+  which it served the room. An entry holds Home Assistant's permanent registry
+  ID for the entity, the entity name last seen, the fixed key its readings are
+  sent under, and the time. One entry per change of thermometer; nothing is
+  added per reading.
+- The key is fixed when the entry is made. For entries made from existing
+  settings it is the digest of the entity name, as sent until now, so stored
+  readings keep their identity. For new entries it is the digest of the
+  registry ID. A rename therefore changes nothing on the wire.
+- The app follows a rename: when the entity behind a registry ID has another
+  name, the saved settings that hold the old name are rewritten (the room's
+  thermometer and the room's heater settings that repeat it). No entry is
+  added.
+- The list is written in the one place every settings save passes through, so
+  a change made through the room's setting and one made through a heater's
+  device setting are both recorded.
+- "In this room since" is shown when the room's thermometer is changed.
+  Default: now, or the time at which the app saw Home Assistant assign that
+  sensor to this room, when that is earlier. A room's first thermometer counts
+  for all retained history unless a date is given, as it does today, so a new
+  installation starts with its history.
+- The list is shown under the field. An entry can be given another date or
+  removed; when one is removed the entry before it runs on to the next.
+  Nothing is overwritten on the website, so a correction only changes which
+  stored readings count.
+- Wrong room: when Home Assistant assigns a room's thermometer to another
+  room, the app shows a warning beside the room and notes the time. It keeps
+  using the sensor until the setting is changed, as control continuity
+  requires. The noted time is the default end of that entry.
+
+**On the wire.** The room catalogue the app already uploads gains, per room,
+`thermometers`: `[{ "id": string or null, "from": timestamp or null }]`,
+oldest first. `id` is the string whose SHA-256 is the entry's key, and null for
+a stretch with no thermometer; `from` null means from the beginning. The room's
+`source_key` stays and equals the key of the last entry. A catalogue without
+`thermometers`, from an older app, is handled as today.
+
+**On the website.**
+
+- The list is stored with the room in `energy_room_profiles.rooms`.
+- The dated assignments in `energy_heating_history_sources` are derived from
+  it: one row per earlier entry, for the room's present thermometer and meters,
+  with basis `app`. They are replaced whole whenever a list or the room's
+  meters change. `energy_heating_source_matches` and every reader of that table
+  stay as they are, so the rule that also feeds planning's existing learner
+  keeps its form: a reading counts when it comes from the thermometer assigned
+  for its time.
+- A hand-entered row that only changes a room's thermometer is superseded when
+  that room's list arrives. Rows that change a meter are untouched and are
+  still entered by hand.
+- A stretch with no thermometer is a row whose observed source is the reserved
+  name `none`, which no reading carries.
+- The assignments returned to the app leave out the `app` rows. The app builds
+  those from its own list, so a change takes effect without a round trip.
+
+**Nothing earlier is sent or read again.** Appending an entry leaves every
+reading before its time as it was. The app compares its capture identity as a
+timeline and sends history again only from the earliest time at which the old
+and the new timeline differ. On the website the same time bounds the days whose
+stored hours are reduced again.
+
+**Neighbours.** A connected room's exchange is shifted in its neighbours'
+histories as well: that room's change hours and measured offsets are applied to
+its series wherever it is read as a connected room. This closes the limit
+stated under "An exchanged thermometer".
+
+**Filling in the past.** On upgrade the app makes each room's list from its
+present setting, "from the beginning", and from the dated assignments it has
+received for that room. Acceptance: the bedroom whose thermometer was exchanged
+on 9 November still reads −0.89 °C, and no room's stored hours change.
+
+**Limits.**
+
+- A move that the app is told about late leaves the hours in between wrong
+  (decision 3). The time Home Assistant reassigned the sensor narrows that only
+  when Home Assistant was updated at the move.
+- The registry ID survives a rename. A device removed from Home Assistant and
+  added again as a new entity is a new thermometer.
+- Only thermometers are followed through a rename. A heater's actuator and
+  meter entities are still saved by name.
+- A wrong sensor chosen from the right room is not detected until the check
+  against the room's heater exists.
+
+**Order of work.**
+
+1. Website, on `dev`: accept and store the list, derive the assignments, the
+   neighbours' shift. It changes nothing until an app sends a list.
+2. App, on `main`: registry IDs from the gateway, the list and rename
+   following, the field and the list in the room's settings, the warning, the
+   upload, the timeline comparison.
+3. The check against the room's heater, offline on the home's history first.
+
 ### What the app sends
 
 Superseded on 30 November. The text that stood here described a primary sensor
@@ -285,6 +427,22 @@ a fine source is called stuck or disturbed, on more than the one day and one
 pair checked so far. The home's second sensors have a year of hourly
 statistics; an export of them decides it.
 
+Open points found on 30 November, when the owner asked whether this spec is
+complete. It is not; these need settling before any code:
+
+- How the app tells a coarse source from a fine one. Nothing above defines it.
+- What is sent when two fine sources disagree and neither is stuck.
+- The group also feeds the live room temperature that heating control reads.
+  What happens there when sources drop out is not written down.
+- Where the owner sees that a source is stuck or disturbed.
+- "Model use" below still describes the rejected primary and backup design
+  ("the share of the hour that came from the backup sensor") and contradicts
+  "What the app sends".
+- The second sensors' hourly statistics can be read through the Home Assistant
+  connection, so the owner does not need to export them.
+- Adding or removing a source should use the timeline comparison of "A moved
+  or replaced thermometer", not a full re-send of history.
+
 ### What counts as a humidity jump
 
 Checked against ten days of a heated bathroom's humidity: showers show as a
@@ -313,7 +471,8 @@ humid is not excluded wholesale.
    since" date, and the humidity sensor setting, each with helper text.
 2. Resolve the group in the heating history capture and in the live room
    temperature, by the rules above.
-3. Write the dated assignment when a room's own thermometer is changed.
-4. Bump the manifest and, since the core changes, the app version.
+3. Bump the manifest and, since the core changes, the app version.
 
-This publishes to the running home on push, so it is the owner's to start.
+The dated list of a room's thermometers comes before all of this; see "A moved
+or replaced thermometer". The owner allowed pushes to the app's `main` on 30
+November and runs the deploy himself.
