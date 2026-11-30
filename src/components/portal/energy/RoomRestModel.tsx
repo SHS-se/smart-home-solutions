@@ -49,9 +49,12 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
   });
   const hours = check ? check.measured_c.map((measured, index) => ({ x: check.start_hour + index, measured, model: check.model_c[index] })) : [];
   // A day the heater did not run has a metered bar and none for the model: electricity is not compared then.
+  // Each bar is placed at the middle of its own 24 hours, on the same time axis as the temperatures above it.
   const days = check ? check.daily.filter(row => row.metered_kwh !== null)
-    .map(row => ({ x: day(row.hour * HOUR_MS), metered: row.metered_kwh, model: row.model_kwh })) : [];
-  const ticks = hours.length ? midnightTicks(hours[0].x, hours[hours.length - 1].x) : [];
+    .map(row => ({ x: row.hour + 12, metered: row.metered_kwh, model: row.model_kwh })) : [];
+  // Both charts span the same hours and mark the same midnights, so a date is at the same place in each.
+  const span: [number, number] = check ? [check.start_hour, check.start_hour + check.measured_c.length] : [0, 0];
+  const ticks = midnightTicks(span[0], span[1]);
   // Absent from a reply written before the comparison was limited to days the heater ran.
   const heated = typeof check?.heated_days === 'number' ? check.heated_days : null;
   const compared = typeof check?.energy_days === 'number' ? check.energy_days : null;
@@ -128,7 +131,7 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
           <ChartContainer className="h-64 w-full min-w-0" config={{}} role="img" aria-label={t('Uppmätt temperatur och modellens prognos', 'Measured temperature and the model\'s forecast')}>
             <ComposedChart data={hours} margin={{ top: 10, right: 16, left: 0, bottom: 4 }}>
               <CartesianGrid className="stroke-border" />
-              <XAxis dataKey="x" type="number" domain={['dataMin', 'dataMax']} ticks={ticks} tickFormatter={(hour: number) => day(hour * HOUR_MS)} />
+              <XAxis dataKey="x" type="number" domain={span} ticks={ticks} tickFormatter={(hour: number) => day(hour * HOUR_MS)} />
               <YAxis type="number" width={44} domain={['auto', 'auto']} tickFormatter={(value: number) => number(value)} unit="°" />
               <Line dataKey="measured" type="linear" stroke={MEASURED} strokeWidth={1.25} dot={false} isAnimationActive={false} connectNulls={false} />
               <Line dataKey="model" type="linear" stroke={ACCENT} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls={false} />
@@ -155,7 +158,7 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
             <ChartContainer className="h-48 w-full min-w-0" config={{}} role="img" aria-label={t('Uppmätt el och modellens el per dygn', 'Measured electricity and the model\'s electricity per day')}>
               <ComposedChart data={days} margin={{ top: 10, right: 16, left: 0, bottom: 4 }}>
                 <CartesianGrid className="stroke-border" vertical={false} />
-                <XAxis dataKey="x" interval="preserveStartEnd" />
+                <XAxis dataKey="x" type="number" domain={span} ticks={ticks} tickFormatter={(hour: number) => day(hour * HOUR_MS)} />
                 <YAxis type="number" width={44} tickFormatter={(value: number) => number(value)} />
                 {below && <ReferenceLine y={0} stroke={MUTED} />}
                 <Bar dataKey="metered" fill={MUTED} isAnimationActive={false} />

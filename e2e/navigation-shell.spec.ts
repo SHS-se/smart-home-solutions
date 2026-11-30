@@ -735,6 +735,12 @@ test.describe('staff navigation shell', () => {
     await expect(rest.getByTestId('room-rest-below-zero')).toContainText('En stapel under noll');
     await expect(rest.getByRole('img', {name: 'Uppmätt temperatur och modellens prognos', exact: true}).locator('.recharts-line-curve')).toHaveCount(2);
     await expect(rest.getByRole('img', {name: 'Uppmätt el och modellens el per dygn', exact: true}).locator('.recharts-bar-rectangle')).toHaveCount(28);
+    // A date is at the same place in both charts: the same marks, at the same distance from the left.
+    const marks = (name: string) => rest.getByRole('img', {name, exact: true}).locator('.recharts-xAxis .recharts-cartesian-axis-tick-value')
+      .evaluateAll(nodes => nodes.map(node => `${node.textContent} at ${Math.round(node.getBoundingClientRect().left)}`));
+    const temperatureMarks = await marks('Uppmätt temperatur och modellens prognos');
+    expect(temperatureMarks.length).toBeGreaterThanOrEqual(3);
+    expect(await marks('Uppmätt el och modellens el per dygn')).toEqual(temperatureMarks);
     await expect(rest.getByRole('button', {name: 'Ladda ner alla rums timhistorik'})).toBeVisible();
     await expect(rest.getByTestId('room-rest-history')).toHaveText('Bygger på rummets sparade timhistorik sedan 1 mars 2026. Nyare timmar väger tyngre.');
     expect(requests).toContainEqual({home_id: LINKED_HOME_ID, room_key: 'studio', view: 'rest'});

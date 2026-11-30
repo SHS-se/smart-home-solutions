@@ -903,6 +903,14 @@ The temperature chart's date marks were at even steps from where the fortnight
 begins (every 50 hours), so a mark read "22 Nov" at 16:00 on the 22nd and
 "26 Nov" at 20:00 on the 26th. They are now at the viewer's midnights.
 
+The two charts also disagreed with each other, which the owner saw the same
+day: the bars stood in evenly spaced slots labelled with the date each 24-hour
+period begins, thirteen slots under fourteen days of temperatures. The bars are
+now on the temperatures' time axis, each across its own 24 hours, with the same
+date marks, so a date is at the same place in both. The periods still begin at
+the hour the fortnight is counted back from, not at midnight, and a bar
+therefore straddles a date mark; that is where its 24 hours are.
+
 ## Thermometers that do not move
 
 Finding, 29 November 2026: the stored history contains hours that are not
