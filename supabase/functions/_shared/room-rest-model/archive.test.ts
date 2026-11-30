@@ -1,5 +1,6 @@
 // Every room below is SYNTHETIC (synthetic-room.fixture.ts); none is a measured household.
 import { assert, assertEquals, assertRejects } from "@std/assert";
+import { alignThermometers, shiftForThermometerChanges } from "./thermometers.ts";
 import { ARCHIVE_CONTEXT_DAYS, ARCHIVE_REDUCTION, archiveDays, daySources, nextArchiveRuns, readRoomRestArchive, readRoomRestHistory, RoomRestSyncError, seriesFromArchiveDays, syncRoomRestArchive, thermometerChangeHours, type RoomRestDay } from "./archive.ts";
 import { ROOM_REST_HALF_LIFE_DAYS, fitRoomRest } from "./fit.ts";
 import { hourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
@@ -18,9 +19,11 @@ function household(rows: RoomRestRow[], nowMs: number, native = true) {
   // One second per tick, ending shortly before `nowMs`, so the listing's clock falls on the current day.
   const stamp = (tick: number) => new Date(nowMs - 4 * 3_600_000 + tick * 1000).toISOString();
   const table = (name: string) => {
+    // Only this room's days are stored here; a connected room has none.
+    let room = ROOM;
     const query = {
-      select: () => query, eq: () => query, order: () => query,
-      range: (from: number, to: number) => Promise.resolve({ data: [...days.values()].sort((a, b) => String(a.day).localeCompare(String(b.day))).slice(from, to + 1), error: null }),
+      select: () => query, eq: (column: string, value: string) => { if (column === "room_key") room = value; return query; }, order: () => query,
+      range: (from: number, to: number) => Promise.resolve({ data: room !== ROOM ? [] : [...days.values()].sort((a, b) => String(a.day).localeCompare(String(b.day))).slice(from, to + 1), error: null }),
       maybeSingle: () => Promise.resolve({ data: state, error: null }),
       single: () => Promise.resolve({ data: { customer_id: CUSTOMER }, error: null }),
       upsert: (value: Record<string, unknown> | Record<string, unknown>[]) => {
@@ -248,4 +251,39 @@ Deno.test("the view is served from the stored history, says what is still waitin
   const failed = await readRoomRestView(caller, service, HOME, ROOM, "rest", now);
   assert("rest" in failed && failed.rest.model && failed.rest.hours.usable > 1000);
   assertEquals(failed.rest.history, { reduced_days: 0, pending_days: 0, failed: true, step: "list" });
+});
+
+Deno.test("a connected room's exchanged thermometer is shifted in its neighbour's history by what its own days measured", async () => {
+  // Two synthetic rooms. The connected room's thermometer is exchanged on day 20 for one reading 0.9 °C lower.
+  const days = 40, first = Math.floor(START / DAY_MS), step = -0.9, exchange = (first + 20) * 24;
+  const level = (hour: number) => 19 + Math.sin(hour / 24 * 2 * Math.PI);
+  const read = (hour: number) => level(hour) + (hour >= exchange ? step : 0);
+  const stored = (room: string) => Array.from({ length: days }, (_, d) => ({ day: new Date((first + d) * DAY_MS).toISOString().slice(0, 10),
+    room_c: Array.from({ length: 24 }, (_, h) => room === "peer-a" ? read((first + d) * 24 + h) : 20),
+    outdoor_c: Array(24).fill(5), heater_kw: Array(24).fill(0), undirected_kw: Array(24).fill(0), solar_w_m2: Array(24).fill(0),
+    peer_c: room === ROOM ? { "peer-a": Array.from({ length: 24 }, (_, h) => read((first + d) * 24 + h)) } : {},
+    source: room === "peer-a" ? (d < 20 ? "aaaaaaaa" : "bbbbbbbb") : "cccccccc", source_hour: null }));
+  let failing = false;
+  const service = { from: () => {
+    let room = "";
+    const query = { select: () => query, order: () => query, eq: (column: string, value: string) => { if (column === "room_key") room = value; return query; },
+      range: () => Promise.resolve(failing && room === "peer-a" ? { data: null, error: { message: "synthetic failure" } } : { data: stored(room), error: null }) };
+    return query;
+  } };
+  const { series, thermometers } = await readRoomRestHistory(service, HOME, ROOM, PEERS);
+  assertEquals(thermometers, []);
+  // Before the exchange the neighbour's temperature is in the frame of the thermometer it has now; after it, as read.
+  const at = (hour: number) => series.peer_c[0][hour - series.start_hour];
+  assert(Math.abs(at(exchange - 30) - (level(exchange - 30) + step)) < 0.1);
+  assertEquals(at(exchange + 30), read(exchange + 30));
+  // The step is gone from the neighbour's series.
+  assert(Math.abs(at(exchange) - at(exchange - 1) - (level(exchange) - level(exchange - 1))) < 0.1);
+  // A neighbour whose days cannot be read leaves this room's history as stored.
+  failing = true;
+  const unshifted = await readRoomRestHistory(service, HOME, ROOM, PEERS);
+  assertEquals(unshifted.series.peer_c[0][exchange - 30 - unshifted.series.start_hour], read(exchange - 30));
+  // The shift is the one the room's own alignment applies.
+  const own = alignThermometers(seriesFromArchiveDays(stored("peer-a").map(row => ({ ...row, day: Math.floor(Date.parse(row.day) / DAY_MS) })), []), [exchange]);
+  assertEquals(Array.from(shiftForThermometerChanges(Float64Array.from({ length: 4 }, () => 1), exchange - 2, [{ hour: exchange, offset_c: own.thermometers[0].offset_c }])),
+    [1 + own.thermometers[0].offset_c!, 1 + own.thermometers[0].offset_c!, 1, 1]);
 });

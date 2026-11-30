@@ -2,9 +2,9 @@
 
 Owner requirements, 29 November 2026. Decided the same day (see "Decisions").
 Built on 30 November: an exchanged thermometer is aligned when the website
-reads a room's history (see "An exchanged thermometer"). Agreed on 30 November
-and not yet built: the app keeps the dated list of a room's thermometers (see
-"A moved or replaced thermometer"). Not built: the group of sources and the
+reads a room's history (see "An exchanged thermometer"). Agreed on 30 November:
+the app keeps the dated list of a room's thermometers (see "A moved or
+replaced thermometer"). The website's side of that is built; the app's is not. Not built: the group of sources and the
 humidity sensor, which are app work. This spans the SHS app
 (`shs-ha-integration`), the upload contract and the room model, and must be
 planned against the app repository's own `AGENTS.md` before any change there.
@@ -239,7 +239,7 @@ rooms that heat. In that bedroom the fortnight after the exchange goes from
 been hiding part of that fortnight's error. The repair matters for the
 forecast the room gets now, not for the year's score.
 
-### A moved or replaced thermometer: the app keeps the dated list (agreed 30 November, not built)
+### A moved or replaced thermometer: the app keeps the dated list (agreed 30 November; website built, app not)
 
 **What happens today,** read from both repositories on 30 November. The room's
 thermometer setting means "this is the room's thermometer and always was":
@@ -317,38 +317,66 @@ thermometer setting means "this is the room's thermometer and always was":
 **On the wire.** The room catalogue the app already uploads gains, per room,
 `thermometers`: `[{ "id": string or null, "from": timestamp or null }]`,
 oldest first. `id` is the string whose SHA-256 is the entry's key, and null for
-a stretch with no thermometer; `from` null means from the beginning. The room's
-`source_key` stays and equals the key of the last entry. A catalogue without
-`thermometers`, from an older app, is handled as today.
+a stretch with no thermometer; `from` null means from the beginning and is
+allowed on the first entry only. The room's `source_key` stays and equals the
+key of the last entry. A catalogue without `thermometers`, from an older app,
+is handled as today. A list that is not sound is left out for that room, which
+is then handled as today; the reply counts them as
+`thermometer_lists_ignored`. It never fails the upload, which also carries the
+home's readings.
 
-**On the website.**
+**On the website.** Built on 30 November
+(`20261130140000_room_thermometer_lists.sql`, the catalogue parser in
+`energy-room-observations`). It changes nothing until an app sends a list.
 
 - The list is stored with the room in `energy_room_profiles.rooms`.
 - The dated assignments in `energy_heating_history_sources` are derived from
-  it: one row per earlier entry, for the room's present thermometer and meters,
-  with basis `app`. They are replaced whole whenever a list or the room's
-  meters change. `energy_heating_source_matches` and every reader of that table
-  stay as they are, so the rule that also feeds planning's existing learner
-  keeps its form: a reading counts when it comes from the thermometer assigned
-  for its time.
-- A hand-entered row that only changes a room's thermometer is superseded when
-  that room's list arrives. Rows that change a meter are untouched and are
-  still entered by hand.
-- A stretch with no thermometer is a row whose observed source is the reserved
-  name `none`, which no reading carries.
-- The assignments returned to the app leave out the `app` rows. The app builds
-  those from its own list, so a change takes effect without a round trip.
+  it (`derive_room_thermometer_assignments`): one row per earlier entry, for
+  the room's present thermometer and meters, with basis `app`. They are brought
+  in line when the catalogue differs from the stored one and when a room's
+  meter changes. Rows that already say the same are not touched, so a repeated
+  catalogue moves no clock. `energy_heating_source_matches` and every reader of
+  that table are unchanged, so the rule that also feeds planning's existing
+  learner keeps its form: a reading counts when it comes from the thermometer
+  assigned for its time.
+- A list asks for nothing when it is not well formed or when its last entry is
+  not the thermometer the catalogue names for the room.
+- A stretch with no thermometer, and the time before a first entry that has a
+  date, is a row whose observed source is the reserved name `none`, which no
+  reading carries.
+- An assignment entered by hand for the room's present thermometer keeps the
+  stretch it covers, and the list fills the rest. That keeps the one reviewed
+  exchange exactly as it is. Once that thermometer is no longer the room's, the
+  hand-entered row matches nothing and the list speaks for the whole time.
+  Rows that change a meter are still entered by hand.
+- Deriving runs inside the catalogue upload and on a meter change. A failure
+  there is logged and loses neither the catalogue nor the readings.
+- The assignments are returned to the app as before, the derived ones
+  included, and the app replays each stretch from them with the code it has.
+  The precedence above is therefore decided in one place. A change takes one
+  exchange to reach the app's replay; until then the website refuses the
+  readings it should refuse.
 
-**Nothing earlier is sent or read again.** Appending an entry leaves every
-reading before its time as it was. The app compares its capture identity as a
-timeline and sends history again only from the earliest time at which the old
-and the new timeline differ. On the website the same time bounds the days whose
-stored hours are reduced again.
+**Nothing earlier is sent again.** Appending an entry leaves every reading
+before its time as it was. The app is to compare its capture identity as a
+timeline and send history again only from the earliest time at which the old
+and the new timeline differ. Not built.
 
-**Neighbours.** A connected room's exchange is shifted in its neighbours'
-histories as well: that room's change hours and measured offsets are applied to
-its series wherever it is read as a connected room. This closes the limit
-stated under "An exchanged thermometer".
+Not built on the website, and not promised by the above: a changed list moves
+the assignment clock, so every room's stored days are reduced again, in the
+bounded pieces described in the room model, and the existing learner is woken
+for every room, both as after a hand-entered assignment. Bounding that to the
+days from the change needs the clock to carry the time of the change.
+
+**Neighbours.** Built on 30 November. A connected room's exchange is shifted
+in its neighbours' histories as well: when a room's history is read, each
+connected room's own stored days say whether its thermometer was exchanged,
+and its temperatures are then shifted by what those days measured
+(`connectedRoomThermometers`, `shiftForThermometerChanges`). This closes the
+limit stated under "An exchanged thermometer". Two limits remain: the
+connected room's own stored days must be current, which today happens when
+that room is viewed or exported, and the Model tab does not yet say that a
+connected room was shifted.
 
 **Filling in the past.** On upgrade the app makes each room's list from its
 present setting, "from the beginning", and from the dated assignments it has
@@ -370,7 +398,7 @@ on 9 November still reads −0.89 °C, and no room's stored hours change.
 **Order of work.**
 
 1. Website, on `dev`: accept and store the list, derive the assignments, the
-   neighbours' shift. It changes nothing until an app sends a list.
+   neighbours' shift. Done on 30 November.
 2. App, on `main`: registry IDs from the gateway, the list and rename
    following, the field and the list in the room's settings, the warning, the
    upload, the timeline comparison.

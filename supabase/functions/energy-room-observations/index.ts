@@ -30,5 +30,6 @@ serve(async (request) => {
     console.error("[ROOM-OBSERVATIONS] storage failed", error.code);
     return json({ error: "storage_failed" }, 500);
   }
-  return json({ ...data, readings_ignored: upload.ignored });
+  if (upload.thermometerListsIgnored) console.warn("[ROOM-OBSERVATIONS] thermometer lists ignored", upload.thermometerListsIgnored);
+  return json({ ...data, readings_ignored: upload.ignored, thermometer_lists_ignored: upload.thermometerListsIgnored });
 });

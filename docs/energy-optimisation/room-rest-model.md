@@ -1017,8 +1017,9 @@ Next, in the owner's order (settled later on 30 November):
    or replaced thermometer": the app keeps a dated list per room, identity
    follows Home Assistant's registry ID so a rename is not a change, and the
    website derives its dated assignments from the list and keeps the read-time
-   alignment. Website first on `dev`, then the app on `main`, which the owner
-   allowed and deploys himself. Not built when this was written.
+   alignment. The website's side is built and on `dev`: it changes nothing
+   until an app sends a list. The app's side, on `main`, which the owner
+   allowed and deploys himself, is not built.
 2. Then the group of temperature sources. Still open with the owner: that
    coarse sources only watch and fine sources measure; that a source counts
    from when it was added unless an earlier date is given; the tolerance at

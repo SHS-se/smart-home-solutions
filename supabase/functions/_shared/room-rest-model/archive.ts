@@ -10,7 +10,7 @@
 import { readConnectedRoomSourceRows } from "../device-model-learning/room.ts";
 import { roomHeatingDirectionKnown } from "../planner/models/room/observation.ts";
 import { emptyHourlySeries, hourlyRoomSeries, type HourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
-import { alignThermometers, type ThermometerChange } from "./thermometers.ts";
+import { alignThermometers, shiftForThermometerChanges, type ThermometerChange } from "./thermometers.ts";
 import type { RoomRestSync } from "./view.ts";
 
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
@@ -183,21 +183,51 @@ export const readRoomRestArchive = async (
   service: any, homeId: string, roomKey: string, peers: readonly string[],
 ): Promise<HourlyRoomSeries> => (await readRoomRestHistory(service, homeId, roomKey, peers)).series;
 
-/** The same history with each exchange of the room's thermometer and the shift applied for it. */
-export async function readRoomRestHistory(
-  // deno-lint-ignore no-explicit-any
-  service: any, homeId: string, roomKey: string, peers: readonly string[],
-): Promise<{ series: HourlyRoomSeries; thermometers: ThermometerChange[] }> {
+/** A room's stored days, oldest first, with the named columns. */
+// deno-lint-ignore no-explicit-any
+async function storedDays(service: any, homeId: string, roomKey: string, columns: string): Promise<RoomRestDay[]> {
   const days: RoomRestDay[] = [];
   for (let from = 0;; from += 1000) {
     const { data, error } = await service.from("energy_room_rest_days")
-      .select("day,room_c,outdoor_c,heater_kw,undirected_kw,solar_w_m2,peer_c,source,source_hour").eq("home_id", homeId).eq("room_key", roomKey)
-      .order("day").range(from, from + 999);
+      .select(columns).eq("home_id", homeId).eq("room_key", roomKey).order("day").range(from, from + 999);
     if (error) throw new Error(`energy_room_rest_days: ${error.message}`);
     for (const row of data ?? []) days.push({ ...row, day: dayOf(row.day) });
     if ((data?.length ?? 0) < 1000) break;
   }
-  return alignThermometers(seriesFromArchiveDays(days, peers), thermometerChangeHours(days));
+  return days;
+}
+
+/**
+ * The exchanges of a connected room's own thermometer, measured on that room's
+ * stored days. Its temperatures are only read in full when its days show an
+ * exchange. A room that is not stored, or cannot be read, has none: a
+ * neighbour's history never fails this room's.
+ */
+// deno-lint-ignore no-explicit-any
+async function connectedRoomThermometers(service: any, homeId: string, roomKey: string): Promise<ThermometerChange[]> {
+  try {
+    if (!thermometerChangeHours(await storedDays(service, homeId, roomKey, "day,source,source_hour")).length) return [];
+    const days = await storedDays(service, homeId, roomKey, "day,room_c,source,source_hour");
+    return alignThermometers(seriesFromArchiveDays(days, []), thermometerChangeHours(days)).thermometers;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * The same history with each exchange of the room's thermometer and the shift
+ * applied for it. A connected room's exchange steps in this room's history as
+ * well, so that room's temperatures are shifted by what its own days measured.
+ */
+export async function readRoomRestHistory(
+  // deno-lint-ignore no-explicit-any
+  service: any, homeId: string, roomKey: string, peers: readonly string[],
+): Promise<{ series: HourlyRoomSeries; thermometers: ThermometerChange[] }> {
+  const days = await storedDays(service, homeId, roomKey, "day,room_c,outdoor_c,heater_kw,undirected_kw,solar_w_m2,peer_c,source,source_hour");
+  const own = alignThermometers(seriesFromArchiveDays(days, peers), thermometerChangeHours(days));
+  const peer_c = await Promise.all(peers.map(async (peer, j) =>
+    shiftForThermometerChanges(own.series.peer_c[j], own.series.start_hour, await connectedRoomThermometers(service, homeId, peer))));
+  return { series: { ...own.series, peer_c }, thermometers: own.thermometers };
 }
 
 /**

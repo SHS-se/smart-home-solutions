@@ -108,3 +108,23 @@ export function alignThermometers(series: HourlyRoomSeries, changeHours: readonl
   return { series: { ...series, room_c: aligned },
     thermometers: at.map((t, k) => ({ hour: series.start_hour + t, offset_c: offsets[k] === null ? null : Math.round(offsets[k]! * 100) / 100 })) };
 }
+
+/**
+ * The same shifts applied to another series of that room's readings: its
+ * temperature as a connected room sees it. `changes` are the room's exchanges
+ * as `alignThermometers` reported them, and `startHour` is the hour of
+ * `values[0]`. An exchange that could not be measured shifts nothing.
+ */
+export function shiftForThermometerChanges(values: Float64Array, startHour: number, changes: readonly ThermometerChange[]): Float64Array {
+  const sorted = changes.filter(change => Number.isSafeInteger(change.hour)).sort((a, b) => a.hour - b.hour);
+  if (!sorted.some(change => change.offset_c)) return values;
+  const shifted = Float64Array.from(values);
+  let shift = 0;
+  for (let k = sorted.length - 1; k >= 0; k--) {
+    shift += sorted[k].offset_c ?? 0;
+    if (shift === 0) continue;
+    const from = Math.max(0, k ? sorted[k - 1].hour - startHour : 0), to = Math.min(shifted.length, sorted[k].hour - startHour);
+    for (let t = from; t < to; t++) shifted[t] += shift;
+  }
+  return shifted;
+}
