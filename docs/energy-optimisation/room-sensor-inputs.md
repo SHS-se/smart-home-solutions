@@ -7,8 +7,10 @@ the app keeps the dated list of a room's thermometers (see "A moved or
 replaced thermometer"). Both sides are built; the app's is not yet deployed to
 the home, and the acceptance test there has not been run. Agreed on 30
 November (evening): how a room's group of thermometers forms one temperature
-(see "How the group forms one temperature"). Not built: the group of sources
-and the humidity sensor, which are app work. This spans the SHS app
+(see "How the group forms one temperature"). Built in the app that evening
+for the room's history, and not yet deployed to the home: see "The group as
+built". Not built: the group in the live temperature that heating control
+reads, and the humidity sensor. This spans the SHS app
 (`shs-ha-integration`), the upload contract and the room model, and must be
 planned against the app repository's own `AGENTS.md` before any change there.
 
@@ -595,8 +597,8 @@ stores it.
 ### The group of sources: what is settled and what is not
 
 Settled on 30 November from what the two repositories already do. The owner
-agreed the blend below that evening, on the condition that it works (see
-"Before any code").
+agreed the blend below that evening, on the condition that it works, and then
+asked for it to be built (see "The group as built").
 
 - **Setting.** The room keeps its "Room temperature" sensor. One new optional
   setting, a list: "More thermometers in this room".
@@ -608,12 +610,14 @@ agreed the blend below that evening, on the condition that it works (see
   by the owner.
 - **Coarse sources watch, fine sources measure.** Agreed by the owner on 30
   November (evening). The rule and the measurement behind it are in "How the
-  group forms one temperature".
+  group forms one temperature"; the figures it was built with are in "The
+  group as built".
 - **Offsets.** The median difference over the most recent seven days' worth of
   hours in which both sources were healthy, recomputed from Recorder
   statistics in each capture so that replaying history gives the same answer.
   The offset is kept from the last time both were healthy: a source whose
   reference has been dead for a month still stands in with the offset it had.
+  As built, for up to 60 days.
   The first wording here, "the trailing seven days", could be read as dropping
   the stand-in once the reference had been dead for a week, which is the case
   the group exists for. Fewer than 24 such hours ever: the source only
@@ -682,33 +686,146 @@ instead of holding each until the next. The two sources then agree within
 held). It needs the raw reports, which Home Assistant keeps for ten days by
 default, so retained history could not be replayed to the same answer.
 
-### Before any code
+### The group as built (app, 30 November, evening)
 
-The owner's condition is that it works. To be shown on the home's history
-before the app work starts:
+Built in `shs-ha-integration` on the owner's word to implement it, pushed to
+`main` and not yet deployed. Nothing has run on the home. A room without
+further thermometers is captured exactly as before, and nothing more is read
+for it, so deploying changes nothing until a thermometer is added to a room.
 
-- The tolerance at which a source is called stuck, disturbed or in
-  disagreement, on more than one pair. The eight days above add one figure:
-  the worst disagreement of a healthy pair was 0.97 °C on 15-minute means.
-  The second sensors' hourly statistics can be read through the Home
-  Assistant connection, so the owner does not need to export them.
-- The step that separates fine from coarse. On the pair above any cut between
-  0.5 and 1.0 °C does; the other rooms' second sensors decide it.
-- The rules replayed on stored history: a source frozen at many moments, how
-  long until it is noticed and how far the value was wrong meanwhile; and the
-  dead stretch that a second sensor recorded, rebuilt.
+**What changed from the rules agreed above, and why.** Two things were found
+when the rules were run on recorded sensors before the code was written.
 
-Open design points:
+1. *Not every sensor in a room follows the room.* Five days of hourly
+   statistics of a bedroom with three sensors: the smoke alarm, on the
+   ceiling, rose to 24.8 °C when the room's thermometer read 20.9, at every
+   heating, and sat within 0.3 °C of it overnight. The third sensor stayed
+   within about 0.9 °C of its offset. A fixed tolerance would have called
+   that smoke alarm wrong at every heating and left the room without a
+   reading, and standing in it would have credited the heater with twice
+   the rise. So each source is tested for whether it follows the room, from
+   its own history, and one that does not never forms the value.
+2. *A coarse source is unchanged most of the time.* A smoke alarm that
+   reports once an hour shows one value for an hour at a time. Taking "has
+   not changed" as "has stopped" blamed it whenever the room's thermometer
+   jumped. So a source can be called stuck only after it has shown one value
+   for three hours, which neither sensor of the measured pair did while
+   healthy (79 and 120 minutes at the longest).
 
-- What the live room temperature that heating control reads does when sources
-  drop out, beyond the disagreement case above.
-- Where the owner sees that a source is stuck, disturbed or in disagreement.
-- Where a source's step is learned and kept. It shows only in raw reports,
-  not in Recorder statistics.
-- A value Home Assistant shows again after an outage must not count as a
-  report or as a change.
-- How adding or removing a source enters the timeline comparison, so that
-  only the stretch it affects is sent again.
+**The rules as built.**
+
+- **Offset and spread.** For each further source, from the hours before the
+  day an interval falls on, so that any capture of that interval resolves the
+  same way: the median difference of its hourly mean to the room's own
+  sensor, and the spread, the distance from that offset it stays within 19
+  hours in 20. From the most recent 168 hours in which both had a reading,
+  neither was stuck and the source counted for the room; at least 24. When
+  the last 7 days do not hold 24, the 60 days before are read. Beyond 60 days
+  nothing is kept: the source cannot form the value until both have run
+  together for a day again.
+- **Follows the room:** spread of 0.75 °C or less. The measured smoke alarm
+  that follows had 0.43; the one on the ceiling strays by more than three
+  degrees.
+- **Step:** the size of a source's changes between reports, nine times in
+  ten, from a week of its raw reports, measured at most once a day and kept.
+  The measured pair: 0.52 and 1.00 °C. A value Home Assistant shows again
+  after an outage is no change and counts for nothing.
+- **Measures:** the room's own sensor, and a further source that follows the
+  room and whose step is at most 1.25 times the room's own. Others that
+  follow the room stand by.
+- **Stuck:** one value for three hours or more, while another source ranged
+  by more than their tolerance since it last changed. The tolerance is the
+  stopped source's step plus twice the larger spread of the two, and at
+  least 1.0 °C: 1.4 °C for the measured thermometer judged by its smoke
+  alarm. It stays stuck until it changes.
+- **Agreement:** two sources that follow the room agree when their
+  offset-corrected readings are within three times the spread, and at least
+  1.0 °C. Of three or more, one outside that of their median is left out.
+  Two that disagree: one that has shown one value for three hours is the one
+  that stopped; otherwise there is no reading.
+- **The value:** from the sources that measure, one alone, the mean of two,
+  the median of three or more. With none healthy, from the sources standing
+  by, the same way. With no healthy source that follows the room, no reading.
+- **A source counts from when it was added**, unless an earlier time is
+  given. One taken out keeps the time it counted for.
+
+**Replayed on the owner's eight days** (a thermometer and a smoke alarm in
+one room, the group's rules run on statistics rebuilt from the raw reports):
+
+- Both healthy: the room's value was the thermometer's own in all 544
+  quarter-hours and all 136 hours. No source was called stuck and no interval
+  lost its reading.
+- The thermometer stopped at 60 random moments: noticed after 3.1 hours at
+  the median, 5.7 nine times in ten and 9.7 at worst, the slow ones in a
+  room that was still. Until then the stopped value was wrong by 1.2 °C at
+  the median and 1.9 at worst. Afterwards the smoke alarm, standing in, was
+  within 0.11 °C of what the thermometer really read at the median, 0.42
+  nine times in ten and 0.96 at worst.
+- The smoke alarm stopped at 60 random moments: noticed every time, after
+  3.9 hours at the median. The room's value stayed the thermometer's, except
+  that 121 quarter-hours of some 5,700 replayed had no reading: the two
+  disagreed before the three hours were up.
+- The thermometer made to read as if held in a hand for most of an hour:
+  those quarter-hours have no reading, and the readings before and after are
+  the thermometer's.
+
+**In the app.**
+
+- The setting is in the room's settings, in the temperature probe's panel
+  under "More thermometers in this room", not under "Add a setting": it
+  belongs to the room, and a heated room's probe is edited through its
+  heater. Only another temperature sensor that Home Assistant has in that
+  room can be added. Each one shows what it is doing, how far it reads from
+  the probe and its step, and has its own "In this room since".
+- Further thermometers are a record beside the settings, like the dated
+  list, in the same file. Nothing is projected to Home Assistant and
+  execution reads none of it. A rename is followed. One that is made the
+  room's own probe stops being a further one.
+- A stopped source, two that disagree, and a room with no usable thermometer
+  are each raised as a warning.
+- The wire is unchanged. The resolved value is sent under the room's own key
+  in the room's own row, the house temperature and the home's thermometer
+  readings. Whether the room's own sensor moved is not stated for an
+  interval it did not form alone.
+- Adding a source sends again only from the time it counts, for the rooms'
+  rows and for the home's thermometer readings, by the timeline comparison
+  of "A moved or replaced thermometer". Taking one out sends nothing again.
+- When the group's earlier hours cannot be read, the capture goes on from
+  the room's own sensor alone and counts the failure.
+- Code: `shs_core/room_thermometer_group.py` holds the rules, all pure.
+  `shs_core/room_thermometers.py` holds the further sources and their
+  timeline. The capture resolves them in `capture_heating_history`.
+
+**Checked.** 22 new tests of the rules, the capture and the exchange on
+synthetic rooms, with the app's 1,926 core tests, 218 app tests and 94
+browser tests passing.
+
+**Not built, and limits.**
+
+- **Heating control still reads the room's own sensor alone.** A stopped
+  probe still holds a relay heater's control as it does today. What control
+  should do when sources drop out is not designed, and it changes what
+  execution does, so it needs the owner's word first.
+- The room observation slots the app uploads with the room catalogue, and
+  the thermal rows of the existing room learner, still carry the room's own
+  sensor alone.
+- Not verified: that the website reduces a room's stored days again when
+  readings it already has are sent again with another value. The assignment
+  clock does not move for a group.
+- With two sources, a disturbed probe cannot be told from a live one when
+  the other has shown one value for three hours, which happens in a room
+  that is still. The disturbed readings then pass, as they do today.
+- The limits are from one pair and one bedroom in one home: the 0.75 °C for
+  following the room, the 1.25 for measuring, the three hours.
+- A source learns nothing in its first day beside the probe, unless an
+  earlier "In this room since" is given.
+
+**Next.** The owner deploys the app and adds a second thermometer to a room.
+After a day it should read "Checks the probe, and takes over if the probe
+stops", and the room's readings should be what they were. Then the room
+whose thermometer had a flat battery: with its second sensor given its real
+"in this room since", the dead stretch that sensor recorded should be
+rebuilt.
 
 ### What counts as a humidity jump
 
@@ -736,13 +853,14 @@ humid is not excluded wholesale.
 
 ### App work, in order
 
-First the checks under "Before any code".
-
 1. The list setting "More thermometers in this room" with its "in this room
-   since" date, and the humidity sensor setting, each with helper text.
-2. Resolve the group in the heating history capture and in the live room
-   temperature, by the rules above.
-3. Bump the manifest and, since the core changes, the app version.
+   since" date and helper text. Done on 30 November.
+2. Resolve the group in the heating history capture. Done on 30 November.
+3. Resolve the group in the live room temperature. Not designed; see "The
+   group as built".
+4. The humidity sensor setting, with helper text. Not built.
+5. Each change bumps the manifest and, when the core changes, the app
+   version.
 
 The dated list of a room's thermometers comes before all of this; see "A moved
 or replaced thermometer". The owner allowed pushes to the app's `main` on 30

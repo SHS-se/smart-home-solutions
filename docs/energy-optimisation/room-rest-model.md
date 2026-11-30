@@ -1033,12 +1033,14 @@ Next, in the owner's order (settled later on 30 November):
    the pause covers this home only, every home on the test site, or every
    home. Its removal stays stage 5, after stages 3 and 4 are verified.
 2. Then the group of temperature sources. Agreed by the owner on 30 November
-   (evening), on the condition that it works: the finest healthy sources form
-   the room's temperature and coarser ones watch and stand in, and no reading
-   is sent while two sources disagree and neither is stuck. Still open: that a
-   source counts from when it was added unless an earlier date is given; the
-   tolerance at which a source is called stuck or disturbed; the step that
-   separates fine from coarse. See "Before any code" in room sensor inputs.
+   (evening): the finest healthy sources form the room's temperature and
+   coarser ones watch and stand in, and no reading is sent while two sources
+   disagree and neither is stuck. Built in the app that evening for the
+   room's history and pushed to `main`; the owner deploys it. A room without
+   further thermometers is read exactly as before. Not built: the group in
+   the live temperature that heating control reads. Nothing has run on the
+   home. See "The group as built" in room sensor inputs for the rules, what
+   was measured and the limits.
 3. Then measure the model again with the same walk-forward review, and only
    then consider the offline test of a second heat store.
 
