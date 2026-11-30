@@ -617,7 +617,7 @@ asked for it to be built (see "The group as built").
   statistics in each capture so that replaying history gives the same answer.
   The offset is kept from the last time both were healthy: a source whose
   reference has been dead for a month still stands in with the offset it had.
-  As built, for up to 60 days.
+  As built, for up to 90 days.
   The first wording here, "the trailing seven days", could be read as dropping
   the stand-in once the reference had been dead for a week, which is the case
   the group exists for. Fewer than 24 such hours ever: the source only
@@ -720,9 +720,10 @@ when the rules were run on recorded sensors before the code was written.
   sensor, and the spread, the distance from that offset it stays within 19
   hours in 20. From the most recent 168 hours in which both had a reading,
   neither was stuck and the source counted for the room; at least 24. When
-  the last 7 days do not hold 24, the 60 days before are read. Beyond 60 days
+  the last 7 days do not hold 24, the 90 days before are read. Beyond 90 days
   nothing is kept: the source cannot form the value until both have run
-  together for a day again.
+  together for a day again. It was 60 days at first; the home's own case, a
+  thermometer that showed one value for 60 days, sat exactly on that limit.
 - **Follows the room:** spread of 0.75 °C or less. The measured smoke alarm
   that follows had 0.43; the one on the ceiling strays by more than three
   degrees.
@@ -798,6 +799,33 @@ one room, the group's rules run on statistics rebuilt from the raw reports):
 - Code: `shs_core/room_thermometer_group.py` holds the rules, all pure.
   `shs_core/room_thermometers.py` holds the further sources and their
   timeline. The capture resolves them in `capture_heating_history`.
+
+**Corrected after the first deploy (30 November, late evening).** Found once
+the owner had added thermometers to several rooms:
+
+- The room's own probe was offered as its second thermometer. A thermometer
+  that also reports its internal chip temperature has two temperature
+  entities under one name in Home Assistant. The gateway now says which
+  device each temperature sensor is part of and which are diagnostic, and a
+  sensor on the probe's own device, or a device's internal temperature, is
+  neither offered nor accepted. Every sensor is shown with its entity.
+- The app captures history through a shallow copy of the household. The
+  group's status was assigned to that copy, so the room's settings stayed at
+  "Waiting for its next readings" and no warning was raised. Each source's
+  step was written to a record the copy does not save, so a week of raw
+  reports was read again at every capture. The status is now changed in
+  place, steps are measured in the background at most once a day, and the
+  hours before a window are read once while that window is captured again.
+  The tests had driven the household directly and not through the copy; two
+  now do.
+
+**How long a source takes to be used.** What is learned is taken from the
+hours before the UTC day an interval falls on, and 24 are needed. A source
+added one evening is therefore used from 00:00 UTC two days later, a little
+over a day. Given an earlier "In this room since", it is used at once, and
+the readings from that time are sent again for every room: about three hours
+of history a minute at the app's ordinary pace, during which the newest
+readings wait their turn.
 
 **Checked.** 22 new tests of the rules, the capture and the exchange on
 synthetic rooms, with the app's 1,926 core tests, 218 app tests and 94
