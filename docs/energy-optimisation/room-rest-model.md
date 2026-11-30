@@ -754,7 +754,7 @@ meter, first fortnight and the autumn of the house change set aside:
 | Room | Meter, kWh | Error per fortnight | Typical |
 |---|---|---|---|
 | Ground-floor bathroom | 515 | 3.5 % | 3 % |
-| Bathroom with floor heating upstairs | 705 | 7.1 % | 9 % |
+| Upstairs bathroom | 705 | 7.1 % | 9 % |
 | Living room | 1,013 | 8.2 % | 8 % |
 | Room with a heat pump upstairs | 587 | 8.6 % | 10 % |
 | Bedroom, the largest of the small heaters | 835 | 10.0 % | 7 % |
@@ -793,7 +793,7 @@ fortnights of 22–44 kWh on a meter of 0–35, in both directions.
   says, in the first hour after the heater stops it cools 0.06–0.18 °C more,
   and for the nine hours after that it cools 0.05–0.16 °C an hour less. Over a
   run the model gives 70–84 % of the measured rise in five rooms. The two
-  rooms with floor heating do not show it. A room has air that answers within
+  rooms whose fit has a heater delay do not show it. A room has air that answers within
   the hour and a structure that answers over a day; the model has one store.
 - *The cooling rate is not pinned down.* Within one heating season, seven fits
   three weeks apart: the time for a room to lose most of its gap ranges 34–59
