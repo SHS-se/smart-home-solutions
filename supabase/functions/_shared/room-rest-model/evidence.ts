@@ -7,12 +7,12 @@
  */
 import { sliceHourly, type HourlyRoomSeries } from "./hourly.ts";
 import { delayedHeaterKw, fitRoomRest, HEATED_KW, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
-import { heaterOffChangeCPerH, hourlySunWarming, restTemperature, stepRoomRest, steadyLiftCPerKw } from "./forecast.ts";
+import { heaterOffChangeCPerH, hourlyGivenWarming, hourlySunWarming, restTemperature, stepRoomRest, steadyLiftCPerKw } from "./forecast.ts";
 import { stepRoomRestBreakdown, type RoomRestDayBreakdown } from "./breakdown.ts";
 import type { SunLocation } from "./sun.ts";
 
 const peersAt = (series: HourlyRoomSeries, t: number) => series.peer_c.map(values => values[t]);
-/** The sun's hourly warming under the model (hourlySunWarming), computed once per call. */
+/** The hourly warming the model takes as given, the sun's and the surroundings' (hourlyGivenWarming), computed once per call. */
 type Sun = Float64Array;
 const surroundingsAt = (series: HourlyRoomSeries, sun: Sun, t: number) =>
   !Number.isNaN(series.outdoor_c[t] + sun[t]) && series.peer_c.every(values => !Number.isNaN(values[t]));
@@ -36,7 +36,7 @@ export interface RestDayPoint {
 
 /** Graph 1 — where the room settles: one point per complete day. */
 export function restDayPoints(series: HourlyRoomSeries, model: RoomRestModel, location: SunLocation | null = null): RestDayPoint[] {
-  const sun = hourlySunWarming(series, model, location);
+  const sun = hourlyGivenWarming(series, model, location);
   const points: RestDayPoint[] = [], lift = steadyLiftCPerKw(model);
   const first = Math.ceil(series.start_hour / 24) * 24 - series.start_hour;
   for (let from = first; from + 24 <= series.room_c.length; from += 24) {
@@ -70,7 +70,7 @@ export interface ReturnBin {
 
 /** Graph 2 — how fast it returns: heater-off hours grouped by distance from rest. */
 export function returnBins(series: HourlyRoomSeries, model: RoomRestModel, widthC = 0.25, location: SunLocation | null = null): ReturnBin[] {
-  const sun = hourlySunWarming(series, model, location);
+  const sun = hourlyGivenWarming(series, model, location);
   const delayed = delayedHeaterKw(series.heater_kw, model.heater?.lag_h ?? 0);
   const bins = new Map<number, { gap: number; change: number; hours: number }>();
   for (let t = 0; t + 1 < series.room_c.length; t++) {
@@ -102,7 +102,7 @@ export interface HeatingRunPoint {
 
 /** Graph 3 — what the heater adds: each measured run beside the model's answer for it. */
 export function heatingRunPoints(series: HourlyRoomSeries, model: RoomRestModel, location: SunLocation | null = null): HeatingRunPoint[] {
-  const sun = hourlySunWarming(series, model, location);
+  const sun = hourlyGivenWarming(series, model, location);
   const points: HeatingRunPoint[] = [], kw = series.heater_kw;
   const delayed = delayedHeaterKw(kw, model.heater?.lag_h ?? 0);
   for (let t = 1; t < kw.length; t++) {
@@ -142,7 +142,7 @@ export function backtestRoomRest(series: HourlyRoomSeries, options: RoomRestOpti
   const count = series.room_c.length, split = Math.floor(count * (1 - holdout));
   const model = fitRoomRest(sliceHourly(series, 0, split), options);
   if (!model) return null;
-  const delayed = delayedHeaterKw(series.heater_kw, model.heater?.lag_h ?? 0), sun = hourlySunWarming(series, model, options.location);
+  const delayed = delayedHeaterKw(series.heater_kw, model.heater?.lag_h ?? 0), sun = hourlyGivenWarming(series, model, options.location);
   let forecasts = 0, modelError = 0, unchanged = 0;
   for (let from = split; from + horizonH < count; from += horizonH) {
     let valid = !Number.isNaN(delayed[from]);
@@ -215,7 +215,7 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
   const check: RoomRestCheck = { days, forecast_hours: 0, forecast_error_c: null, unchanged_error_c: null, metered_kwh: null, model_kwh: null,
     energy_days: 0, heated_days: 0, heater_ran_kwh: HEATER_RAN_KWH, daily: [], breakdown: [], start_hour: series.start_hour + split, measured_c: Array.from(series.room_c.subarray(split), present),
     model_c: new Array(count - split).fill(null), heater_kw: Array.from(kw.subarray(split), present) };
-  const sun = hourlySunWarming(series, model, options.location);
+  const sun = hourlyGivenWarming(series, model, options.location);
   const solar = hourlySunWarming(series, model, options.location);
   const between = (t: number) => betweenHours(series, sun, t), complete = (t: number) => completeAt(series, sun, t);
   const surroundings = (t: number) => surroundingsAt(series, sun, t);

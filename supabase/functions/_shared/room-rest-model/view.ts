@@ -7,7 +7,7 @@
  */
 import { bridgePeerGaps, hourlyRoomSeries, selectPeers, UNMOVING_HOURS, withDefaultHeatingDirection, withoutUnmovingReadings, type HourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
 import { fitRoomRest, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
-import { heaterOffChangeCPerH, holdingPowerKw, hourlySunWarming, restTemperature, returnHalfLifeH, steadyLiftCPerKw, sunWarms } from "./forecast.ts";
+import { heaterOffChangeCPerH, holdingPowerKw, hourlyGivenWarming, hourlySunWarming, restTemperature, returnHalfLifeH, steadyLiftCPerKw, sunWarms } from "./forecast.ts";
 import { SUN_WALLS, type SunWall } from "./sun.ts";
 import { heldOutRoomRestCheck, type RoomRestCheck } from "./evidence.ts";
 import type { ThermometerChange } from "./thermometers.ts";
@@ -49,6 +49,10 @@ export interface RoomRestView {
      * 0 when the room shows none, null when the sun is not modelled. `sun_wall` is that wall. */
     sun_c_per_h: number | null;
     sun_wall: SunWall | null;
+    /** How far where the room settles moves per °C of a lasting change outdoors, connected rooms unchanged:
+     * the outdoor share and the surroundings' share of the return rate. Null with no measurable return;
+     * absent from a reply written before the surroundings followed the weather. */
+    rest_c_per_outdoor_c?: number | null;
   };
   /** The newest hour with every reading, and what the model says about it. */
   now: null | {
@@ -161,23 +165,26 @@ export function roomRestViewFromSeries(recorded: HourlyRoomSeries, options: Room
   const model = fitRoomRest(series, options);
   if (!model) return view;
   const lift = steadyLiftCPerKw(model), sunny = sunWarms(model), sun = hourlySunWarming(series, model, options.location);
+  // What the room is given whatever its own temperature: the sun, and surroundings that follow the last day outdoors.
+  const given = hourlyGivenWarming(series, model, options.location);
   const wall = model.sun ? SUN_WALLS.reduce((best, key) => model.sun![key] > model.sun![best] ? key : best) : null;
   view.model = model;
   view.numbers = { return_half_life_h: optional(returnHalfLifeH(model), 2), heater_c_per_kwh: optional(model.heater?.c_per_kwh ?? null),
     steady_lift_c_per_kw: optional(lift, 2), full_power_lift_c: optional(lift === null || !model.heater ? null : lift * model.heater.rated_kw, 1),
-    sun_c_per_h: model.sun && wall ? round(model.sun[wall] * SUN_REFERENCE_W_M2, 2) : null, sun_wall: sunny ? wall : null };
+    sun_c_per_h: model.sun && wall ? round(model.sun[wall] * SUN_REFERENCE_W_M2, 2) : null, sun_wall: sunny ? wall : null,
+    rest_c_per_outdoor_c: model.return_per_h > 1e-9 ? round((model.outdoor_per_h + (model.outdoor_day_per_h ?? 0)) / model.return_per_h, 2) : null };
   // The newest hour with every reading the model uses; unknown irradiance is not darkness.
   let last = count - 1;
-  while (last >= 0 && !(complete(last) && !Number.isNaN(sun[last]))) last--;
+  while (last >= 0 && !(complete(last) && !Number.isNaN(given[last]))) last--;
   if (last >= 0) {
     const room = series.room_c[last], outdoor = series.outdoor_c[last], peerC = series.peer_c.map(values => values[last]);
     // A day's electricity depends on the day's sun, not on this hour's.
     let daySun = 0, sunHours = 0;
     for (let t = Math.max(0, last - 23); t <= last; t++) if (!Number.isNaN(sun[t])) { daySun += sun[t]; sunHours++; }
-    const hold = holdingPowerKw(model, room, outdoor, peerC, sunHours ? daySun / sunHours : 0);
+    const hold = holdingPowerKw(model, room, outdoor, peerC, (sunHours ? daySun / sunHours : 0) + given[last] - sun[last]);
     view.now = { at: at(series.start_hour + last), room_c: round(room, 2), outdoor_c: round(outdoor, 2), peer_c: peerC.map(value => round(value, 2)),
       sun_c_per_h: model.sun ? round(sun[last]) : null,
-      rest_c: optional(restTemperature(model, outdoor, peerC, sun[last]), 2), heater_off_change_c_per_h: round(heaterOffChangeCPerH(model, room, outdoor, peerC, sun[last])),
+      rest_c: optional(restTemperature(model, outdoor, peerC, given[last]), 2), heater_off_change_c_per_h: round(heaterOffChangeCPerH(model, room, outdoor, peerC, given[last])),
       hold_kw: optional(hold), hold_kwh_per_day: optional(hold === null ? null : hold * 24, 1) };
   }
   const check = heldOutRoomRestCheck(series, options);

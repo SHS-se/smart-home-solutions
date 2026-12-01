@@ -21,6 +21,9 @@ export interface SyntheticRoom {
   peers: readonly SyntheticPeer[];
   unobserved_per_h: number;
   unobserved_c: number;
+  /** The unmeasured place follows the weather: its temperature is `unobserved_c` plus this
+   * many °C per °C of the outdoor temperature's mean over the last 24 hours. Absent: steady. */
+  unobserved_follows_c_per_c?: number;
   heater_c_per_kwh: number;
   rated_kw: number;
   lag_h: number;
@@ -79,6 +82,9 @@ export function syntheticRoomRows(room: SyntheticRoom, startMs = Date.UTC(2025, 
   const starts = room.control.kind === "runs" ? room.control.starts_h : [];
   const runHours = room.control.kind === "runs" ? room.control.hours : 0;
   let weather = 0, on = false, delayed = 0;
+  // The last 24 hours of outdoor temperature, for a place that follows the weather.
+  const follows = room.unobserved_follows_c_per_c ?? 0, lastDay = new Float64Array(Math.round(24 / dt));
+  let daySum = 0, dayCount = 0, dayAt = 0;
   const wander = room.peers.map(() => 0);
   let temperature = 19;
   for (let quarter = 0; quarter < room.days * 96; quarter++) {
@@ -103,7 +109,10 @@ export function syntheticRoomRows(room: SyntheticRoom, startMs = Date.UTC(2025, 
       }
       const power = on ? room.rated_kw : 0;
       delayed = room.lag_h > 0 ? power + (delayed - power) * Math.exp(-dt / room.lag_h) : power;
-      let rate = room.outdoor_per_h * (outdoor - temperature) + room.unobserved_per_h * (room.unobserved_c - temperature) +
+      if (dayCount === lastDay.length) daySum -= lastDay[dayAt]; else dayCount++;
+      lastDay[dayAt] = outdoor; daySum += outdoor; dayAt = (dayAt + 1) % lastDay.length;
+      const place = room.unobserved_c + follows * daySum / dayCount;
+      let rate = room.outdoor_per_h * (outdoor - temperature) + room.unobserved_per_h * (place - temperature) +
         room.heater_c_per_kwh * delayed + (sunGain ? sunGain * wallIrradianceAt(now, sun, SYNTHETIC_LOCATION)[sunWall] : 0);
       room.peers.forEach((peer, j) => rate += peer.per_h * (peers[j] - temperature));
       if (room.sporadic && Math.floor(day) % room.sporadic.every_days === 2 && clock >= 18 && clock < 18 + room.sporadic.hours) {

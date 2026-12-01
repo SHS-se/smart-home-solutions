@@ -7,7 +7,7 @@
  */
 import type { DynamicThermalZoneModel } from "../planner/models/room/thermal.ts";
 import { REST_REFERENCE_C, type RoomRestModel } from "./fit.ts";
-import type { HourlyRoomSeries } from "./hourly.ts";
+import { dayMeanOutdoor, type HourlyRoomSeries } from "./hourly.ts";
 import { hourlyWallIrradiance, type SunLocation } from "./sun.ts";
 
 export interface RoomRestConditions {
@@ -15,7 +15,8 @@ export interface RoomRestConditions {
   /** Connected-room temperatures in the model's peer order. */
   peer_c: readonly number[];
   heater_kw: number;
-  /** The sun's warming in these conditions, °C per hour (sunWarmingCPerH); absent is darkness. */
+  /** Warming in these conditions that does not depend on the room's own temperature, °C per hour:
+   * the sun's (sunWarmingCPerH) and the surroundings' (surroundingsWarmingCPerH). Absent is none. */
   sun_c_per_h?: number;
 }
 
@@ -38,6 +39,23 @@ export const sunWarms = (model: RoomRestModel): boolean => model.sun !== null &&
 /** The sun's warming, °C per hour, for irradiance on the south, east and west walls (sun.ts). */
 export const sunWarmingCPerH = (model: RoomRestModel, wallsWm2: readonly number[]): number =>
   model.sun ? model.sun.south * wallsWm2[0] + model.sun.east * wallsWm2[1] + model.sun.west * wallsWm2[2] : 0;
+
+/** Whether the room's unmeasured surroundings follow the weather at all. */
+export const surroundingsFollow = (model: RoomRestModel): boolean => (model.outdoor_day_per_h ?? 0) > 0;
+
+/** Warming from the unmeasured surroundings at a mean outdoor temperature over the last day, °C per hour. */
+export const surroundingsWarmingCPerH = (model: RoomRestModel, outdoorDayC: number): number => (model.outdoor_day_per_h ?? 0) * outdoorDayC;
+
+/** Each hour's warming that does not depend on the room's own temperature: the
+ * sun's and the surroundings'. NaN where the model needs a reading that is
+ * unknown: irradiance, or three quarters of the last day's outdoor temperature. */
+export function hourlyGivenWarming(series: HourlyRoomSeries, model: RoomRestModel, location: SunLocation | null | undefined): Float64Array {
+  const out = hourlySunWarming(series, model, location);
+  if (!surroundingsFollow(model)) return out;
+  const day = dayMeanOutdoor(series.outdoor_c);
+  for (let t = 0; t < out.length; t++) out[t] += surroundingsWarmingCPerH(model, day[t]);
+  return out;
+}
 
 /** Each hour's warming from the sun, °C per hour. Zero throughout for a room
  * the sun does not warm; NaN where the model needs irradiance that is unknown,
@@ -106,10 +124,12 @@ export function simulateRoomRest(model: RoomRestModel, start: RoomRestState, con
  * The same model in the planner's existing room form, so the plan is driven by
  * exactly the coefficients above. Every non-outdoor exchange is folded into one
  * boundary temperature; nothing is left as a background term for the planner
- * to drop or keep. The sun uses the planner's own solar term with a gain of
- * one: the series the planner is given for it is this room's warming in °C per
- * hour (sunWarmingCPerH of the forecast irradiance on the walls), and the
- * fitted mean warming stands in for intervals that have no forecast.
+ * to drop or keep. The sun and the surroundings that follow the weather use the
+ * planner's own solar term with a gain of one: the series the planner is given
+ * for it is this room's warming in °C per hour (sunWarmingCPerH of the forecast
+ * irradiance on the walls, plus surroundingsWarmingCPerH of the last day's mean
+ * outdoor temperature), and the fitted mean warming stands in for intervals
+ * that have no forecast.
  */
 export function plannerRoomModel(model: RoomRestModel): {
   model: DynamicThermalZoneModel;
@@ -118,7 +138,7 @@ export function plannerRoomModel(model: RoomRestModel): {
 } {
   const house = model.return_per_h - model.outdoor_per_h, coupled = house > 1e-9;
   const interior = (peerC: readonly number[]) => forcing(model, 0, peerC);
-  const gain = model.heater?.c_per_kwh ?? 0;
+  const gain = model.heater?.c_per_kwh ?? 0, given = sunWarms(model) || surroundingsFollow(model);
   return {
     model: {
       response_family: "finite",
@@ -126,8 +146,8 @@ export function plannerRoomModel(model: RoomRestModel): {
       cooling_constant_per_h: model.outdoor_per_h,
       house_coupling_per_h: coupled ? house : 0,
       background_gain_c_per_h: coupled ? 0 : model.constant_c_per_h + model.unobserved_per_h * REST_REFERENCE_C,
-      solar_gain_c_per_h_per_wm2: sunWarms(model) ? 1 : null,
-      solar_mean_w_per_m2: sunWarms(model) ? model.sun!.mean_c_per_h : null,
+      solar_gain_c_per_h_per_wm2: given ? 1 : null,
+      solar_mean_w_per_m2: given ? (sunWarms(model) ? model.sun!.mean_c_per_h : 0) + (model.outdoor_day_mean_c_per_h ?? 0) : null,
       heat_lag_h: model.heater?.lag_h ?? 0,
       thermal_capacity_wh_per_c: gain > 0 ? 1000 / gain : null,
       heat_loss_w_per_c: gain > 0 ? 1000 * model.return_per_h / gain : null,

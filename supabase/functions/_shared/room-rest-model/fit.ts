@@ -4,7 +4,10 @@
  * One equation per room, in °C per hour:
  *
  *   dT/dt = constant + outdoor·(T_out − T) + Σ peer_j·(T_j − T)
- *           + unobserved·(REFERENCE − T) + sun·G + heater·S
+ *           + unobserved·(REFERENCE − T) + surroundings·T_day + sun·G + heater·S
+ *
+ * T_day is the outdoor temperature averaged over the last day (hourly.ts): the
+ * unmeasured surroundings follow the weather at that pace, not hour by hour.
  *
  * sun·G is one term for each of the home's south, east and west walls, with G
  * the irradiance on that wall in W/m² (sun.ts). S is the heater's electrical
@@ -23,7 +26,7 @@
  * measured heating outweighs hour by hour. See
  * docs/energy-optimisation/room-rest-model.md.
  */
-import type { HourlyRoomSeries } from "./hourly.ts";
+import { dayMeanOutdoor, type HourlyRoomSeries } from "./hourly.ts";
 import { hourlyWallIrradiance, type SunLocation } from "./sun.ts";
 
 /** Unobserved surroundings (ground, unmetered spaces) are taken to be no colder
@@ -57,6 +60,9 @@ export interface RoomRestOptions {
    * 0 °C term, which with the constant stands for any steady temperature).
    * Default true; for repeating the season check once more rooms are measured. */
   fixed_sink?: boolean;
+  /** False keeps the unmeasured surroundings at one temperature all year, as the
+   * model did before 1 December 2026; for comparing the two. Default true. */
+  surroundings_follow_outdoor?: boolean;
   lags_h?: readonly number[];
   /** An hour counts half as much for every this many days of age, measured
    * from the newest hour. Default: every hour counts equally. */
@@ -86,6 +92,11 @@ export interface RoomRestModel {
   outdoor_per_h: number;
   peers_per_h: number[];
   unobserved_per_h: number;
+  /** Warming per °C of the last day's mean outdoor temperature, °C per hour: how far the
+   * unmeasured surroundings follow the weather. Absent in a model fitted before this term. */
+  outdoor_day_per_h?: number;
+  /** That warming's mean over the fitted hours, °C per hour, for when no outdoor forecast is available. */
+  outdoor_day_mean_c_per_h?: number;
   /** Warming through each sunlit wall per W/m² on that wall, °C per hour; 0
    * for a wall the room shows no warming through. `mean_c_per_h` is the mean
    * warming over the fitted hours, for when no forecast is available. Null
@@ -146,8 +157,9 @@ export function solarKnown(series: HourlyRoomSeries): boolean {
 
 /** One equation per pair of adjacent hours, written at their midpoint so
  * thermometer noise does not bias the return rate. */
-function buildSteps(series: HourlyRoomSeries, delayed: Float64Array | null, allowed: Float64Array | null, walls: readonly Float64Array[] | null, fixedSink = true): Steps {
-  const count = series.room_c.length, peers = series.peer_c.length, p = 3 + peers + (walls ? walls.length : 0) + (delayed ? 1 : 0);
+function buildSteps(series: HourlyRoomSeries, delayed: Float64Array | null, allowed: Float64Array | null, walls: readonly Float64Array[] | null, fixedSink = true, day: Float64Array | null = null): Steps {
+  // Columns: constant, outdoor, connected rooms, fixed place, walls, heater, and last the day's mean outdoor temperature.
+  const count = series.room_c.length, peers = series.peer_c.length, p = 3 + peers + (walls ? walls.length : 0) + (delayed ? 1 : 0) + (day ? 1 : 0);
   const x: number[] = [], y: number[] = [], at: number[] = [];
   for (let t = 0; t + 1 < count; t++) {
     const a = series.room_c[t], b = series.room_c[t + 1];
@@ -155,7 +167,9 @@ function buildSteps(series: HourlyRoomSeries, delayed: Float64Array | null, allo
     const heat = delayed ? (delayed[t] + delayed[t + 1]) / 2 : 0;
     // With the sun modelled, an hour of unknown irradiance is left out: it is not darkness.
     const sun = walls ? walls[0][t] + walls[0][t + 1] : 0;
-    if (Number.isNaN(a + b + outdoor + heat + sun) || (allowed && Number.isNaN(allowed[t] + allowed[t + 1]))) continue;
+    // An hour whose last day outdoors is unknown is left out, as one of unknown irradiance is.
+    const slow = day ? (day[t] + day[t + 1]) / 2 : 0;
+    if (Number.isNaN(a + b + outdoor + heat + sun + slow) || (allowed && Number.isNaN(allowed[t] + allowed[t + 1]))) continue;
     const mid = (a + b) / 2, from = x.length;
     x.push(1, outdoor - mid);
     let complete = true;
@@ -168,6 +182,7 @@ function buildSteps(series: HourlyRoomSeries, delayed: Float64Array | null, allo
     x.push(fixedSink ? REST_REFERENCE_C - mid : 0);
     if (walls) for (const wall of walls) x.push((wall[t] + wall[t + 1]) / 2);
     if (delayed) x.push(heat);
+    if (day) x.push(slow);
     y.push(b - a);
     at.push(t);
   }
@@ -296,6 +311,7 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
   const peers = series.peer_c.length, sunColumn = 3 + peers, column = sunColumn + (walls ? walls.length : 0);
   const defaultGain = rated ? (options.default_rate_c_per_h ?? DEFAULT_HEATING_RATE_C_PER_H) / rated : 0;
   const fixedSink = options.fixed_sink !== false;
+  const day = options.surroundings_follow_outdoor === false ? null : dayMeanOutdoor(series.outdoor_c);
   const prior: Prior | null = rated ? { column, value: defaultGain,
     information: (options.default_weight_h ?? DEFAULT_HEATING_WEIGHT_H) * rated * rated } : null;
 
@@ -308,7 +324,7 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
     // Every candidate is judged on the same heater-influenced hours.
     const ordered = [...lags].sort((a, b) => a - b), allowed = delayedHeaterKw(kw, ordered[ordered.length - 1]);
     const heatedError = (candidate: number): number => {
-      const candidateSteps = buildSteps(series, delayedHeaterKw(kw, candidate), allowed, walls, fixedSink);
+      const candidateSteps = buildSteps(series, delayedHeaterKw(kw, candidate), allowed, walls, fixedSink, day);
       const solved = solveSteps(candidateSteps, prior, recency(candidateSteps));
       let error = 0, influenced = 0;
       for (let i = 0; i < solved.steps.n; i++) {
@@ -335,13 +351,15 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
     }
   }
 
-  const finalSteps = buildSteps(series, rated ? delayedHeaterKw(kw, lag) : null, null, walls, fixedSink), finalBase = recency(finalSteps);
+  const finalSteps = buildSteps(series, rated ? delayedHeaterKw(kw, lag) : null, null, walls, fixedSink, day), finalBase = recency(finalSteps);
   const solved = solveSteps(finalSteps, prior, finalBase);
   const { steps, theta, weight, residual, A } = solved, { n, p } = steps;
   if (n < p + 2) return null;
-  let weights = 0, squares = 0, meanY = 0, downweighted = 0, information = 0, sunlight = 0;
+  let weights = 0, squares = 0, meanY = 0, downweighted = 0, information = 0, sunlight = 0, surroundings = 0;
+  const dayColumn = day ? p - 1 : -1;
   for (let i = 0; i < n; i++) {
     weights += weight[i];
+    if (day) surroundings += weight[i] * theta[dayColumn] * steps.x[i * p + dayColumn];
     if (walls) for (let k = 0; k < walls.length; k++) sunlight += weight[i] * theta[sunColumn + k] * steps.x[i * p + sunColumn + k];
     squares += weight[i] * residual[i] * residual[i];
     meanY += weight[i] * steps.y[i];
@@ -371,6 +389,8 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
     outdoor_per_h: theta[1],
     peers_per_h: peerRates,
     unobserved_per_h: unobserved,
+    outdoor_day_per_h: day ? theta[dayColumn] : 0,
+    outdoor_day_mean_c_per_h: day ? surroundings / weights : 0,
     sun: walls ? { south: theta[sunColumn], east: theta[sunColumn + 1], west: theta[sunColumn + 2], mean_c_per_h: sunlight / weights } : null,
     return_per_h: theta[1] + peerRates.reduce((sum, rate) => sum + rate, 0) + unobserved,
     heater: rated && prior ? {

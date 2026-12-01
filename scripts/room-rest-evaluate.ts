@@ -1,7 +1,7 @@
 /**
  * Evaluate the room resting-temperature model against a home's own history.
  *
- *   deno run --no-check --allow-read scripts/room-rest-evaluate.ts <export.json> [--days N] [--half-life D] [--days-ago A] [--location LAT,LON] [--keep-unmoving] [--recorded-direction-only] [--no-fixed-term] [--connected]
+ *   deno run --no-check --allow-read scripts/room-rest-evaluate.ts <export.json> [--days N] [--half-life D] [--days-ago A] [--location LAT,LON] [--keep-unmoving] [--recorded-direction-only] [--no-fixed-term] [--steady-surroundings] [--connected]
  *
  * <export.json> is the file saved by "Download every room's hourly history" on a
  * room's Model tab. It is PRIVATE household data: keep it outside this
@@ -19,6 +19,8 @@
  * keeps thermometer readings that do not move, to see what leaving them out changes.
  * --recorded-direction-only counts a heat pump's electricity only where heating
  * was recorded. --no-fixed-term leaves out the loss to a fixed 0 °C.
+ * --steady-surroundings keeps the unmeasured surroundings at one temperature all
+ * year, as before 1 December 2026, to show what following the weather changes.
  * --connected also prints, for every room and every connected room in the
  * export, how its temperature would be forecast over another room's plan: from
  * its reference hours or by holding its present temperature, with the error of
@@ -35,7 +37,7 @@ const flag = (name: string): number | null => {
   return Number.isFinite(value) && value > 0 ? value : null;
 };
 const days = flag("--days"), halfLife = flag("--half-life"), daysAgo = flag("--days-ago"), keepUnmoving = flags.includes("--keep-unmoving");
-const recordedOnly = flags.includes("--recorded-direction-only"), noFixedTerm = flags.includes("--no-fixed-term");
+const recordedOnly = flags.includes("--recorded-direction-only"), noFixedTerm = flags.includes("--no-fixed-term"), steady = flags.includes("--steady-surroundings");
 const place = (flags[flags.indexOf("--location") + 1] ?? "").split(",").map(Number);
 const location = flags.includes("--location") && place.length === 2 && place.every(Number.isFinite) ? { latitude: place[0], longitude: place[1] } : null;
 const values = (list: (number | null)[]) => Float64Array.from(list, value => value === null ? NaN : value);
@@ -75,7 +77,7 @@ for (const [key, room] of Object.entries(exported.rooms).sort()) {
   temperatures.set(key, { name: room.name ?? key, history: clean });
   clean.peers.forEach((peer, j) => { if (!exported.rooms[peer] && !temperatures.has(peer)) temperatures.set(peer, { name: peer, history: { ...clean, room_c: clean.peer_c[j] } }); });
   const view = roomRestViewFromSeries(series, { recency_half_life_days: halfLife, location, ...(keepUnmoving ? { unmoving_hours: 0 } : {}),
-    ...(recordedOnly ? { default_heating: false } : {}), ...(noFixedTerm ? { fixed_sink: false } : {}) }), check = view.check, heater = view.model?.heater;
+    ...(recordedOnly ? { default_heating: false } : {}), ...(noFixedTerm ? { fixed_sink: false } : {}), ...(steady ? { surroundings_follow_outdoor: false } : {}) }), check = view.check, heater = view.model?.heater;
   metered += check?.metered_kwh ?? 0;
   modelled += check?.metered_kwh !== null && check?.metered_kwh !== undefined ? check.model_kwh ?? 0 : 0;
   console.log(`${(room.name ?? key).slice(0, 23).padEnd(24)}${show(check?.forecast_error_c).padStart(10)}${show(check?.unchanged_error_c).padStart(11)}` +

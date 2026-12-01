@@ -701,7 +701,7 @@ test.describe('staff navigation shell', () => {
         model: {version: 2, peers: ['library', 'unheated store'], constant_c_per_h: 1.2, outdoor_per_h: .02, peers_per_h: [.01, .01], unobserved_per_h: .04, sun: {south: 0, east: .00084, west: .0001, mean_c_per_h: .04}, return_per_h: .08,
           heater: {c_per_kwh: .61, lag_h: 0, standard_error_c_per_kwh: .05, measured_share: .82, heated_hours: 40, measured_kwh: 52.5, default_c_per_kwh: .67, rated_kw: 1.5},
           fit: {from_hour: 0, to_hour: 2160, hours: 2090, downweighted_hours: 12, residual_c_per_h: .12, r2: .6}},
-        numbers: {return_half_life_h: 8.66, heater_c_per_kwh: .61, steady_lift_c_per_kw: 7.63, full_power_lift_c: 11.4, sun_c_per_h: .42, sun_wall: 'east'},
+        numbers: {return_half_life_h: 8.66, heater_c_per_kwh: .61, steady_lift_c_per_kw: 7.63, full_power_lift_c: 11.4, sun_c_per_h: .42, sun_wall: 'east', rest_c_per_outdoor_c: .44},
         now: {at: '2026-05-29T23:00:00Z', room_c: 20.5, outdoor_c: 4, peer_c: [21, 17], sun_c_per_h: .15, rest_c: 16.4, heater_off_change_c_per_h: -.31, hold_kw: .51, hold_kwh_per_day: 12.2},
         check: {days: 14, forecast_hours: 322, forecast_error_c: .31, unchanged_error_c: .92, metered_kwh: 58.2, model_kwh: 61.4,
           energy_days: 14, heated_days: 12, heater_ran_kwh: .1,
@@ -724,6 +724,7 @@ test.describe('staff navigation shell', () => {
     const rest = panel.getByRole('region', {name: 'Rummets vilomodell'});
     await expect(rest).toContainText('Svalnar 0,31 °C per timme');
     await expect(rest.getByTestId('room-rest-now')).toHaveText('Rummet är 20,5 °C och det är 4 °C ute.');
+    await expect(rest.getByTestId('room-rest-outdoor')).toHaveText('Blir det 1 °C kallare ute och förblir så, stannar rummet 0,44 °C lägre.');
     await expect(rest).toContainText('stannar vid ungefär 16,4 °C');
     await expect(rest).toContainText('0,61 °C per kWh');
     await expect(rest).toContainText('82 % mätt från 40 timmars uppvärmning');

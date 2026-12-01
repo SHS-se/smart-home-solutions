@@ -55,11 +55,13 @@ One equation per room, in °C per hour:
           + outdoor · (T_outdoor − T)
           + Σ peer_j · (T_peer_j − T)      one term per connected room
           + unobserved · (0 °C − T)
+          + surroundings · T_day           since 1 December 2026; see "The surroundings follow the weather"
           + Σ sun_w · G_w                  one term per wall: south, east, west
           + heater · S
 
 `S` is the heater's electrical kW, optionally passed through one first-order
-delay (a floor slab). `G_w` is the irradiance on a vertical wall facing south,
+delay (a floor slab). `T_day` is the outdoor temperature averaged over the
+last 24 hours. `G_w` is the irradiance on a vertical wall facing south,
 east or west, in W/m² (see "The sun"). **Every coefficient is nonnegative, the constant
 included.** Warmth with no measured source can raise the resting temperature,
 but the only way the room can cool is a difference to somewhere colder, so
@@ -70,7 +72,7 @@ Three numbers follow from the coefficients, and they are what the UI shows:
 
 | Shown | Meaning | From |
 |---|---|---|
-| Resting temperature | Where the room settles with its heater off, for a given outdoor temperature and connected-room temperatures | (constant + outdoor·T_outdoor + Σ peer_j·T_peer_j) ÷ return rate |
+| Resting temperature | Where the room settles with its heater off, for a given outdoor temperature and connected-room temperatures | (constant + outdoor·T_outdoor + surroundings·T_day + Σ peer_j·T_peer_j) ÷ return rate |
 | Return time | How fast a gap to rest closes (half-life in hours) | return rate = outdoor + Σ peer_j + unobserved |
 | Heater lift | °C per kWh, and the steady °C above rest per kW | heater; heater ÷ return rate |
 
@@ -1297,9 +1299,10 @@ below was run over the same weeks.
   share of the outdoor temperature averaged over the last day. It removes
   about half of the spring over-estimate and improves the spring forecast; in
   winter, autumn and the latest week it changes little. It is the only variant
-  that improves a season and harms none. **Open for the owner:** whether to
-  build it before spring, where its gain is. It does not explain the latest
-  week.
+  that improves a season and harms none of the rooms taken together.
+  **Decided and built the same night;** see "The surroundings follow the
+  weather", which also corrects "harms none" room by room. It does not explain
+  the latest week.
 - *A second heat store* that follows the room's own temperature over hours to
   days. The fit gives it nothing in all but one room.
 - *A quick part of the heater's effect* that fades when the heater stops. It
@@ -1327,10 +1330,76 @@ below was run over the same weeks.
   their own heater runs) and the default is what keeps them sensible. The
   default stays as it is.
 
-**Decision.** Nothing in the model's shape or its fitting is changed by this
-check. The latest week's under-estimate is one cold week under a new way of
+**Decision.** Nothing in the model's shape or its fitting was changed by this
+check itself; the first shape below was built afterwards on the owner's word. The latest week's under-estimate is one cold week under a new way of
 heating, not a fault that one of the model's parts explains, and the changes
 that would hide it cost more elsewhere.
+
+## The surroundings follow the weather (owner, 1 December 2026, late)
+
+Until now the place nobody measures (walls, floor, unmeasured spaces) had one
+temperature all year: `constant + unobserved · (0 − T)`. That is what "What
+the fixed term is" describes, and it is the spring over-estimate: the place
+warms with the season and the model kept it at its winter temperature.
+
+The owner asked whether the proposed repair was one more hardcoded number and
+why the real outdoor temperature was not simply used. It is the real outdoor
+temperature. The room's air meets this hour's; the walls meet the last day's.
+His decision after that: "ok now i understand. 2% better is worth doing."
+
+**As built.** One more term, `surroundings · T_day`, where `T_day` is the mean
+of the measured outdoor temperature over the 24 hours up to and including the
+hour (`dayMeanOutdoor`, `OUTDOOR_DAY_HOURS`). With the terms already there the
+unmeasured place is at `(constant + surroundings · T_day) ÷ unobserved`: a
+steady part and a part that follows the weather a day behind, each learned per
+room, the coefficient never negative. A room whose surroundings are steady is
+given none. The one fixed number is the 24 hours; averaging over 1 to 14 days
+scored nearly alike, so nothing hangs on it.
+
+- An hour whose last day outdoors is known for under three quarters is left
+  out of the fit, as an hour of unknown irradiance is. The first 17 hours of a
+  history are therefore not used.
+- `surroundings_follow_outdoor: false` gives the model as it was, for
+  comparing; `scripts/room-rest-evaluate.ts --steady-surroundings`.
+- The check, the Model tab's figures and "keeping the present temperature
+  today" all read the term through `hourlyGivenWarming`: the warming a room is
+  given whatever its own temperature, the sun's and the surroundings'.
+- Planner form: the term travels with the sun in the planner's own solar
+  series, which for this model is the room's warming in °C per hour; the
+  fitted mean stands in where there is no forecast. A test steps the planner's
+  `roomTransition` against the model to 1e-9 with it. Stage 3 will have to
+  hand planning `T_day` over the plan from the outdoor forecast and the day
+  before it.
+- Model tab: one sentence in the first figure, "If it turns 1 °C colder
+  outdoors and stays so, the room settles 0.44 °C lower" (the figure is the
+  outdoor share and the surroundings' share of the return rate together),
+  shown where the tab states where the room settles.
+
+**Scored before it was kept,** the real code on the owner's export over the
+same 54 rolling weeks as "Checked on rolling weeks"; the figures were reported
+to him and stay outside this repository.
+
+- The regularly heated resistive rooms together: the spring over-estimate
+  falls by more than a third and the spring forecast improves; the winter
+  forecast improves slightly; winter and autumn electricity are within a
+  point or two; the latest week is a little less under.
+- By room it is not a gain everywhere, and the earlier "harms none" was true
+  of the rooms together only. Most rooms that heat regularly improve or do
+  not move. One barely heated room's weekly electricity error in winter gets
+  clearly worse, one heat-pump room is further under in spring, and the other
+  heat-pump room's autumn forecast is slightly worse.
+- On the synthetic rooms: a room whose unmeasured place follows the weather
+  has that share recovered and its resting temperature placed better across
+  the weather than with a steady place. In the room with heavy unmetered
+  heat the fit gives the term a small share it does not have, which moves
+  that room's resting temperature by 0.07 °C; its test's tolerance went from
+  0.5 to 0.6 °C for that reason and says so.
+
+**Connections between the unheated rooms** were completed in the app the same
+night (owner). They change which rooms a model reads, so the affected rooms'
+stored histories are reduced again when next viewed or exported, and the
+check above has to be repeated on a new export before anything is concluded
+about them. Not done here.
 
 ## Switching planning to this model (stage 3, approved 1 December 2026)
 
@@ -1467,7 +1536,8 @@ stands.
   not simply used. They are: the outdoor term reads each hour's measured
   temperature, and the variant reads the same temperatures averaged over the
   day before. Its one fixed number is that averaging time, and 1 to 14 days
-  scored nearly alike. Not decided.
+  scored nearly alike. Decided and built: "The surroundings follow the
+  weather".
 - Several rooms with further thermometers also had months waiting to be
   reduced. Until stage 3 gives the stored history its own trigger, a re-sent
   history is only as current as the last view or export of that room.

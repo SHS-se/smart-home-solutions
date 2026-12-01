@@ -64,6 +64,9 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
         {settles && now.rest_c !== null && !steady && <>{' '}{change < 0
           ? t(`Avsvalningen saktar in när rummet blir kallare och stannar vid ungefär ${number(now.rest_c)} °C.`, `The cooling slows as the room gets colder and stops at about ${number(now.rest_c)} °C.`)
           : t(`Rummet värms mot ungefär ${number(now.rest_c)} °C.`, `The room warms towards about ${number(now.rest_c)} °C.`)}</>}
+        {settles && typeof numbers.rest_c_per_outdoor_c === 'number' && numbers.rest_c_per_outdoor_c >= 0.005 && <>{' '}<span data-testid="room-rest-outdoor">
+          {t(`Blir det 1 °C kallare ute och förblir så, stannar rummet ${number(numbers.rest_c_per_outdoor_c, 2)} °C lägre.`,
+            `If it turns 1 °C colder outdoors and stays so, the room settles ${number(numbers.rest_c_per_outdoor_c, 2)} °C lower.`)}</span></>}
       </Figure>
       {heater && numbers.heater_c_per_kwh !== null
         ? <Figure title={t('Värmaren', 'The heater')} value={t(`${number(numbers.heater_c_per_kwh, 2)} °C per kWh`, `${number(numbers.heater_c_per_kwh, 2)} °C per kWh`)}>

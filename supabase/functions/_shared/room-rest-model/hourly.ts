@@ -154,6 +154,28 @@ export function withDefaultHeatingDirection(series: HourlyRoomSeries, latitude: 
   return assumed ? { series: { ...series, heater_kw: heater }, assumed } : { series, assumed: 0 };
 }
 
+/** Hours of outdoor temperature averaged for the room's unmeasured surroundings: the last day. */
+export const OUTDOOR_DAY_HOURS = 24;
+
+/**
+ * Each hour's mean outdoor temperature over the day up to and including it.
+ * The walls and unmeasured spaces around a room follow the weather at about
+ * this pace, where the room's air meets the hour's own temperature. An hour
+ * is unknown (NaN) when under three quarters of its day is known, the same
+ * share an hourly mean needs of its hour.
+ */
+export function dayMeanOutdoor(outdoor: Float64Array, hours = OUTDOOR_DAY_HOURS): Float64Array {
+  const out = new Float64Array(outdoor.length).fill(NaN);
+  let sum = 0, known = 0;
+  for (let t = 0; t < outdoor.length; t++) {
+    if (!Number.isNaN(outdoor[t])) { sum += outdoor[t]; known++; }
+    const leaving = t - hours;
+    if (leaving >= 0 && !Number.isNaN(outdoor[leaving])) { sum -= outdoor[leaving]; known--; }
+    if (known >= TEMPERATURE_COVERAGE_H * hours) out[t] = sum / known;
+  }
+  return out;
+}
+
 /** A connected room's missing hours are estimated across gaps up to this long. */
 export const PEER_GAP_HOURS = 3;
 
