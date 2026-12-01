@@ -1061,6 +1061,32 @@ ordinary room: rest 19 °C, half-life 9 hours, 0.87 °C per kWh, 9 °C at full
 power, day-ahead error 0.28 against 0.54, and 13 % under the meter over 24 to
 30 November.
 
+## The superseded room learner is switched off (1 December 2026)
+
+Owner, 1 December: "Switch the old learner off in dev for all houses. I want
+to completely switch to the new models on the dev branch. Then we can make
+the thermometer change."
+
+Built (`20261201160000_switch_off_room_learner.sql`): no room fit is queued,
+claimed or continued for any home. Every way of queueing one (a capture's
+request, a stale refit, a changed thermometer or room assignment) sets a job
+pending, and a trigger on the job table turns that into a finished job with
+"The room learner is switched off", so the dispatcher and the claims never see
+it. Fits that were running are fenced and their admission tickets released.
+Pool and device learning share the table and are untouched. To switch it on
+again, drop the trigger.
+
+What it means now:
+
+- Planning keeps the last room models the old learner published. They no
+  longer change. The room resting-temperature model is what the Model tab
+  shows and is not yet what planning reads; that is stage 3, the switch the
+  owner asked for, and is next.
+- The thermometer exchange in the bedroom (room sensor inputs, "Acceptance
+  test") can be entered now: it no longer wakes a refit of every room.
+- The migration runs wherever `dev` is promoted, so promoting it to `main`
+  switches the old learner off on production as well.
+
 ## Handover, 30 November 2026
 
 State: on `dev` and deployed to TEST. Nothing in planning uses this model. The
@@ -1165,7 +1191,7 @@ save on a second click.
 | 2c. [Backup thermometer and humidity](room-sensor-inputs.md) in the SHS app and their use by the model | Decided 29 November 2026; not built |
 | 3. Planner reads this model in Verification beside the existing path | Not started |
 | 4. Acceptance on real days; owner decides on Controlling | Not started |
-| 5. Remove the superseded learner and search | Not started |
+| 5. Remove the superseded learner and search | Not started. Its room fits are switched off for every home from 1 December 2026 (below) |
 
 The existing learner, its stored models and its learner version are unchanged
 by stages 1 and 2. Nothing in planning or execution imports this module yet.

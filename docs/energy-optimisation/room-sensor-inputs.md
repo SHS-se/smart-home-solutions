@@ -420,9 +420,9 @@ first list the app sends removes the hand-entered row, which changes the
 assignments and wakes that learner for every room; its refit of one home has
 taken hours and is not what this test is about. Order:
 
-- Pause the existing learner's room refits. The pause is not built, and its
-  scope (this home, the test site, or everywhere) is not decided; see "Next" in
-  the handover of the [room model](room-rest-model.md).
+- Pause the existing learner's room refits. Done on 1 December for every home
+  (owner): the old learner's room fits are switched off; see "The superseded
+  room learner is switched off" in the [room model](room-rest-model.md).
 - Then deploy the app and run the steps below.
 
 Once the app's side is deployed:
