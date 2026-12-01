@@ -1216,6 +1216,30 @@ State: on `dev` and deployed to TEST. Where this differs from the handover of
   known.
 - Heat pumps: [their own note](room-heat-pump-model.md), for later.
 
+**Evening, 1 December.** Owner: "We're still just focusing on getting the
+models as accurate as possible." Accuracy of the room model comes before
+building stage 3.
+
+Re-checked from an export of 18:30 UTC, each room fitted before 24 November
+and scored on 24 to 30 November:
+
+- Every room is current to the newest completed hour except the bedroom
+  whose thermometer was exchanged. Its history now holds the earlier indoor
+  thermometer, not the outdoor one, so its fit is ordinary again (rest about
+  21 °C, half-life about 9 hours, 0.8 °C per kWh, about 11 % under). But about
+  eight months of 2026 are still being sent, and the change to the present
+  thermometer on 9 November has not reached the website: the room is on the
+  earlier thermometer right through November.
+- The flat-battery room's 22-hour stretch on 31 October is gone; nothing
+  unmoving is left there.
+- Over the rooms whose heaters ran the model is 9 % under in total, and the
+  per-room errors add up to 16 % of the metered electricity. Most rooms are
+  about 11 % under. The guest room is a quarter under, the living room's heat
+  pump 18 % under on every day scored, the ground-floor bathroom 14 % over,
+  and the kitchen more than double on very little electricity. The day-ahead
+  forecast beats "unchanged" in every room but the office, which is barely
+  heated.
+
 ## Handover, 30 November 2026
 
 State: on `dev` and deployed to TEST. Nothing in planning uses this model. The
