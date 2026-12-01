@@ -171,6 +171,21 @@ each connected room whichever of that and holding forecast its own last 14
 days better, chosen when its model is refitted. No room is singled out by
 configuration.
 
+*Colder than the history (owner's question, same day).* The coldest hour in
+the home's whole history is −13.4 °C, on 14 February 2026, and only 34 hours
+are below −10 °C; the last 30 days have nothing near that. As proposed, a
+forecast hour of −15 or −18 °C would find no reference within 6 °C and have no
+value. Revised proposal: look in the whole history, the most recent matches
+counting most, so last winter's cold days are found; and where the forecast is
+colder than any hour seen, take the coldest reference and continue it along
+the room's own measured change with outdoor temperature at that time of day,
+never warmer than the coldest reference. A neighbour forecast too warm would
+understate the planned room's heating, so the estimate leans cold, and the
+plan carries a note naming the room and the coldest temperature its history
+has. In the owner's heated rooms that change is small, about 0.1 to 0.2 °C
+per °C outdoors (the kitchen's mean is 19.9 °C at 0 to 5 °C outdoors and 18.0
+below −10 °C).
+
 ## What the UI shows
 
 Owner, 29 November 2026: plain figures such as "0.89 °C per kWh" are
