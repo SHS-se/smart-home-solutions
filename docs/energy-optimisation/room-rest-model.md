@@ -234,6 +234,42 @@ autumn, and holding was chosen for the heated pool's room and the rooms that
 draw their heat from it, as the first check expected. The half-life made
 almost no difference from 15 days to none, so it stays at the model's 45.
 
+**Benchmarked the same evening (owner's question: how much more accurate
+does this make the models?).** From the owner's export; the figures were
+reported to him and stay outside this repository.
+
+- *It does not change the accuracy figures of the Model tab or of "Checked on
+  rolling weeks".* Those forecasts are handed the connected rooms' measured
+  temperatures, which is the best any forecast of them could do, and the
+  electricity comparison uses measured temperatures only. What this forecast
+  decides is how much of that accuracy survives in a plan, where the
+  connected rooms' temperatures are not yet known.
+- *The connected room's own temperature,* a forecast every 6 hours for the
+  next 24, tables made only from earlier hours, two autumn months and two
+  winter months. In the rooms that follow the weather and the clock the
+  built forecast equals the earlier check's best method (matching in the
+  last 30 days plus the present difference) and is clearly better than
+  holding and than the last 7 days' mean for the hour in autumn, and level
+  with the 7-day mean in winter. With holding chosen for the rooms beside the
+  pool it is the best of the methods over all rooms in both seasons.
+- *Each heated room's own day-ahead forecast,* given its connected rooms
+  measured, held, as the last 7 days' mean for the hour, or forecast as
+  built. Averaged over the rooms, forecasting the connected rooms costs
+  little against measuring them and recovers most of what holding them
+  loses. The gain is concentrated in the few rooms whose model leans on a
+  connected room; several rooms' fits give their connected room no share at
+  all and are indifferent. Against the 7-day mean the built forecast is level:
+  slightly better in winter, slightly worse in autumn.
+- *Two weaknesses seen.* The choice between reference and hold, made on 14
+  days, sometimes holds a room whose reference was the better over the
+  following weeks; and in one room in winter the 30-day matching and the 7-day
+  mean were both clearly better than the table. A shorter half-life did not
+  repair either. Neither is changed here.
+
+So the forecast is worth having for planning, for the cold days no recent
+week covers and for the rooms beside the pool, but it is not where the
+models' remaining error is.
+
 Cost, on the synthetic 410-day room of the test: the table is under 3 kB as
 JSON, it is made in about 14 ms with its comparison (two tables and 52
 forecasts) on a development VM, and a 72-hour plan of quarters is 288 look-ups
