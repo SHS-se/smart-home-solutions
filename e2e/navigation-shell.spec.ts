@@ -682,7 +682,7 @@ test.describe('staff navigation shell', () => {
     await expect(page.getByTestId('room-point-detail')).toBeVisible();
   });
 
-  test('room Model describes the room in plain figures and checks them against held-out days', async ({page, context}) => {
+  test('room Model describes the room in plain figures and checks them against held-out days', async ({page, context}, testInfo) => {
     // Independently synthetic numbers and series, never household data.
     await mockComfortLink(context);
     const requests: unknown[] = [];
@@ -697,17 +697,24 @@ test.describe('staff navigation shell', () => {
       return route.fulfill({json: {rest: {kind: 'room_rest_v2', from_at: '2026-03-01T00:00:00Z', to_at: '2026-05-30T00:00:00Z',
         history: {reduced_days: 10, pending_days: views > 1 ? 0 : 80, failed: false},
         thermometers: [{at: '2026-11-09T10:00:00.000Z', offset_c: -0.9}],
-        hours: {total: 2160, usable: 2100, unmoving: 37, assumed_heating: 412}, peers: [], omitted_peers: ['attic_store'], peer_coverage: [{key: 'attic_store', share: .12}],
-        model: {version: 2, peers: [], constant_c_per_h: 1.2, outdoor_per_h: .02, peers_per_h: [], unobserved_per_h: .06, sun: {south: 0, east: .00084, west: .0001, mean_c_per_h: .04}, return_per_h: .08,
+        hours: {total: 2160, usable: 2100, unmoving: 37, assumed_heating: 412}, peers: ['library', 'unheated store'], omitted_peers: ['attic_store'], peer_coverage: [{key: 'attic_store', share: .12}],
+        model: {version: 2, peers: ['library', 'unheated store'], constant_c_per_h: 1.2, outdoor_per_h: .02, peers_per_h: [.01, .01], unobserved_per_h: .04, sun: {south: 0, east: .00084, west: .0001, mean_c_per_h: .04}, return_per_h: .08,
           heater: {c_per_kwh: .61, lag_h: 0, standard_error_c_per_kwh: .05, measured_share: .82, heated_hours: 40, measured_kwh: 52.5, default_c_per_kwh: .67, rated_kw: 1.5},
           fit: {from_hour: 0, to_hour: 2160, hours: 2090, downweighted_hours: 12, residual_c_per_h: .12, r2: .6}},
         numbers: {return_half_life_h: 8.66, heater_c_per_kwh: .61, steady_lift_c_per_kw: 7.63, full_power_lift_c: 11.4, sun_c_per_h: .42, sun_wall: 'east'},
-        now: {at: '2026-05-29T23:00:00Z', room_c: 20.5, outdoor_c: 4, peer_c: [], sun_c_per_h: .15, rest_c: 16.4, heater_off_change_c_per_h: -.31, hold_kw: .51, hold_kwh_per_day: 12.2},
+        now: {at: '2026-05-29T23:00:00Z', room_c: 20.5, outdoor_c: 4, peer_c: [21, 17], sun_c_per_h: .15, rest_c: 16.4, heater_off_change_c_per_h: -.31, hold_kw: .51, hold_kwh_per_day: 12.2},
         check: {days: 14, forecast_hours: 322, forecast_error_c: .31, unchanged_error_c: .92, metered_kwh: 58.2, model_kwh: 61.4,
           energy_days: 14, heated_days: 12, heater_ran_kwh: .1,
           // Two days the heater did not run, and one on which the room got colder than the model expects.
           daily: Array.from({length: 14}, (_, i) => ({hour: start + i * 24, metered_kwh: i === 3 || i === 8 ? .05 : 4 + i % 3,
             model_kwh: i === 3 || i === 8 ? null : i === 5 ? -1.2 : 4.2 + i % 3})), start_hour: start,
+          breakdown: Array.from({length: 14}, (_, i) => {
+            const hours = i === 13 ? 12 : 23, heater = i === 3 || i === 8 ? 0 : .8 + i % 3 * .3;
+            const modeled = Math.sin((i * 24 + hours) / 4 + .2) - Math.sin(i * 24 / 4 + .2);
+            return {hour: start + i * 24, hours, heater_c: heater, outdoor_c: -1.6 - i * .05, solar_c: .2,
+              peers_c: [.6, -.25], background_c: modeled - heater + 1.6 + i * .05 - .2 - .6 + .25,
+              measured_c: Math.sin((i * 24 + hours) / 4) - Math.sin(i * 24 / 4), modeled_c: modeled};
+          }).filter((_, i) => i !== 8),
           measured_c: Array.from({length: 336}, (_, i) => 20 + Math.sin(i / 4)), model_c: Array.from({length: 336}, (_, i) => 20.1 + Math.sin(i / 4)),
           heater_kw: Array.from({length: 336}, (_, i) => i % 6 ? 0 : 1.5)}}}});
     });
@@ -741,11 +748,39 @@ test.describe('staff navigation shell', () => {
     const temperatureMarks = await marks('Uppmätt temperatur och modellens prognos');
     expect(temperatureMarks.length).toBeGreaterThanOrEqual(3);
     expect(await marks('Uppmätt el och modellens el per dygn')).toEqual(temperatureMarks);
+    const breakdown = rest.getByRole('region', {name: 'Vad värmde eller kylde rummet — uppskattning', exact: true});
+    const heatChart = breakdown.getByRole('img', {name: 'Vad värmde eller kylde rummet — uppskattning', exact: true});
+    await expect(heatChart.locator('.recharts-yAxis .recharts-label')).toHaveText('°C');
+    await expect(heatChart.locator('.recharts-bar')).toHaveCount(6);
+    await expect(heatChart.locator('.recharts-line-curve')).toHaveCount(2);
+    await expect(breakdown.getByText('Library', {exact: true}).filter({visible: true})).toBeVisible();
+    await expect(breakdown.getByText('Unheated store', {exact: true}).filter({visible: true})).toBeVisible();
+    await expect(breakdown.getByText('Modellens summa', {exact: true}).filter({visible: true})).toBeVisible();
+    await expect(breakdown.getByText('Uppmätt temperaturändring', {exact: true}).filter({visible: true})).toBeVisible();
+    await page.mouse.move(0, 0);
+    await breakdown.screenshot({path: testInfo.outputPath('room-heat-breakdown-desktop.png')});
+    await breakdown.getByText('Visa dygnets värden och täckning').click();
+    await expect(breakdown).toContainText('12 timmars prognos och mätningar');
+    await expect(breakdown.getByRole('rowheader', {name: 'Library', exact: true})).toBeVisible();
+    await expect(breakdown.getByRole('rowheader', {name: 'Unheated store', exact: true})).toBeVisible();
+    await expect(breakdown.getByRole('rowheader', {name: 'Uppmätt minus modellen', exact: true})).toBeVisible();
+    await breakdown.getByRole('combobox').selectOption(String(start + 8 * 24));
+    await expect(breakdown).toContainText('Saknade värden visas inte som noll.');
+    await page.setViewportSize({width: 390, height: 844});
+    await expect(breakdown).toBeVisible();
+    expect(await breakdown.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
+    await breakdown.getByText('Visa dygnets värden och täckning').click();
+    await breakdown.screenshot({path: testInfo.outputPath('room-heat-breakdown-mobile.png')});
     await expect(rest.getByRole('button', {name: 'Ladda ner alla rums timhistorik'})).toBeVisible();
     await expect(rest.getByTestId('room-rest-history')).toHaveText('Bygger på rummets sparade timhistorik sedan 1 mars 2026. Nyare timmar väger tyngre.');
     expect(requests).toContainEqual({home_id: LINKED_HOME_ID, room_key: 'studio', view: 'rest'});
     expect(requests.filter(sent => (sent as {view?: string} | null)?.view === 'rest-sync')).toEqual([{home_id: LINKED_HOME_ID, room_key: 'studio', view: 'rest-sync'}]);
     expect(requests.filter(sent => (sent as {view?: string} | null)?.view === 'rest')).toHaveLength(2);
+    await page.setViewportSize({width: 1280, height: 900});
+    await page.getByRole('button', {name: 'Toggle language', exact: true}).click();
+    const englishBreakdown = page.getByRole('region', {name: 'What warmed or cooled the room — estimate', exact: true});
+    await expect(englishBreakdown).toBeVisible();
+    await englishBreakdown.screenshot({path: testInfo.outputPath('room-heat-breakdown-english.png')});
   });
 
   test('room Model flags heating and cooling points separately, without reference or date paging controls', async ({ page, context }, testInfo) => {

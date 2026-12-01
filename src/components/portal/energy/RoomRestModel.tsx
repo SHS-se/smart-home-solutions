@@ -5,6 +5,8 @@ import { ChartContainer } from '@/components/ui/chart';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { supabase } from '@/integrations/supabase/client';
 import { catchUpRoomRestHistory, midnightTicks, readRoomRestView, roomKeyLabel, type RoomRestView } from '@/lib/energy-shift/room-rest-view';
+import { RoomChartKey as Key } from './RoomChartKey';
+import { RoomHeatBreakdown } from './RoomHeatBreakdown';
 
 const ACCENT = 'hsl(var(--primary))';
 const MUTED = 'hsl(var(--muted-foreground))';
@@ -16,14 +18,6 @@ function Figure({ title, value, children }: { title: string; value: string | nul
     <div className="text-xs text-muted-foreground">{title}</div>
     {value && <div className="text-2xl font-semibold">{value}</div>}
     <p className="text-xs text-muted-foreground">{children}</p>
-  </div>;
-}
-
-function Key({ items }: { items: { colour: string; label: string }[] }) {
-  return <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-    {items.map(item => <span key={item.label} className="inline-flex items-center gap-1.5">
-      <span aria-hidden className="inline-block h-0.5 w-4" style={{ backgroundColor: item.colour }} />{item.label}
-    </span>)}
   </div>;
 }
 
@@ -142,6 +136,7 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
           <Key items={[{ colour: MEASURED, label: t('Uppmätt', 'Measured') }, { colour: ACCENT, label: t('Modellens prognos', 'The model\'s forecast') }]} />
           <p className="text-xs text-muted-foreground">{t('Prognosen börjar om vart 24:e timme från den uppmätta temperaturen och använder den uppvärmning som faktiskt skedde.',
             'The forecast starts again every 24 hours from the measured temperature and uses the heating that actually happened.')}</p>
+          <RoomHeatBreakdown check={check} peers={view.peers} roomNames={roomNames} span={span} ticks={ticks} />
           {heated === 0 && <p data-testid="room-rest-electricity">
             <span className="font-medium">{t('El till uppvärmning.', 'Electricity for heating.')}</span>{' '}
             {t(`Värmaren gick inte under de här ${check.days} dygnen, så det finns ingen el att jämföra.`,

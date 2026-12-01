@@ -8,6 +8,7 @@
 import { sliceHourly, type HourlyRoomSeries } from "./hourly.ts";
 import { delayedHeaterKw, fitRoomRest, HEATED_KW, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
 import { heaterOffChangeCPerH, hourlySunWarming, restTemperature, stepRoomRest, steadyLiftCPerKw } from "./forecast.ts";
+import { stepRoomRestBreakdown, type RoomRestDayBreakdown } from "./breakdown.ts";
 import type { SunLocation } from "./sun.ts";
 
 const peersAt = (series: HourlyRoomSeries, t: number) => series.peer_c.map(values => values[t]);
@@ -179,6 +180,8 @@ export interface RoomRestCheck {
   heater_ran_kwh: number;
   /** Per period. The model's figure is signed, and null for a period in which the heater did not run. */
   daily: { hour: number; metered_kwh: number | null; model_kwh: number | null }[];
+  /** Signed contributions along each day-ahead forecast, with a matching measured change. */
+  breakdown: RoomRestDayBreakdown[];
   /** Hour-by-hour series over the periods; null where a reading or forecast is missing. */
   start_hour: number;
   measured_c: (number | null)[];
@@ -210,26 +213,40 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
   const delayed = delayedHeaterKw(kw, model.heater?.lag_h ?? 0);
   const present = (value: number) => Number.isNaN(value) ? null : value;
   const check: RoomRestCheck = { days, forecast_hours: 0, forecast_error_c: null, unchanged_error_c: null, metered_kwh: null, model_kwh: null,
-    energy_days: 0, heated_days: 0, heater_ran_kwh: HEATER_RAN_KWH, daily: [], start_hour: series.start_hour + split, measured_c: Array.from(series.room_c.subarray(split), present),
+    energy_days: 0, heated_days: 0, heater_ran_kwh: HEATER_RAN_KWH, daily: [], breakdown: [], start_hour: series.start_hour + split, measured_c: Array.from(series.room_c.subarray(split), present),
     model_c: new Array(count - split).fill(null), heater_kw: Array.from(kw.subarray(split), present) };
   const sun = hourlySunWarming(series, model, options.location);
+  const solar = hourlySunWarming(series, model, options.location);
   const between = (t: number) => betweenHours(series, sun, t), complete = (t: number) => completeAt(series, sun, t);
   const surroundings = (t: number) => surroundingsAt(series, sun, t);
   let error = 0, unchanged = 0, metered = 0, needed = 0;
   for (let from = split; from + 24 <= count; from += 24) {
     if (complete(from) && !Number.isNaN(delayed[from])) {
       let state = { temperature_c: series.room_c[from], delayed_kw: delayed[from] };
+      const balance: RoomRestDayBreakdown = { hour: series.start_hour + from, hours: 0, heater_c: 0, outdoor_c: 0,
+        solar_c: 0, background_c: 0, peers_c: model.peers.map(() => 0), measured_c: 0, modeled_c: 0 };
+      let observed: RoomRestDayBreakdown | null = null;
       check.model_c[from - split] = state.temperature_c;
       for (let t = from; t + 1 < from + 24; t++) {
         // A forecast ends at the first hour whose surroundings or electricity are unknown.
         if (!surroundings(t + 1) || Number.isNaN(kw[t] + kw[t + 1])) break;
-        state = stepRoomRest(model, state, { ...between(t), heater_kw: (kw[t] + kw[t + 1]) / 2 }, 1);
+        const step = stepRoomRestBreakdown(model, state, { ...between(t), heater_kw: (kw[t] + kw[t + 1]) / 2 }, (solar[t] + solar[t + 1]) / 2, 1);
+        state = step.state;
+        balance.hours++;
+        balance.heater_c += step.contributions.heater_c;
+        balance.outdoor_c += step.contributions.outdoor_c;
+        balance.solar_c += step.contributions.solar_c;
+        balance.background_c += step.contributions.background_c;
+        balance.peers_c = balance.peers_c.map((value, j) => value + step.contributions.peers_c[j]);
         check.model_c[t + 1 - split] = state.temperature_c;
         if (Number.isNaN(series.room_c[t + 1])) continue;
+        observed = { ...balance, peers_c: [...balance.peers_c], measured_c: series.room_c[t + 1] - series.room_c[from],
+          modeled_c: state.temperature_c - series.room_c[from] };
         check.forecast_hours++;
         error += Math.abs(state.temperature_c - series.room_c[t + 1]);
         unchanged += Math.abs(series.room_c[from] - series.room_c[t + 1]);
       }
+      if (observed) check.breakdown.push(observed);
     }
     let dayMetered = 0, dayNeeded = 0, steps = 0;
     for (let t = from; t + 1 < from + 24 && gain > 0; t++) {
