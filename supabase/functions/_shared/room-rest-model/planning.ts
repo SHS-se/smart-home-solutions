@@ -1,0 +1,163 @@
+/**
+ * Room resting-temperature model: what planning reads.
+ *
+ * A stored fit is the model and one reference table for each connected room
+ * the model reads. From it and the plan's weather this builds, for every
+ * interval of a plan, the two things the planner's room form needs beside the
+ * outdoor temperature: the temperature the room exchanges heat with, and the
+ * warming it is given whatever its own temperature. Nothing here fits,
+ * searches the history or reads the database, and nothing here may import a
+ * module that does (tests/planner-component-boundaries.test.ts). A missing
+ * reading never throws: it is replaced by the nearest thing known and reported.
+ * See docs/energy-optimisation/room-rest-model.md, "Switching planning to this model".
+ */
+import { forecastConnectedRoom, type ConnectedRoomReference } from "./connected.ts";
+import type { RoomRestModel } from "./fit.ts";
+import { plannerRoomModel, sunWarmingCPerH, sunWarms, surroundingsFollow, surroundingsWarmingCPerH } from "./forecast.ts";
+import { OUTDOOR_DAY_HOURS } from "./hourly.ts";
+import { type SunLocation, wallIrradianceAt } from "./sun.ts";
+
+const HOUR_MS = 3_600_000, QUARTER_MS = 900_000;
+const finite = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+
+/** One room's fit as it is stored for planning. */
+export interface StoredRoomRest {
+  room_key: string;
+  /** Null when the room's history is still too short to fit. */
+  model: RoomRestModel | null;
+  /** For each connected room in the model, its reference temperatures (connected.ts). */
+  peer_references: Record<string, ConnectedRoomReference | null>;
+  fitted_at: string | null;
+}
+
+/** A stored row as planning may use it; anything malformed is treated as not fitted. */
+export function readStoredRoomRest(row: unknown): StoredRoomRest | null {
+  const value = row as { room_key?: unknown; model?: unknown; peer_references?: unknown; fitted_at?: unknown } | null;
+  if (!value || typeof value.room_key !== "string" || !value.room_key) return null;
+  const model = value.model as RoomRestModel | null | undefined;
+  const usable = !!model && typeof model === "object" && model.version === 2 && Array.isArray(model.peers) && Array.isArray(model.peers_per_h) &&
+    model.peers.length === model.peers_per_h.length && model.peers.every(key => typeof key === "string") &&
+    [model.constant_c_per_h, model.outdoor_per_h, model.unobserved_per_h, model.return_per_h, ...model.peers_per_h].every(number => finite(number) && number >= 0) &&
+    (model.outdoor_day_per_h === undefined || finite(model.outdoor_day_per_h) && model.outdoor_day_per_h >= 0) &&
+    (model.sun === null || !!model.sun && [model.sun.south, model.sun.east, model.sun.west, model.sun.mean_c_per_h].every(finite)) &&
+    (model.heater === null || !!model.heater && finite(model.heater.c_per_kwh) && model.heater.c_per_kwh >= 0 && finite(model.heater.lag_h) && model.heater.lag_h >= 0) &&
+    !!model.fit && [model.fit.hours, model.fit.r2, model.fit.residual_c_per_h].every(finite);
+  const references = value.peer_references && typeof value.peer_references === "object" && !Array.isArray(value.peer_references)
+    ? value.peer_references as Record<string, ConnectedRoomReference | null> : {};
+  return { room_key: value.room_key, model: usable ? model! : null, peer_references: references,
+    fitted_at: typeof value.fitted_at === "string" ? value.fitted_at : null };
+}
+
+/** The weather a plan's rooms share, worked out once for the home. */
+export interface RoomRestPlanWeather {
+  /** Start of each interval, ms. */
+  starts_ms: number[];
+  now_ms: number;
+  /** Outdoor forecast for each interval; null where there is none. */
+  outdoor_c: (number | null)[];
+  /** The outdoor temperature now: the newest measured one, else the first forecast. */
+  outdoor_now_c: number | null;
+  /** Mean outdoor temperature over the day up to the end of each interval, from the
+   * measured day before the plan and the forecast; null where under a quarter of that day is known. */
+  outdoor_day_c: (number | null)[];
+  /** Forecast irradiance on the south, east and west walls for each interval, W/m²; null
+   * where the irradiance forecast or the home's location is missing. */
+  walls_w_m2: ([number, number, number] | null)[];
+}
+
+/** Share of a day's outdoor temperature that must be known for its mean to be used over a plan.
+ * Lower than the fit's three quarters: a plan is not refused its weather for a gap in the upload,
+ * and the fitted mean stands in only when almost nothing is known. */
+const PLAN_DAY_SHARE = 0.25;
+
+export function roomRestPlanWeather(input: {
+  starts_ms: readonly number[]; now_ms: number; outdoor_c: readonly (number | null | undefined)[] | null | undefined;
+  /** Measured outdoor temperature before the plan, as [quarter start ms, °C]. */
+  observed_outdoor?: readonly (readonly [number, number])[];
+  irradiance_w_m2?: readonly (number | null | undefined)[] | null; location?: SunLocation | null;
+}): RoomRestPlanWeather {
+  const starts = [...input.starts_ms], outdoor = starts.map((_, i) => finite(input.outdoor_c?.[i]) ? input.outdoor_c![i]! : null);
+  // One timeline of quarters: what was measured, then what is forecast.
+  const known = new Map<number, number>();
+  let newest = -Infinity, newestC: number | null = null;
+  for (const [at, value] of input.observed_outdoor ?? []) {
+    if (!finite(at) || !finite(value)) continue;
+    const quarter = Math.floor(at / QUARTER_MS);
+    known.set(quarter, value);
+    if (at <= input.now_ms && at > newest) { newest = at; newestC = value; }
+  }
+  starts.forEach((start, i) => { if (outdoor[i] !== null) known.set(Math.floor(start / QUARTER_MS), outdoor[i]!); });
+  const span = OUTDOOR_DAY_HOURS * 4;
+  const day = starts.map(start => {
+    const last = Math.floor(start / QUARTER_MS);
+    let sum = 0, count = 0;
+    for (let quarter = last - span + 1; quarter <= last; quarter++) {
+      const value = known.get(quarter);
+      if (value !== undefined) { sum += value; count++; }
+    }
+    return count >= PLAN_DAY_SHARE * span ? sum / count : null;
+  });
+  const location = input.location && finite(input.location.latitude) && finite(input.location.longitude) ? input.location : null;
+  const walls = starts.map((start, i) => {
+    const horizontal = input.irradiance_w_m2?.[i];
+    return location && finite(horizontal) ? wallIrradianceAt(start + QUARTER_MS / 2, Math.max(0, horizontal), location) : null;
+  });
+  return { starts_ms: starts, now_ms: input.now_ms, outdoor_c: outdoor, outdoor_now_c: newestC ?? outdoor.find(finite) ?? null, outdoor_day_c: day, walls_w_m2: walls };
+}
+
+export interface RoomRestPlanForcing {
+  /** The planner's form of the stored model. */
+  model: ReturnType<typeof plannerRoomModel>["model"];
+  /** The temperature the room exchanges heat with besides outdoors, per interval; null when it has no such exchange. */
+  boundary_c: number[] | null;
+  /** Warming the room is given whatever its own temperature, per interval, °C per hour. */
+  given_c_per_h: number[];
+  /** Connected rooms whose forecast runs colder than their history, for the plan's note. */
+  colder: { peer: string; coldest_outdoor_c: number | null }[];
+  /** Connected rooms the model reads about which nothing is known: no reading now and no reference.
+   * The room cannot be forecast with them; the caller plans it on its measured electricity. */
+  unknown_peers: string[];
+  /** True where the fitted mean stood in for a forecast in any interval. */
+  mean_sun: boolean;
+  mean_surroundings: boolean;
+}
+
+/**
+ * One room's forcing over a plan. `peerNowC` is the latest reading of each
+ * connected room by room key; a missing one leaves that room to its reference.
+ */
+export function roomRestPlanForcing(stored: { model: RoomRestModel; peer_references: Record<string, ConnectedRoomReference | null> },
+  weather: RoomRestPlanWeather, peerNowC: Readonly<Record<string, number | null | undefined>>): RoomRestPlanForcing {
+  const model = stored.model, compiled = plannerRoomModel(model), count = weather.starts_ms.length;
+  const colder: RoomRestPlanForcing["colder"] = [], unknown: string[] = [];
+  const ahead = weather.starts_ms.map((start, i) => ({ hour: (start + QUARTER_MS / 2) / HOUR_MS, outdoor_c: weather.outdoor_c[i] }));
+  const peers = model.peers.map((key, j) => {
+    // A connected room with no share is multiplied by zero; its temperature is not needed.
+    if (!(model.peers_per_h[j] > 0)) return new Array<number>(count).fill(0);
+    const now = peerNowC[key];
+    const forecast = forecastConnectedRoom(stored.peer_references[key] ?? null,
+      { hour: weather.now_ms / HOUR_MS, room_c: finite(now) ? now : null, outdoor_c: weather.outdoor_now_c }, ahead);
+    if (forecast.temperature_c.some(value => !finite(value))) { unknown.push(key); return new Array<number>(count).fill(NaN); }
+    if (forecast.colder_than_history) colder.push({ peer: key, coldest_outdoor_c: forecast.coldest_outdoor_c });
+    return forecast.temperature_c as number[];
+  });
+  const sunny = sunWarms(model), follows = surroundingsFollow(model);
+  let meanSun = false, meanSurroundings = false;
+  const given = weather.starts_ms.map((_, i) => {
+    let warming = 0;
+    if (sunny) {
+      const walls = weather.walls_w_m2[i];
+      if (walls) warming += sunWarmingCPerH(model, walls);
+      else { warming += model.sun!.mean_c_per_h; meanSun = true; }
+    }
+    if (follows) {
+      const day = weather.outdoor_day_c[i];
+      if (day !== null) warming += surroundingsWarmingCPerH(model, day);
+      else { warming += model.outdoor_day_mean_c_per_h ?? 0; meanSurroundings = true; }
+    }
+    return warming;
+  });
+  const coupled = compiled.boundary_c(model.peers.map(() => 0)) !== null;
+  const boundary = coupled && !unknown.length ? weather.starts_ms.map((_, i) => compiled.boundary_c(peers.map(values => values[i]))!) : null;
+  return { model: compiled.model, boundary_c: boundary, given_c_per_h: given, colder, unknown_peers: unknown, mean_sun: meanSun, mean_surroundings: meanSurroundings };
+}

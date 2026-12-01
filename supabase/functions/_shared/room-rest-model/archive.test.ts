@@ -5,6 +5,10 @@ import { ARCHIVE_CONTEXT_DAYS, ARCHIVE_REDUCTION, archiveDays, daySources, nextA
 import { ROOM_REST_HALF_LIFE_DAYS, fitRoomRest } from "./fit.ts";
 import { hourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
 import { readRoomRestView } from "./read.ts";
+import { captureStoredRoomRest } from "./capture.ts";
+import { refreshStoredRoomRest, ROOM_REST_REFIT_HOURS, type RoomRestRefitClaim } from "./stored.ts";
+import { readStoredRoomRest, roomRestPlanForcing, roomRestPlanWeather } from "./planning.ts";
+import { roomRestViewFromSeries } from "./view.ts";
 import { SYNTHETIC_ROOM, syntheticRoomRows } from "./synthetic-room.fixture.ts";
 
 const PEERS = ["peer-a"], DAY_MS = 86_400_000, START = Date.UTC(2025, 10, 1), HOME = "home", CUSTOMER = "customer", ROOM = "studio";
@@ -12,6 +16,8 @@ const PEERS = ["peer-a"], DAY_MS = 86_400_000, START = Date.UTC(2025, 10, 1), HO
 /** An in-memory stand-in for the two archive tables, the change listing and the raw reader. */
 function household(rows: RoomRestRow[], nowMs: number, native = true) {
   const days = new Map<string, Record<string, unknown>>();
+  // The fits stored for planning, by room.
+  const models = new Map<string, Record<string, unknown>>();
   let state: Record<string, unknown> | null = null, clock = 0, policy: string | null = null;
   // What the home says about its latest change of assignments: nothing known, a failed answer, or a reading time (null: no reading).
   let bounded: string | null | undefined;
@@ -30,8 +36,15 @@ function household(rows: RoomRestRow[], nowMs: number, native = true) {
       single: () => Promise.resolve({ data: { customer_id: CUSTOMER }, error: null }),
       upsert: (value: Record<string, unknown> | Record<string, unknown>[]) => {
         if (name === "energy_room_rest_archives") state = value as Record<string, unknown>;
+        else if (name === "energy_room_rest_models") { const row = value as Record<string, unknown>; models.set(String(row.room_key), { ...models.get(String(row.room_key)), ...row }); }
         else for (const row of value as Record<string, unknown>[]) days.set(String(row.day), row);
         return Promise.resolve({ error: null });
+      },
+      update: (values: Record<string, unknown>) => {
+        let key = ROOM;
+        const filtered = { eq: (column: string, value: string) => { if (column === "room_key") key = value; return filtered; },
+          then: (resolve: (result: { error: null }) => void) => { models.set(key, { ...models.get(key), ...values }); resolve({ error: null }); } };
+        return filtered;
       },
     };
     return query;
@@ -56,7 +69,7 @@ function household(rows: RoomRestRow[], nowMs: number, native = true) {
       start_ms: row.start_ms, duration_s: 900 as const, room_c: row.room_c, outdoor_c: row.outdoor_c, house_c: null, peer_c: row.peer_c,
       solar_w_per_m2: row.solar_w_m2 ?? null, heat_w: row.heat_w, cooling: false, ...(row.source ? { source_key: row.source } : {}) })));
   };
-  return { service, read, reads, days, state: () => state,
+  return { service, read, reads, days, models, state: () => state,
     /** A correction or a late arrival: the row changes and its clock advances by an hour. */
     change: (at: number, patch: Partial<RoomRestRow>) => { Object.assign(rows[at], patch); clock += 302; changed.set(rows[at].start_ms, clock); },
     /** The home's reviewed meter and thermometer assignments change. */
@@ -243,6 +256,10 @@ Deno.test("the view is served from the stored history, says what is still waitin
   const first = await readRoomRestView(caller, service, HOME, ROOM, "rest", now);
   assert("rest" in first && first.rest.history);
   assertEquals(first.rest.history, { reduced_days: 10, pending_days: 36, failed: false });
+  // The fit behind the view is stored for planning: what the tab shows is what planning reads. With older
+  // history still waiting, the room is not marked as checked, so the refit goes on to read the rest.
+  assertEquals(home.models.get(ROOM)!.model, first.rest.model);
+  assertEquals([home.models.get(ROOM)!.fitted_at, home.models.get(ROOM)!.checked_at], [new Date(now).toISOString(), undefined]);
   const synced = await readRoomRestView(caller, service, HOME, ROOM, "rest-sync", now);
   // The waiting days and, as on every sync, the day of the previous one.
   assertEquals(synced, { sync: { reduced_days: 37, pending_days: 0, failed: false } });
@@ -318,4 +335,84 @@ Deno.test("a change of assignments that says from when it counts has only those 
     pass = await settle();
     assertEquals(Math.min(...pass.from), first, String(answer));
   }
+});
+
+Deno.test("a room nobody views is kept current one bounded request at a time, and refitted daily or when earlier history changes", async () => {
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 200 }, START), HOUR = 3_600_000;
+  let now = START + 200 * DAY_MS + 12 * HOUR;
+  const home = household(rows, now);
+  const stored = () => home.models.get(ROOM) ?? {};
+  const claim = (): RoomRestRefitClaim => ({ room_key: ROOM, customer_id: CUSTOMER, fitted_at: (stored().fitted_at as string | undefined) ?? null,
+    backlog: (stored().backlog as number | null | undefined) ?? null, more: false });
+  const refresh = () => refreshStoredRoomRest(home.service, HOME, claim(), now, home.read);
+
+  // A long unread history: each request reads one bounded piece and leaves the room due; it does not also fit.
+  assertEquals(await refresh(), { room_key: ROOM, outcome: "reading", reduced_days: 90, pending_days: 111 });
+  assertEquals([stored().backlog, stored().checked_at, stored().model], [111, undefined, undefined]);
+  assertEquals((await refresh()).outcome, "reading");
+  assertEquals((await refresh()).pending_days, 0);
+  assertEquals([stored().backlog, stored().checked_at], [0, undefined]);
+  // With nothing left to read, the next request fits the room and stores what planning reads.
+  const fitted = await refresh();
+  assertEquals([fitted.outcome, fitted.fitted, fitted.pending_days, fitted.peers], ["fitted", true, 0, 1]);
+  assert(fitted.stored_bytes! < 20_000, `a stored fit is a few kilobytes: ${fitted.stored_bytes}`);
+  assertEquals([stored().checked_at, stored().fitted_at, stored().backlog, stored().claimed_until], [new Date(now).toISOString(), new Date(now).toISOString(), null, null]);
+  // It is the fit the Model tab shows for the same stored history.
+  const { series } = await readRoomRestHistory(home.service, HOME, ROOM, PEERS);
+  assertEquals(stored().model, roomRestViewFromSeries(series, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS, location: null, thermometers: [] }).model);
+  // Its connected room has a reference table made from this room's own stored hours.
+  const reference = (stored().peer_references as Record<string, { version: number; method: string; hours: number } | null>)["peer-a"];
+  assert(reference && reference.version === 1 && reference.hours > 4000);
+
+  // Three hours later nothing older than yesterday has changed: the history is checked and the fit is kept.
+  now += 3 * HOUR;
+  const fittedAt = stored().fitted_at;
+  assertEquals((await refresh()).outcome, "current");
+  assertEquals([stored().fitted_at, stored().checked_at], [fittedAt, new Date(now).toISOString()]);
+  // An hour of last month is corrected: the room is fitted again at once, not at the daily turn.
+  home.change(170 * 96 + 8, { room_c: rows[170 * 96 + 8].room_c! + 1.5 });
+  now += 3 * HOUR;
+  assertEquals((await refresh()).outcome, "fitted");
+  assertEquals(stored().fitted_at, new Date(now).toISOString());
+  // Otherwise the fit is made again when it is a day old.
+  now += (ROOM_REST_REFIT_HOURS - 1) * HOUR;
+  assertEquals((await refresh()).outcome, "current");
+  now += HOUR;
+  assertEquals((await refresh()).outcome, "fitted");
+
+  // A history that does not get shorter is left alone for a while instead of being read again and again.
+  const stuck = household(syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 200 }, START), now);
+  const report = await refreshStoredRoomRest(stuck.service, HOME, { room_key: ROOM, customer_id: CUSTOMER, fitted_at: null, backlog: 100, more: false }, now, stuck.read);
+  assertEquals([report.outcome, typeof stuck.models.get(ROOM)!.retry_after], ["stalled", "string"]);
+});
+
+Deno.test("planning reads the stored fits in one statement and a failed read is an ordinary input", async () => {
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 60 }, START), now = START + 60 * DAY_MS + 3_600_000, home = household(rows, now);
+  await syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, 200, now, home.read);
+  await refreshStoredRoomRest(home.service, HOME, { room_key: ROOM, customer_id: CUSTOMER, fitted_at: null, backlog: null, more: false }, now, home.read);
+  // Through JSON, as the database returns it.
+  const row = JSON.parse(JSON.stringify({ ...home.models.get(ROOM), room_key: ROOM }));
+  const calls: unknown[] = [];
+  const db = { rpc: (name: string, args: Record<string, unknown>) => { calls.push([name, args]);
+    return Promise.resolve({ data: { rooms: [row, { room_key: "broken", model: { version: 1 }, fitted_at: "2026-01-01T00:00:00Z" }, null], names: { studio: "Studio", odd: 7 },
+      location: { latitude: 59.3, longitude: 18.1 }, due: true }, error: null }); } };
+  const captured = await captureStoredRoomRest(db, HOME, CUSTOMER, [ROOM, "broken", ROOM]);
+  assertEquals(calls, [["capture_energy_room_rest_models", { p_home_id: HOME, p_customer_id: CUSTOMER, p_room_keys: ["broken", ROOM] }]]);
+  assertEquals([captured.due, captured.unavailable, captured.names, captured.location], [true, false, { studio: "Studio" }, { latitude: 59.3, longitude: 18.1 }]);
+  // A row from an older or malformed fit is a room without a fit, never an error.
+  assertEquals([captured.rooms.get("broken")!.model, captured.rooms.size], [null, 2]);
+  const fit = captured.rooms.get(ROOM)!;
+  assertEquals(fit, readStoredRoomRest(row));
+  assert(fit.model && fit.model.heater);
+  // The stored fit and one day of weather are all a plan needs for the room: 96 quarters of what it exchanges heat with and is given.
+  const starts = Array.from({ length: 96 }, (_, i) => now + i * 900_000);
+  const weather = roomRestPlanWeather({ starts_ms: starts, now_ms: now, outdoor_c: starts.map(() => 3), observed_outdoor: starts.map(start => [start - DAY_MS, 3] as const) });
+  const forcing = roomRestPlanForcing({ model: fit.model, peer_references: fit.peer_references }, weather, { "peer-a": 21 });
+  assertEquals([forcing.boundary_c?.length, forcing.given_c_per_h.length, forcing.unknown_peers, forcing.mean_surroundings], [96, 96, [], false]);
+  assert(forcing.boundary_c!.every(Number.isFinite) && forcing.given_c_per_h.every(Number.isFinite));
+  // No rooms asked for: nothing is read. An unreadable database: no fits, and the caller is told.
+  assertEquals((await captureStoredRoomRest(db, HOME, CUSTOMER, [])).rooms.size, 0);
+  assertEquals(calls.length, 1);
+  const failed = await captureStoredRoomRest({ rpc: () => Promise.resolve({ data: null, error: { message: "synthetic outage" } }) }, HOME, CUSTOMER, [ROOM]);
+  assertEquals([failed.rooms.size, failed.unavailable, failed.due], [0, true, false]);
 });

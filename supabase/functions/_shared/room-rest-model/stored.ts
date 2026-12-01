@@ -1,0 +1,142 @@
+/**
+ * Room resting-temperature model: the stored fit that planning reads.
+ *
+ * One row per room in `energy_room_rest_models`. It is written by the Model
+ * tab's view, which stores the fit it shows, and by `energy-room-rest-refit`,
+ * which keeps a room current that nobody views: one room per request, reading
+ * only the room's stored hourly history. Planning reads the rows through
+ * capture.ts and never fits; it may not import this module. See docs/energy-optimisation/room-rest-model.md, "Fast and efficient
+ * by requirement" and "Switching planning to this model".
+ */
+import { readRoomRestHistory, SYNC_DAYS, syncRoomRestArchive, VIEW_SYNC_DAYS } from "./archive.ts";
+import { ROOM_REST_HALF_LIFE_DAYS } from "./fit.ts";
+import { connectedRoomReference, type ConnectedRoomReference } from "./connected.ts";
+import type { RoomRestModel } from "./fit.ts";
+import type { SunLocation } from "./sun.ts";
+import { fitRoomRestHistory, type RoomRestFit } from "./view.ts";
+
+const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
+/** A room's fit is made again when it is this old. */
+export const ROOM_REST_REFIT_HOURS = 24;
+/** After a failed or stalled refresh a room is left alone for this long. */
+export const ROOM_REST_RETRY_MINUTES = 30;
+
+// deno-lint-ignore no-explicit-any
+type Database = any;
+
+/** The other end of every app-owned connection that names this room. */
+export function connectedRoomKeys(connections: unknown, roomKey: string): string[] {
+  const peers = new Set<string>();
+  for (const entry of Array.isArray(connections) ? connections : []) {
+    const rooms = Array.isArray(entry) ? entry : (entry as { rooms?: unknown } | null)?.rooms;
+    if (!Array.isArray(rooms) || rooms.length !== 2 || typeof rooms[0] !== "string" || typeof rooms[1] !== "string") continue;
+    if (rooms[0] === roomKey && rooms[1] !== roomKey) peers.add(rooms[1]);
+    else if (rooms[1] === roomKey && rooms[0] !== roomKey) peers.add(rooms[0]);
+  }
+  return [...peers].sort();
+}
+
+/** The home's stored coordinates, for the sun's position. Never geocodes. */
+export async function storedHomeLocation(service: Database, homeId: string): Promise<SunLocation | null> {
+  const place = await service.from("energy_home_locations").select("latitude,longitude").eq("home_id", homeId).maybeSingle();
+  return place?.data && Number.isFinite(place.data.latitude) && Number.isFinite(place.data.longitude)
+    ? { latitude: place.data.latitude as number, longitude: place.data.longitude as number } : null;
+}
+
+/** What is stored from a fit: the model and a reference table for each connected room it reads,
+ * made from that room's temperatures in this room's own history. */
+export function storedRoomRestFit(fit: RoomRestFit): { model: RoomRestModel | null; peer_references: Record<string, ConnectedRoomReference | null>; through_hour: number | null } {
+  const { series, model } = fit, references: Record<string, ConnectedRoomReference | null> = {};
+  if (model) {
+    model.peers.forEach((key, j) => {
+      const column = series.peers.indexOf(key);
+      // A connected room the fit gives no share changes nothing in a plan and needs no table.
+      references[key] = column < 0 || !(model.peers_per_h[j] > 0) ? null
+        : connectedRoomReference({ start_hour: series.start_hour, room_c: series.peer_c[column], outdoor_c: series.outdoor_c });
+    });
+  }
+  return { model, peer_references: references, through_hour: series.room_c.length ? series.start_hour + series.room_c.length - 1 : null };
+}
+
+/** Store a fit for planning. `checked` also records that the room's history was current when it was made. */
+export async function storeRoomRestFit(service: Database, homeId: string, customerId: string, roomKey: string, fit: RoomRestFit,
+  options: { now_ms?: number; fit_ms?: number | null; checked?: boolean } = {}): Promise<{ bytes: number }> {
+  const stored = storedRoomRestFit(fit), at = new Date(options.now_ms ?? Date.now()).toISOString();
+  const row = { home_id: homeId, customer_id: customerId, room_key: roomKey, model: stored.model, peer_references: stored.peer_references,
+    through_hour: stored.through_hour, fitted_at: at, fit_ms: options.fit_ms ?? null,
+    ...(options.checked ? { checked_at: at, backlog: null, retry_after: null } : {}) };
+  const { error } = await service.from("energy_room_rest_models").upsert(row, { onConflict: "home_id,room_key" });
+  if (error) throw new Error(`energy_room_rest_models: ${error.message}`);
+  return { bytes: JSON.stringify(stored.model).length + JSON.stringify(stored.peer_references).length };
+}
+
+export interface RoomRestRefitClaim {
+  room_key: string;
+  customer_id: string;
+  fitted_at: string | null;
+  /** Days of history still to be read when the room was last left unfinished; null when it was finished. */
+  backlog: number | null;
+  /** Another room of the home is also due. */
+  more: boolean;
+}
+
+export interface RoomRestRefitReport {
+  room_key: string;
+  /** `reading`: a large piece of history was read and the room is taken again; `current`: nothing to do;
+   * `fitted`: a new fit was stored; `stalled`: the history is not getting shorter and the room is left for a while. */
+  outcome: "reading" | "current" | "fitted" | "stalled";
+  reduced_days: number;
+  pending_days: number;
+  hours?: number;
+  fitted?: boolean;
+  peers?: number;
+  fit_ms?: number;
+  stored_bytes?: number;
+}
+
+/**
+ * Bring one claimed room up to date. Reads the room's stored hours only; raw
+ * observations are read by the archive's own bounded sync, and only for days
+ * that are new or corrected. A request that had to read a large piece of
+ * history does not also fit: the room stays due and the next request fits it.
+ */
+export async function refreshStoredRoomRest(service: Database, homeId: string, claim: RoomRestRefitClaim, nowMs = Date.now(),
+  read?: Parameters<typeof syncRoomRestArchive>[7]): Promise<RoomRestRefitReport> {
+  const roomKey = claim.room_key, customerId = claim.customer_id;
+  const graph = await service.rpc("read_energy_room_connections", { p_home_id: homeId });
+  if (graph.error) throw new Error(`read_energy_room_connections: ${graph.error.message}`);
+  const peers = connectedRoomKeys(graph.data?.connections, roomKey);
+  const detail: { oldest_day?: number } = {};
+  const sync = await syncRoomRestArchive(service, homeId, customerId, roomKey, peers, SYNC_DAYS, nowMs, read, detail);
+  const update = async (values: Record<string, unknown>) => {
+    const { error } = await service.from("energy_room_rest_models").update({ ...values, claimed_until: null }).eq("home_id", homeId).eq("room_key", roomKey);
+    if (error) throw new Error(`energy_room_rest_models: ${error.message}`);
+  };
+  const base = { room_key: roomKey, reduced_days: sync.reduced_days, pending_days: sync.pending_days };
+  // After one unfinished request with nothing left to read, the fit is made whatever this request read.
+  if (sync.pending_days > 0 || (sync.reduced_days > VIEW_SYNC_DAYS && claim.backlog !== 0)) {
+    const stalled = claim.backlog !== null && sync.pending_days > 0 && sync.pending_days >= claim.backlog;
+    await update({ backlog: sync.pending_days, ...(stalled ? { retry_after: new Date(nowMs + ROOM_REST_RETRY_MINUTES * 60_000).toISOString() } : {}) });
+    return { ...base, outcome: stalled ? "stalled" : "reading" };
+  }
+  const fittedAt = claim.fitted_at ? Date.parse(claim.fitted_at) : NaN, today = Math.floor(nowMs / DAY_MS);
+  const due = !Number.isFinite(fittedAt) || nowMs - fittedAt >= ROOM_REST_REFIT_HOURS * HOUR_MS || claim.backlog !== null ||
+    (detail.oldest_day !== undefined && detail.oldest_day < today - 1);
+  if (!due) {
+    await update({ checked_at: new Date(nowMs).toISOString(), backlog: null, retry_after: null });
+    return { ...base, outcome: "current" };
+  }
+  const [{ series, thermometers }, location] = await Promise.all([readRoomRestHistory(service, homeId, roomKey, peers), storedHomeLocation(service, homeId)]);
+  const started = performance.now();
+  const fit = fitRoomRestHistory(series, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS, location, thermometers });
+  const fitMs = Math.round(performance.now() - started);
+  const { bytes } = await storeRoomRestFit(service, homeId, customerId, roomKey, fit, { now_ms: nowMs, fit_ms: fitMs, checked: true });
+  await update({});
+  return { ...base, outcome: "fitted", hours: fit.series.room_c.length, fitted: fit.model !== null, peers: fit.peers.length, fit_ms: fitMs, stored_bytes: bytes };
+}
+
+/** Leave a room alone for a while after its refresh failed; the lease is released so the home's other rooms continue. */
+export async function deferRoomRestRefit(service: Database, homeId: string, roomKey: string, nowMs = Date.now()): Promise<void> {
+  await service.from("energy_room_rest_models").update({ claimed_until: null, retry_after: new Date(nowMs + ROOM_REST_RETRY_MINUTES * 60_000).toISOString() })
+    .eq("home_id", homeId).eq("room_key", roomKey);
+}

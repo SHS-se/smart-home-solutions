@@ -124,21 +124,22 @@ export function simulateRoomRest(model: RoomRestModel, start: RoomRestState, con
  * The same model in the planner's existing room form, so the plan is driven by
  * exactly the coefficients above. Every non-outdoor exchange is folded into one
  * boundary temperature; nothing is left as a background term for the planner
- * to drop or keep. The sun and the surroundings that follow the weather use the
- * planner's own solar term with a gain of one: the series the planner is given
- * for it is this room's warming in °C per hour (sunWarmingCPerH of the forecast
- * irradiance on the walls, plus surroundingsWarmingCPerH of the last day's mean
- * outdoor temperature), and the fitted mean warming stands in for intervals
- * that have no forecast.
+ * to drop or keep. The warming the room is given whatever its own temperature
+ * (the sun on its walls and the surroundings that follow the weather) is not
+ * in this form: the planner's solar series is one for the whole plan, in
+ * W/m², so each room's warming in °C per hour travels in the room's own
+ * series instead (planning.ts, `given_c_per_h`). `given_mean_c_per_h` is the
+ * fitted mean of that warming, which stands in where there is no forecast.
  */
 export function plannerRoomModel(model: RoomRestModel): {
   model: DynamicThermalZoneModel;
   /** Boundary ("house") temperature for one interval; null when the room has no such exchange. */
   boundary_c: (peerC: readonly number[]) => number | null;
+  given_mean_c_per_h: number;
 } {
   const house = model.return_per_h - model.outdoor_per_h, coupled = house > 1e-9;
   const interior = (peerC: readonly number[]) => forcing(model, 0, peerC);
-  const gain = model.heater?.c_per_kwh ?? 0, given = sunWarms(model) || surroundingsFollow(model);
+  const gain = model.heater?.c_per_kwh ?? 0;
   return {
     model: {
       response_family: "finite",
@@ -146,8 +147,8 @@ export function plannerRoomModel(model: RoomRestModel): {
       cooling_constant_per_h: model.outdoor_per_h,
       house_coupling_per_h: coupled ? house : 0,
       background_gain_c_per_h: coupled ? 0 : model.constant_c_per_h + model.unobserved_per_h * REST_REFERENCE_C,
-      solar_gain_c_per_h_per_wm2: given ? 1 : null,
-      solar_mean_w_per_m2: given ? (sunWarms(model) ? model.sun!.mean_c_per_h : 0) + (model.outdoor_day_mean_c_per_h ?? 0) : null,
+      solar_gain_c_per_h_per_wm2: null,
+      solar_mean_w_per_m2: null,
       heat_lag_h: model.heater?.lag_h ?? 0,
       thermal_capacity_wh_per_c: gain > 0 ? 1000 / gain : null,
       heat_loss_w_per_c: gain > 0 ? 1000 * model.return_per_h / gain : null,
@@ -158,5 +159,6 @@ export function plannerRoomModel(model: RoomRestModel): {
       residual_std_c: model.fit.residual_c_per_h,
     },
     boundary_c: peerC => coupled ? interior(peerC) / house : null,
+    given_mean_c_per_h: (sunWarms(model) ? model.sun!.mean_c_per_h : 0) + (surroundingsFollow(model) ? model.outdoor_day_mean_c_per_h ?? 0 : 0),
   };
 }

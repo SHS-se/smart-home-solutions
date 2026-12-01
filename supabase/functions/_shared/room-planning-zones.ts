@@ -28,7 +28,9 @@ export interface RoomEvidence {
   /** Mean heater power per quarter over the last day, oldest first. */
   recent_heat_w: ReadonlyMap<string, readonly number[]>;
   stored_heat_c?: ReadonlyMap<string, number>;
+  /** Warming each room is given whatever its own temperature, per quarter, °C per hour. */
   passive_heat_c_per_h?: ReadonlyMap<string, number[]>;
+  /** The temperature each room exchanges heat with besides outdoors, per quarter. */
   doorway_boundary_c?: ReadonlyMap<string, number[]>;
 }
 
@@ -58,6 +60,7 @@ export function roomPlanningZones(
     }
     const routine = schedule as ZoneComfortSchedule;
     const start = evidence.temperature_c.get(room.key) ?? null;
+    const doorway = evidence.doorway_boundary_c?.get(room.key);
     let model = room.model;
     if (model && isEquilibrium(model)) {
       skipped.push({ key: room.key, message: `${room.name}: the algebraic response has no measured room storage; comfort commands use measured demand while a causal response is fitted` });
@@ -65,14 +68,14 @@ export function roomPlanningZones(
     } else if (model && roomResponseEvidenceLimited(room.model_warnings)) {
       skipped.push({ key: room.key, message: `${room.name}: too few measured heating observations to plan preheating; comfort commands use measured demand` });
       model = null;
-    } else if (model && usesHouse(model) && !house) {
-      skipped.push({ key: room.key, message: `${room.name}: house temperature unavailable; comfort commands use measured demand` });
+    } else if (model && usesHouse(model) && !house && !complete(doorway, n)) {
+      // A room with its own exchange temperature for every quarter does not need the house's.
+      skipped.push({ key: room.key, message: `${room.name}: the temperature it exchanges heat with is unavailable; comfort commands use measured demand` });
       model = null;
     }
     const delivered = model ? evidence.stored_heat_c?.get(room.key) ??
       (room.model ? storedHeat(room.model, evidence.recent_heat_w.get(room.key) ?? []) : 0) : null;
     const passive = evidence.passive_heat_c_per_h?.get(room.key);
-    const doorway = evidence.doorway_boundary_c?.get(room.key);
     const targets = comfortModesForStarts(starts, snapshot.timezone, routine).map(mode => temperatureForMode(routine, mode));
     const members = snapshot.device_models.filter(device => room.device_keys.includes(device.key));
     const historical = starts.map((_start, i) => members

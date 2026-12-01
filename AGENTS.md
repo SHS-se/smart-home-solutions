@@ -201,6 +201,17 @@ the grid, never load carried by solar or the battery. Two rules must not take
 points from the same quarter for the same mistake. When a scoring rule involves a
 choice like these, state it with a recommendation before pushing.
 
+# Room models
+
+Planning reads each room's stored fit of the room resting-temperature model
+(`energy_room_rest_models`) and nothing else about a room's thermal behaviour.
+It never fits, never searches a room's history and never waits for either: the
+Model tab's view and `energy-room-rest-refit` do that, one room per request.
+Ingest and `room-model-capture.ts` must not import the modules that fit or
+read history; a boundary test asserts it. The earlier room learner is switched
+off and its models are not read. Do not wire either back into planning. See
+[the room resting-temperature model](docs/energy-optimisation/room-rest-model.md).
+
 # Room connections
 
 Room connections are owned and edited in the SHS app. The website stores the

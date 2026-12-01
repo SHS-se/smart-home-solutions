@@ -144,7 +144,9 @@ planner's existing room form (`DynamicThermalZoneModel`). All non-outdoor
 exchange is folded into one boundary temperature per interval, with zero
 background, so no later step has a term to drop. A test steps the planner's own
 `roomTransition`/`stepRoom` against the model and requires agreement to 1e-9,
-with and without a delay. No Rust change is needed.
+with and without a delay. No Rust change is needed. The warming a room is
+given (the sun, its surroundings) is not part of this form: it travels in the
+room's own series; see "Switching planning to this model".
 
 **Connected-room temperatures over the plan (owner, 1 December 2026).** "The
 outdoor temperature forecast should have more bearing on the predicted
@@ -189,8 +191,8 @@ per °C outdoors (the kitchen's mean is 19.9 °C at 0 to 5 °C outdoors and 18.0
 below −10 °C).
 
 **Built, not yet read by planning (1 December 2026, late evening).**
-`connected.ts`, with `connected.test.ts` on synthetic rooms. Planning does not
-call it; that is stage 3. As built, the same for every room:
+`connected.ts`, with `connected.test.ts` on synthetic rooms. Planning calls it
+since 2 December 2026 (stage 3). As built, the same for every room:
 
 - *The table* (`connectedRoomReference`). For each hour of the day (UTC) and
   each 1.5 °C of outdoor temperature in the range the history covers: the
@@ -385,8 +387,9 @@ same for every room:
   one result of a few hundred bytes. Hosted CPU has not been measured yet.
 - Because a fit is this small, it can run on demand after a correction, and
   planning reads the stored result without waiting.
-- The Model tab view fits on each request from the stored hourly history; no
-  model is stored yet. The function logs usable hours, the sync result and wall
+- The Model tab view fits on each request from the stored hourly history and,
+  since 2 December 2026, stores that fit for planning (see "Switching planning
+  to this model"). The function logs usable hours, the sync result and wall
   time per request as `[ROOM-REST]`.
 
 ### Fast and efficient by requirement (owner, 1 December 2026)
@@ -1364,12 +1367,13 @@ scored nearly alike, so nothing hangs on it.
 - The check, the Model tab's figures and "keeping the present temperature
   today" all read the term through `hourlyGivenWarming`: the warming a room is
   given whatever its own temperature, the sun's and the surroundings'.
-- Planner form: the term travels with the sun in the planner's own solar
-  series, which for this model is the room's warming in °C per hour; the
-  fitted mean stands in where there is no forecast. A test steps the planner's
-  `roomTransition` against the model to 1e-9 with it. Stage 3 will have to
-  hand planning `T_day` over the plan from the outdoor forecast and the day
-  before it.
+- Planner form: the term travels with the sun in the room's own warming
+  series, in °C per hour; the fitted mean stands in where there is no
+  forecast. A test steps the planner's `roomTransition` against the model to
+  1e-9 with it. (Written here first as "the planner's own solar series";
+  corrected on 2 December 2026: that series is one for the whole plan. See
+  "Switching planning to this model".) Planning forms `T_day` over the plan
+  from the measured day before it and the outdoor forecast.
 - Model tab: one sentence in the first figure, "If it turns 1 °C colder
   outdoors and stays so, the room settles 0.44 °C lower" (the figure is the
   outdoor share and the surroundings' share of the return rate together),
@@ -1431,6 +1435,148 @@ requirement"). The plan as agreed:
 6. **Checks:** the planner contracts, the CPU check, the generated fixture and
    the bench as `AGENTS.md` requires, and a replan on the test site.
 
+### Go-ahead and what is being built (owner, 1 December 2026, 23:18 and 23:36)
+
+"I'm ready to switch over to the new models and have them run with the
+planner." This replaces "accuracy comes before stage 3" of the same evening:
+stage 3 is built now. And, with a picture of the earlier learner's section of
+the Model tab (measured runs by outdoor temperature, net rise and cooling per
+run, measurement notes, the planner's model parameters, the saved check of
+sensor reporting, the link to the temperature history): "remove all of this
+old stuff too."
+
+Recorded before the build, so that a lost session loses nothing:
+
+- **One stored fit per room** (`energy_room_rest_models`): the model, a
+  reference table for each connected room it reads, and when it was fitted.
+  The Model tab stores the fit it shows, so what is shown is what planning
+  reads.
+- **Kept current without a view.** A capture that finds a room's history not
+  checked for three hours wakes `energy-room-rest-refit`, which takes one room
+  per request: it brings the stored hours up to date and refits the room when
+  it has no fit, when its fit is a day old, or when hours older than yesterday
+  changed. Planning never waits for it.
+- **A connected room's reference table is made with the room that reads it,**
+  from the connected room's temperatures already in that room's stored hours.
+  A room with no heater therefore needs no stored history of its own.
+- **Planning** reads the stored fits in one statement, the connected rooms'
+  latest readings in one more, and builds for each room and quarter the
+  temperature it exchanges heat with and the warming it is given (the sun on
+  its walls from the forecast irradiance, and the surroundings' share of the
+  last day's outdoor temperature from the measured day and the forecast).
+- **The warming travels in the room's own series, not the plan's solar
+  series.** "As built" above said the term travels in the planner's solar
+  series; that series is one for the whole plan (irradiance in W/m²), so a
+  room's own warming in °C per hour cannot be put there. The planner already
+  accepts a per-room warming series (`passive_heat_c_per_h`, until now the
+  earlier learner's appliance heat), and that is what carries it. The planner
+  form has no solar term of its own.
+- **A room without a stored fit, or whose connected room has no temperature
+  at all,** is planned on its measured electricity with a note naming it.
+- **Removed:** the earlier learner's section of the Model tab, its request
+  and its tests. Its database tables and functions go with the learner itself
+  (stage 5).
+
+### As built (2 December 2026)
+
+**Stored fit.** `energy_room_rest_models`, one row per room: the model, a
+reference table for each connected room the model gives a share, the newest
+hour behind the fit and when it was made. `fitRoomRestHistory` (`view.ts`) is
+the one path from stored hours to a model; the Model tab's view and the stored
+fit are both made from it, and a test requires them to be equal. The view
+stores the fit it shows, so opening a room's Model tab after a correction puts
+the corrected model in the next plan.
+
+**Kept current** (`stored.ts`, `energy-room-rest-refit`). A room is due when
+its stored hours have not been checked for three hours. A planning capture
+that finds one due wakes the function and does not wait. One room per
+request, one room of a home at a time, each request with its own CPU
+allowance:
+
+- It brings the room's stored hours up to date through the archive's own
+  sync, which lists what changed through an index and reads only those days.
+- A request that had to read more than ten days does not also fit; the room
+  stays due and the next request takes it again. A history that is not
+  getting shorter, or a failure, leaves the room alone for 30 minutes.
+- It fits when the room has no fit, when its fit is 24 hours old, or when a
+  day older than yesterday was read again (a correction). Otherwise it only
+  records that the room was checked.
+- A room planning has not asked for in two days is no longer refreshed.
+
+**Planning** (`capture.ts`, `planning.ts`, `room-model-capture.ts`). Three
+reads at capture, none of them of history: the home's stored fits with the
+rooms' names and the home's coordinates (`capture_energy_room_rest_models`,
+one statement), each connected room's latest reading (one indexed row per
+connection), and the last day's heater and outdoor quarters that capture read
+before. Then, without fitting or searching:
+
+- `plannerRoomModel` gives the planner the stored coefficients unchanged.
+- The temperature the room exchanges heat with, per quarter, from each
+  connected room's forecast (`forecastConnectedRoom`) in the model's own
+  proportions (`doorway_boundary_c`).
+- The warming the room is given, per quarter: the sun on its walls from the
+  forecast irradiance and the home's coordinates, and its surroundings' share
+  of the mean outdoor temperature over the day up to that quarter, from the
+  measured day and the forecast (`passive_heat_c_per_h`).
+- The room's temperature at the capture instant, carried from its latest
+  reading with the same model and the measured heater electricity.
+
+A test plans a synthetic room this way and requires the plan's temperatures to
+equal the model stepped with the planned power, to 1e-6 °C.
+
+**What planning does when something is missing.** Each is a note naming the
+room; none takes a device out of the plan.
+
+| Missing | Planned from |
+|---|---|
+| The room has no stored fit yet, or its history is too short | Its measured electricity, with its comfort instructions |
+| The stored fits cannot be read | Every room's measured electricity; one note for the home |
+| A connected room has no reading now | Its reference temperatures alone |
+| Nothing at all is known about a connected room the model reads | The room's measured electricity; the note names both rooms |
+| The forecast is colder than a connected room's history | Its reference continued along its change with the cold; the note names both rooms and the coldest outdoor temperature in that history |
+| The irradiance forecast or the home's coordinates | The room's mean warming from the sun over its history |
+| Most of the last day's outdoor temperature | The room's mean warming from its surroundings |
+
+**Taken out of planning:** the old learner's room models, heating bands,
+doorway and connected-exchange models and appliance heat, and the connected
+network handed to the durable observation stage. Ingest no longer asks the
+switched-off learner to fit rooms. The earlier capture is kept only as a test
+fixture (`tests/superseded-room-capture.fixture.ts`) for the connected-network
+stages' own checks, until those stages are removed with the learner (stage 5).
+The heat pump's electrical draw across outdoor temperatures is device
+learning, not room learning, and is unchanged.
+
+**The boundary is tested.** Ingest and the capture cannot reach the modules
+that read a room's history or fit it (`archive`, `stored`, `read`, `view`,
+`evidence`): `tests/planner-component-boundaries.test.ts`.
+
+**Measured** on synthetic rooms by `deno task test:planner-handler-cpu`, the
+median of three cold processes on the development machine of the day, and
+scaled to the check's baseline machine:
+
+| Work | CPU measured | Baseline CPU | Size |
+|---|---|---|---|
+| One room's whole refit: 400 days of hours, three connected rooms, the sun; choosing the connected rooms, the fit, three reference tables | 342 ms | 252 ms | 9 kB stored |
+| One plan's admission: 13 rooms' stored fits parsed, 43 connected-room forecasts and 72 hours of forcing per room, the admission request serialised | 83 ms | 61 ms | 99 kB read, 343 kB admitted |
+
+Both samples are new in that check and are held to its 1,000 ms preparation
+budget (`tests/room-rest-cpu.fixture.ts`); the whole check passed with them. Hosted CPU,
+the pages read per refit and the figures on the owner's home are to be read
+from the `[ROOM-REST-REFIT]` log lines after the first deployment; they are
+not measured yet.
+
+**Limits, for the owner to know.**
+
+- A correction reaches planning within about three hours without a view, and
+  at once when the room's Model tab is opened.
+- The reference table for a connected room is stored with each room that
+  reads it, so a connected room read by three rooms is stored three times
+  (about 2.5 kB each). It keeps a room's fit self-contained.
+- Heat pump rooms are planned with the model as it is, with its known
+  under-estimate in cold weather. Heating is in Verification.
+- Not run here: the end-to-end plan on the test site, the bench score and the
+  hosted CPU. See the handover.
+
 ## The superseded room learner is switched off (1 December 2026)
 
 Owner, 1 December: "Switch the old learner off in dev for all houses. I want
@@ -1448,14 +1594,35 @@ again, drop the trigger.
 
 What it means now:
 
-- Planning keeps the last room models the old learner published. They no
-  longer change. The room resting-temperature model is what the Model tab
-  shows and is not yet what planning reads; that is stage 3, the switch the
-  owner asked for, and is next.
+- Until 2 December 2026 planning kept the last room models the old learner
+  published, frozen. Since then planning reads the room resting-temperature
+  model and nothing of the old learner's ("Switching planning to this model").
 - The thermometer exchange in the bedroom (room sensor inputs, "Acceptance
   test") can be entered now: it no longer wakes a refit of every room.
 - The migration runs wherever `dev` is promoted, so promoting it to `main`
   switches the old learner off on production as well.
+
+## Handover, 2 December 2026
+
+State: built in a working copy on top of `dev`; see the session's own report
+for whether it has been pushed. Where this differs from the handovers below,
+this one stands.
+
+- **Planning reads this model** ("Switching planning to this model", "As
+  built"). The old learner's room models are no longer read by planning.
+- **The earlier learner's section of the Model tab is removed** at the
+  owner's word, with its request, its components and its tests. Its database
+  tables and functions remain until stage 5.
+- **To do after the first deployment:** watch `[ROOM-REST-REFIT]` in the
+  function logs until every heated room has a stored fit (each line has the
+  room, the outcome, the days read, the fit's milliseconds and the stored
+  bytes); request a replan on the test site and read its planning notes;
+  report the hosted CPU per room fit and the bench score against the previous
+  planner. A room shows "its room model has not been fitted yet" in the
+  planning notes only until its first fit is stored.
+- **Open from before, unchanged:** the model's accuracy work ("Checked on
+  rolling weeks"), the heat pump note, and whether a held connected room with
+  no present reading should keep its last reading.
 
 ## Handover, 1 December 2026
 
@@ -1649,10 +1816,11 @@ save on a second click.
 | 2. Fit from room history and show plain figures and the held-out temperature and electricity check on the Model tab | Implemented 29 November 2026 over the last 90 days; the whole-history hourly archive and the heater's configured running power are not yet used. Not accepted: on the first deployment's check the model was clearly better than assuming no change in only a minority of the owner's rooms, so the model itself needs work before stage 3 |
 | 2b. Stored hourly archive with irradiance, so the model reads the whole history with a 45-day half-life and the Model tab and export stop re-reading raw history | Implemented 29 November 2026. New or corrected days are added when a room is viewed or exported; nothing keeps a room current that nobody views, which stage 3 needs |
 | 2c. [Backup thermometer and humidity](room-sensor-inputs.md) in the SHS app and their use by the model | Decided 29 November 2026; not built |
-| 3. Planning reads this model | Approved 1 December 2026, to be built after the model's accuracy (owner, 1 December, evening); see "Switching planning to this model" |
-| 3a. A connected room's temperature over a plan (`connected.ts`) | Built and tested 1 December 2026; planning does not call it yet; see "Planner use" |
+| 3. Planning reads this model | Built 2 December 2026 at the owner's go-ahead of 1 December, 23:18; see "Switching planning to this model", "As built". Not yet verified on the test site |
+| 3a. A connected room's temperature over a plan (`connected.ts`) | Built and tested 1 December 2026; read by planning since 2 December 2026 |
 | 4. Acceptance on real days; owner decides on Controlling | Not started |
 | 5. Remove the superseded learner and search | Not started. Its room fits are switched off for every home from 1 December 2026 (below) |
 
 The existing learner, its stored models and its learner version are unchanged
-by stages 1 and 2. Nothing in planning or execution imports this module yet.
+by stages 1 and 2. Since stage 3 planning imports this module's `capture.ts`,
+`planning.ts`, `forecast.ts` and `connected.ts`, and nothing of it that fits.

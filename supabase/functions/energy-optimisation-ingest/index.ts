@@ -11,7 +11,6 @@ import { isolateMeasurements } from '../_shared/planner/measurement-isolation.ts
 import { deviceContractBreach, roomMapping, type AppDeviceSetup, type IncomingDevice, type RoomMapping, type DeviceMappingStatus } from "./device-contract.ts";
 import { captureRulesPlanningInput } from "../_shared/rules-planning-capture.ts";
 import { RULES_MODEL_VERSION } from "../_shared/rules-planner-identity.ts";
-import { ROOM_LEARNER_VERSION } from "../_shared/room-learner-version.ts";
 import { captureDeviceModels, poolLearningOwner, requestDeviceLearning, variablePowerLearningOwners, weatherHeatingOwners, type DeviceModelBundle } from "../_shared/device-model-store.ts";
 import { recordTestPriceForecastGeneration, testPriceForecastContext } from "../_shared/price-estimate-evidence.ts";
 import { resolveRulePolicy } from "../_shared/planner-wasm/rule-policy.ts";
@@ -58,6 +57,7 @@ import { PlanningJobs, PLANNING_EXCHANGE_VERSION, planningCompletionBasis, type 
 import { buildPriceOutlook, type StoredPriceRow } from "../_shared/planner/energy-price-shape.ts";
 import { houseTemperatureForecast, type HouseProfileRow } from "../_shared/house-temperature.ts";
 import { prepareRoomModels, captureRoomPlanningState } from "../_shared/room-model-capture.ts";
+import { captureStoredRoomRest, wakeRoomRestRefit } from "../_shared/room-rest-model/capture.ts";
 import {
   resolveValueSettings,
 } from "../_shared/planner/value-curves.ts";
@@ -1087,20 +1087,8 @@ Deno.serve(withTrafficMetrics("energy-optimisation-ingest", async (req, traffic)
       EdgeRuntime.waitUntil(refresh);
     }
     if (snapshot) {
-      const owners = new Map<string, { kind: "room"; key: string; requested: boolean; input: {
-        location: OptimisationSnapshot["location"] | null; learner_version: string;
-      } }>();
-      for (const device of storedDevices) {
-        const room = roomMapping(device);
-        if (!room) continue;
-        const owner = owners.get(room.key) ?? { kind: "room" as const, key: room.key, requested: false,
-          input: { location: snapshot.location ?? null, learner_version: ROOM_LEARNER_VERSION } };
-        owner.requested ||= device.planning_role_override === "controllable" &&
-          ["setpoint", "switch_schedule"].includes(device.control_type_override ?? "");
-        owners.set(room.key, owner);
-      }
-      const unique = [...owners.values()].filter(owner => owner.requested).map(owner => ({ kind: owner.kind, key: owner.key,
-        input: owner.input }));
+      // Rooms are no longer learning owners: the superseded room learner is switched off and
+      // planning reads the room resting-temperature model, which keeps itself current (room-rest-model/stored.ts).
       const poolOwner = poolLearningOwner(snapshot.pool, snapshot.device_models);
       const deviceOwners = variablePowerLearningOwners(
         storedDevices.map(device => ({ key: device.key, control_type: device.control_type_override })),
@@ -1108,7 +1096,7 @@ Deno.serve(withTrafficMetrics("energy-optimisation-ingest", async (req, traffic)
       const variablePowerKeys = new Set(deviceOwners.map(owner => owner.key));
       const weatherOwners = weatherHeatingOwners(snapshot).filter(owner => !variablePowerKeys.has(owner.key));
       const learning = requestDeviceLearning(supabase, auth.homeId, auth.customerId, [
-        ...unique, ...(poolOwner ? [poolOwner] : []), ...deviceOwners, ...weatherOwners,
+        ...(poolOwner ? [poolOwner] : []), ...deviceOwners, ...weatherOwners,
       ]).catch(error => console.error("[ENERGY-LEARNING] enqueue failed", describeThrown(error)));
       // Enqueue is a small durable transaction, not an in-request fit.
       await learning;
@@ -1145,7 +1133,13 @@ Deno.serve(withTrafficMetrics("energy-optimisation-ingest", async (req, traffic)
       // they travel together: one round trip's wait instead of five. Each
       // result is judged below in the order it used to be read. The optional
       // model read settles to a value, so its failure stays a warning.
-      const [targetResult, settingsResult, importLimitW, modelCapture, { data: fixedState, error: fixedReadError }, evUsage] = await Promise.all([
+      // The rooms planning has heaters for; each one's stored room model is read with the rest.
+      const plannedRoomKeys = [...new Set(storedDevices.flatMap(device => {
+        const room = roomMapping(device);
+        return room && device.planning_role_override === "controllable" &&
+          ["setpoint", "switch_schedule"].includes(device.control_type_override ?? "") ? [room.key] : [];
+      }))];
+      const [targetResult, settingsResult, importLimitW, modelCapture, { data: fixedState, error: fixedReadError }, evUsage, roomModels] = await Promise.all([
         supabase.from("energy_optimisation_comfort_targets")
           .select("pool_target_c, ev_floor_soc").eq("home_id", auth.homeId).maybeSingle(),
         supabase.from("energy_optimisation_value_settings")
@@ -1159,7 +1153,13 @@ Deno.serve(withTrafficMetrics("energy-optimisation-ingest", async (req, traffic)
           (error: unknown): { bundle: DeviceModelBundle | null; error: unknown } => ({ bundle: null, error })),
         supabase.rpc("get_energy_replan_state", { p_home_id: auth.homeId }),
         captureEvUsage(supabase, auth.homeId, snapshot),
+        // Settles to a value: a failed read plans the rooms on their measured electricity, with a note.
+        captureStoredRoomRest(supabase, auth.homeId, auth.customerId, plannedRoomKeys),
       ]);
+      // A room whose stored history has not been checked for a while is refreshed by its own
+      // function, one room per request. The plan is made from what is stored now and waits for nothing.
+      if (roomModels.due) EdgeRuntime.waitUntil(wakeRoomRestRefit(Deno.env.get("SUPABASE_URL") ?? "",
+        Deno.env.get("ENERGY_PLANNING_SECRET") ?? "", auth.homeId, traffic.fetch));
       if (targetResult.error) throw new Error(targetResult.error.message);
       if (importLimitW === null) {
         return json({ error: "invalid_snapshot",
@@ -1293,9 +1293,9 @@ Deno.serve(withTrafficMetrics("energy-optimisation-ingest", async (req, traffic)
         // Comfort routines and room temperatures are read now, never from the prepared copy.
         const thermal = prepareRoomModels(prepared.snapshot, storedDevices.map(device => ({
           key: device.key, control_type_override: device.control_type_override, room: roomMapping(device),
-        })), modelBundle);
+        })), modelBundle, roomModels);
         const [planningSnapshot, { data: savedRules, error: rulesError }, sellPrices] = await Promise.all([
-          captureRoomPlanningState(supabase, auth.customerId, auth.homeId, thermal.snapshot, thermal.rooms),
+          captureRoomPlanningState(supabase, auth.customerId, auth.homeId, thermal.snapshot, thermal.rooms, thermal.rest),
           supabase.from("energy_planner_rule_policy").select("criteria").eq("id", true).single(),
           sellPriceLookup,
         ]);

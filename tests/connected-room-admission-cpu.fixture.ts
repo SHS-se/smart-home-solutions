@@ -5,7 +5,9 @@ import { assert, assertEquals } from "@std/assert";
 import { createClient } from "@supabase/supabase-js";
 import { cpuConnectedRoomPlanningSource } from "./planner-handler-cpu.fixture.ts";
 import { captureDeviceModels } from "../supabase/functions/_shared/device-model-store.ts";
-import { prepareRoomModels, captureRoomPlanningState, type RoomDeviceMapping } from "../supabase/functions/_shared/room-model-capture.ts";
+import type { RoomDeviceMapping } from "../supabase/functions/_shared/room-model-capture.ts";
+// The connected network is no longer captured by planning; see the fixture's own note.
+import { prepareSupersededRoomModels as prepareRoomModels, captureSupersededRoomPlanningState as captureRoomPlanningState } from "./superseded-room-capture.fixture.ts";
 import { captureRulesPlanningInput, type CapturedRulesInput, type RulesPlanningSource } from "../supabase/functions/_shared/rules-planning-capture.ts";
 import { resolveRulePolicy } from "../supabase/functions/_shared/planner-wasm/rule-policy.ts";
 import { PlanningJobs } from "../supabase/functions/_shared/energy-planning-jobs.ts";

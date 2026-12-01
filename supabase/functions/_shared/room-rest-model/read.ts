@@ -2,27 +2,17 @@
  * Room resting-temperature model: bring one room's stored history up to date
  * and describe the room from it.
  *
- * It writes only the room's own hourly archive. It creates no learning job and
- * does not touch the accepted room models or planning. Missing readings are
+ * It writes the room's own hourly archive and, with a view, the fit behind the
+ * view, which is the fit planning reads (stored.ts). Missing readings are
  * ordinary input, and a failed sync still serves the stored history.
  */
 import { readRoomRestHistory, RoomRestSyncError, SYNC_DAYS, syncRoomRestArchive, VIEW_SYNC_DAYS } from "./archive.ts";
 import { ROOM_REST_HALF_LIFE_DAYS } from "./fit.ts";
-import { roomRestHoursFromSeries, roomRestViewFromSeries, type RoomRestHours, type RoomRestSync, type RoomRestView } from "./view.ts";
+import { connectedRoomKeys, storedHomeLocation, storeRoomRestFit } from "./stored.ts";
+import { fitRoomRestHistory, roomRestHoursFromSeries, roomRestViewFromFit, type RoomRestHours, type RoomRestSync, type RoomRestView } from "./view.ts";
 
 export { roomRestRow } from "./archive.ts";
-
-/** The other end of every app-owned connection that names this room. */
-export function connectedRoomKeys(connections: unknown, roomKey: string): string[] {
-  const peers = new Set<string>();
-  for (const entry of Array.isArray(connections) ? connections : []) {
-    const rooms = Array.isArray(entry) ? entry : (entry as { rooms?: unknown } | null)?.rooms;
-    if (!Array.isArray(rooms) || rooms.length !== 2 || typeof rooms[0] !== "string" || typeof rooms[1] !== "string") continue;
-    if (rooms[0] === roomKey && rooms[1] !== roomKey) peers.add(rooms[1]);
-    else if (rooms[1] === roomKey && rooms[0] !== roomKey) peers.add(rooms[0]);
-  }
-  return [...peers].sort();
-}
+export { connectedRoomKeys } from "./stored.ts";
 
 export type RoomRestRequest = "rest" | "rest-hours" | "rest-sync";
 
@@ -53,12 +43,18 @@ export async function readRoomRestView(
   }
   if (request === "rest-sync") return { sync };
   const { series, thermometers } = await readRoomRestHistory(service, homeId, roomKey, peers);
-  // The sun's position needs the home's coordinates. Only the stored ones are
-  // read: a view never geocodes, and without them the sun is not modelled.
-  const place = request === "rest" ? await service.from("energy_home_locations").select("latitude,longitude").eq("home_id", homeId).maybeSingle() : null;
-  const location = place?.data && Number.isFinite(place.data.latitude) && Number.isFinite(place.data.longitude)
-    ? { latitude: place.data.latitude as number, longitude: place.data.longitude as number } : null;
   // The hourly history itself, for the owner's own analysis of the same data.
   if (request === "rest-hours") return { hours: roomRestHoursFromSeries(series, thermometers), sync };
-  return { rest: { ...roomRestViewFromSeries(series, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS, location, thermometers }), history: sync } };
+  // The sun's position needs the home's coordinates. Only the stored ones are
+  // read: a view never geocodes, and without them the sun is not modelled.
+  const options = { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS, location: await storedHomeLocation(service, homeId), thermometers };
+  const started = performance.now(), fit = fitRoomRestHistory(series, options), fitMs = Math.round(performance.now() - started);
+  // What the tab shows is what planning reads: the fit behind this view is stored
+  // for planning. A view that cannot store it is still a view.
+  try {
+    await storeRoomRestFit(service, homeId, home.customer_id, roomKey, fit, { now_ms: nowMs, fit_ms: fitMs, checked: !sync.failed && sync.pending_days === 0 });
+  } catch (failure) {
+    console.error("[ROOM-REST] fit not stored", failure instanceof Error ? failure.message : String(failure));
+  }
+  return { rest: { ...roomRestViewFromFit(fit, options), history: sync } };
 }

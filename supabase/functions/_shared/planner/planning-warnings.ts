@@ -15,6 +15,8 @@ const ROUTINE_LEARNING_CODES = new Set([
   "limited_idle_observations", "limited_response_observations",
   "pool_empirical_service", "pool_history_late", "pool_draw_estimated", "room_heat_history_late", "room_state_boundary_late", "boiler_power_estimated", "baseline_ev_load_balanced",
   "ev_replacement_price_history", "ev_usage_history_late",
+  // The room resting-temperature model: a room not fitted yet, and what stood in for a missing forecast.
+  "room_model_pending", "room_connected_colder", "room_sun_estimate", "room_surroundings_estimate",
 ]);
 
 export function actionablePlanningWarnings(warnings: readonly PlanningWarning[]): PlanningWarning[] {

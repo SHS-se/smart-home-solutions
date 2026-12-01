@@ -1,25 +1,26 @@
 import type { ConnectedRoomPlanningNode } from "./planner/models/room/network.ts";
 import { roomOutdoorSeries } from "./room-outdoor.ts";
-import {connectedRoomForecastIdentity} from "./room-network-contract.ts";
+import { connectedRoomForecastIdentity } from "./room-network-contract.ts";
+import { connectedRoomHeaterSupported, roomResponseEvidenceLimited } from "./planner/room-response.ts";
 import { estimateRoomState, roomPlanClock, type RoomStateReading } from "./planner/models/room/state.ts";
 import { readDoorwayProbes, type DoorwayProbeRow } from "./room-doorway-probes.ts";
-import { doorwayBoundary, readRoomDoorwayModel, type RoomDoorwayModel } from "./planner/models/room/doorway-boundary.ts";
 import { heatingWatts, isWeatherHeatingBinding, readWeatherHeating } from "./planner/weather-heating.ts";
-/** Joins current room evidence with one model capture; never learns or schedules. */
+/** Joins current room evidence with the stored room models; never learns or schedules. */
 import type { DeviceControlType, OptimisationSnapshot } from "./planner/planning-contracts.ts";
 import type { DeviceModelBundle } from "./device-model-store.ts";
 import type { PreparedRoom } from "./prepared-energy-forecasts.ts";
 import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.57.2";
-import { isEquilibrium, passiveHeatRates, storedRoomHeat, excludeUncontrolledRoomHeat } from "./planner/models/room/thermal.ts";
-import { readPassiveHeatModel, readRoomPassiveHeat } from "./room-passive-heat-evidence.ts";
+import { isEquilibrium, storedRoomHeat } from "./planner/models/room/thermal.ts";
 import { ROOM_HISTORY_QUARTER_MS as SLOT_MS, roomHistoryWarning } from "./room-history-warnings.ts";
-import { readThermalModel } from "./planner/models/room/read-model.ts";
 import { roomPlanningZones } from "./room-planning-zones.ts";
 import { summerHeatingLockoutForStarts } from "./comfort-schedule.ts";
 import { classifyOutdoorSeries } from "./outdoor-forecast.ts";
 import { mergePlanningWarnings, planningWarning } from "./planner/planning-warnings.ts";
-import { generalRoomFitWarnings, readRoomHeatingBands } from "./planner/heating-bands.ts";
-import { connectedRoomHeaterSupported, roomResponse, roomResponseEvidenceLimited } from "./planner/room-response.ts";
+import { plannerRoomModel } from "./room-rest-model/forecast.ts";
+import { roomRestPlanForcing, roomRestPlanWeather, type StoredRoomRest } from "./room-rest-model/planning.ts";
+import { EMPTY_ROOM_REST_CAPTURE, type RoomRestCapture } from "./room-rest-model/capture.ts";
+import type { RoomRestModel } from "./room-rest-model/fit.ts";
+import type { SunLocation } from "./room-rest-model/sun.ts";
 
 /** Mapping has already been parsed at the transport boundary. */
 export interface RoomDeviceMapping {
@@ -31,7 +32,12 @@ type RoomEvidenceDatabase = Pick<SupabaseClient, "rpc" | "from">;
 /** A day of recorded heat supplies the existing delayed-heat initial condition. */
 const RECENT_HEAT_QUARTERS = 24 * 4;
 
-type CapturedRoom = PreparedRoom & { doorway?: RoomDoorwayModel; observed_only?: boolean };
+/** A room and, when it has one, the stored fit of its resting-temperature model. */
+type CapturedRoom = PreparedRoom & {
+  rest?: { model: RoomRestModel; peer_references: StoredRoomRest["peer_references"] };
+};
+/** What the capture needs beside the rooms: connected rooms' names for notes, and where the home is for the sun. */
+export interface RoomRestContext { names: Record<string, string>; location: SunLocation | null }
 
 interface RoomPlanningHistory {
   room_key: string;
@@ -47,6 +53,7 @@ const recentQuarterStarts = (end: number): number[] => Array.from(
 export interface PreparedThermalPlanning {
   snapshot: OptimisationSnapshot;
   rooms: CapturedRoom[];
+  rest: RoomRestContext;
 }
 
 
@@ -68,6 +75,7 @@ const withoutComfortForecast = (
     thermal_zones: [],
   },
   rooms: [],
+  rest: { names: {}, location: null },
 });
 
 
@@ -75,6 +83,7 @@ export function prepareRoomModels(
   snapshot: OptimisationSnapshot,
   storedDevices: readonly RoomDeviceMapping[],
   bundle: DeviceModelBundle | null,
+  stored: RoomRestCapture = EMPTY_ROOM_REST_CAPTURE,
 ): PreparedThermalPlanning {
   // Both the response network and its durable evidence work are server-owned.
   const {room_network:_suppliedNetwork,room_network_capture:_suppliedCapture,...inventory}=snapshot;
@@ -160,6 +169,7 @@ export function prepareRoomModels(
         thermal_zones: [],
       },
       rooms: [],
+      rest: { names: {}, location: null },
     };
   }
 
@@ -172,14 +182,14 @@ export function prepareRoomModels(
     "outdoor_estimate", "rooms", "Outdoor forecast coverage is incomplete.",
     "Room comfort commands remain active; electrical demand uses observed history where thermal projection is unavailable.")]);
 
-  const fittedByRoom = new Map((bundle?.rooms ?? [])
-    .map(model => [String(model.room_key), model]));
+  if (stored.unavailable) snapshot.planning_warnings = mergePlanningWarnings(snapshot.planning_warnings, [planningWarning(
+    "room_models_unavailable", "rooms", "The stored room models could not be read.",
+    "Rooms are planned on their measured electricity for this plan; their comfort instructions remain active.")]);
 
-  // Current equipment joins the atomically captured model bundle. No device
-  // capability or calibration is selected by the weather/price cache.
+  // Current equipment joins each room's stored resting-temperature model. No
+  // device capability or calibration is selected by the weather/price cache.
   const prepared: CapturedRoom[] = [];
   for (const room of rooms.values()) {
-    const fitted = fittedByRoom.get(room.key);
     const ratedPowerW = room.models.reduce((sum, model) => sum + Number(model.active_power_w ?? 0), 0);
     const historical = starts.map((_start, i) => room.models.reduce((sum, m) => sum + m.forecast_w_by_slot[i], 0));
     const baselineCapW = Math.max(ratedPowerW, ...historical);
@@ -202,101 +212,43 @@ export function prepareRoomModels(
         "The plan uses the running-power estimate for quarters outside the learned temperature range.")]);
       }
     }
-    const attempt = fitted?.last_fit_attempt as { issues?: string[]; passive_heat?: { status?: string } } | undefined;
-    const heatingContext = bundle?.roomHeating?.[room.key];
-    const library = readRoomHeatingBands(fitted?.heating_bands);
-    const compatible = !!heatingContext && library?.binding === heatingContext.binding;
-    // One response for the whole forecast; a band never becomes a general
-    // response unless it is a room's only accepted response during rollout.
-    const response = compatible ? roomResponse(library!, outdoor) : null;
-    // Without a response for the current binding, the trained scalar row is the
-    // previous general response (a narrow band never becomes a general one).
-    const legacyScalar = !response && library?.reference?.scope?.kind !== "band" && fitted?.trained
-      ? readThermalModel(fitted) : null;
-    const boundary = response?.legacy ? response : undefined;
-    const passive = heatingContext ? undefined : readPassiveHeatModel(boundary ? boundary.passive_heat : fitted?.passive_heat);
-    if (!passive && attempt?.passive_heat?.status === "awaiting_validation") {
-      snapshot.planning_warnings = mergePlanningWarnings(snapshot.planning_warnings, [planningWarning(
-        "room_passive_heat_learning", room.key, `${room.name}: monitored appliance heat is still being learned.`,
-        "The room forecast uses the regular heater and temperature model until appliance heat is validated.")]);
-    }
-    if (attempt?.issues?.length) snapshot.planning_warnings = mergePlanningWarnings(snapshot.planning_warnings, [planningWarning(
-      "room_model_quality", room.key, `${room.name}: ${attempt.issues.join(", ")}.`,
-      "The latest usable thermal parameters remain available; comfort service continues.")]);
-    const fittedModel = response?.model ?? legacyScalar;
-    const connected = response?.connected_exchange ?? (compatible ? library?.reference?.connected_exchange : undefined);
-    const graph = bundle?.roomGraph;
-    const connectedCompatible = !connected || !bundle?.roomGraphIssue && (!graph ||
-      connected.basis.graph_owner === graph.owner && connected.basis.graph_revision === graph.revision && connected.basis.topology_hash === graph.topology_hash);
-    const model = connectedCompatible ? fittedModel && heatingContext ? excludeUncontrolledRoomHeat(fittedModel) : fittedModel : null;
-    if (!connectedCompatible) snapshot.planning_warnings = mergePlanningWarnings(snapshot.planning_warnings,[planningWarning(
-      "room_evidence_unavailable",room.key,`${room.name}: the accepted thermal response does not match the captured room connections.`,
-      "Comfort instructions and measured electrical demand remain active while a matching response is learned.")]);
-    if (response?.legacy) snapshot.planning_warnings = mergePlanningWarnings(snapshot.planning_warnings, [planningWarning(
-      "room_heating_response_learning", room.key, `${room.name}: the shared room response is still being learned.`,
-      "A previously accepted response is used at every forecast temperature until it publishes. Positive uncontrolled background heat is excluded.")]);
-    else if (response && !response.supported) snapshot.planning_warnings = mergePlanningWarnings(snapshot.planning_warnings, [planningWarning(
-      "room_heating_response_learning", room.key, `${room.name}: the shared room response is awaiting calibration evidence.`,
-      "The accepted response remains available while learning continues. Positive uncontrolled background heat is excluded.")]);
-    const modelWarnings = connected && !connectedRoomHeaterSupported(connected)
-      ? [...(response?.warnings ?? generalRoomFitWarnings(attempt) ?? []),"insufficient_heating"]
-      : response ? response.warnings : generalRoomFitWarnings(attempt);
-    if(connected?.evidence.unidentified_heater===true)snapshot.planning_warnings=mergePlanningWarnings(snapshot.planning_warnings,[planningWarning(
-      "room_model_quality",room.key,`${room.name}: the heater response is not identified.`,
-      "The room remains an observed thermal peer; comfort commands use measured electricity without preheating.")]);
-    if (heatingContext && library && !compatible && model) {
-      snapshot.planning_warnings = mergePlanningWarnings(snapshot.planning_warnings, [planningWarning(
-        "room_heating_response_learning", room.key, `${room.name}: heating sources changed.`,
-        "The previous room response is used while the new heating setup is measured.")]);
-    }
-    const doorway = readRoomDoorwayModel(boundary ? boundary.doorway_exchange : heatingContext ? undefined : fitted?.doorway_exchange,
-      model && !isEquilibrium(model) ? model.house_coupling_per_h ?? 0 : 0);
+    // The fit is used as it was stored: no coefficient is edited between the
+    // fit and the plan. A heater the fit says nothing about cannot be planned from it.
+    const fit = stored.rooms.get(room.key), model = fit?.model?.heater && fit.model.heater.c_per_kwh > 0 ? fit.model : null;
+    if (!model && !stored.unavailable) snapshot.planning_warnings = mergePlanningWarnings(snapshot.planning_warnings, [planningWarning(
+      "room_model_pending", room.key, fit?.fitted_at ? `${room.name}: its history is still too short for a room model.`
+        : `${room.name}: its room model has not been fitted yet.`,
+      `${room.name} is planned on its measured electricity until its model is stored; its comfort instructions remain active.`)]);
     prepared.push({ key: room.key, name: room.name, device_keys: room.models.map(m => m.key),
-      model, rated_power_w: ratedPowerW,
-      ...(connected && connectedCompatible ? { connected_exchange: connected,
-        ...(fitted?.connected_reference ? { connected_reference: fitted.connected_reference } : {}) } : {}),
-      ...(model && modelWarnings?.length ? { model_warnings: modelWarnings } : {}),
-      ...(model && response ? { model_source: response.source } : {}),
-      ...(doorway ? { doorway } : {}),
-      ...(passive ? { passive_heat: passive } : {}),
+      model: model ? plannerRoomModel(model).model : null, rated_power_w: ratedPowerW,
+      ...(model ? { rest: { model, peer_references: fit!.peer_references }, model_source: { kind: "general" as const, revision: fit!.fitted_at } } : {}),
       maximum_power_w_by_slot: summerLockout.map((locked, i) => locked ? 0 : Math.max(baselineCapW, weather?.[i] ?? 0)) });
   }
-  for (const [key, context] of Object.entries(bundle?.roomObserved ?? {})) {
-    if (prepared.some(room => room.key === key)) continue;
-    const stored = fittedByRoom.get(key), library = readRoomHeatingBands(stored?.heating_bands);
-    const connected = library?.binding === context.binding ? library.reference?.connected_exchange : undefined;
-    if (!connected || connected.thermal.heater !== null || bundle?.roomGraphIssue || bundle?.roomGraph &&
-      (connected.basis.graph_owner !== bundle.roomGraph.owner || connected.basis.graph_revision !== bundle.roomGraph.revision || connected.basis.topology_hash !== bundle.roomGraph.topology_hash)) continue;
-    prepared.push({key,name:context.room_name ?? key,device_keys:[],model:null,connected_exchange:connected,
-      ...(stored?.connected_reference ? { connected_reference: stored.connected_reference } : {}),
-      observed_only:true,rated_power_w:0,maximum_power_w_by_slot:starts.map(()=>0)});
-  }
-  return { snapshot, rooms: prepared };
+  return { snapshot, rooms: prepared, rest: { names: stored.names, location: stored.location } };
 }
 
 /**
- * Each room's planning input, from its prepared evidence and what is true now:
- * the owner's current Comfort routine, the room's latest temperature and the
- * heat its last day of heating still has on the way.
+ * Each room's planning input, from its stored model and what is true now: the
+ * owner's current Comfort routine, the room's latest temperature, the heat its
+ * last day of heating still has on the way, its connected rooms' latest
+ * readings and the weather of the plan. Nothing is fitted or searched here.
  */
 export async function captureRoomPlanningState(
   supabase: RoomEvidenceDatabase, customerId: string, homeId: string,
-  snapshot: OptimisationSnapshot, rooms: CapturedRoom[],
+  snapshot: OptimisationSnapshot, rooms: CapturedRoom[], rest: RoomRestContext = { names: {}, location: null },
 ): Promise<OptimisationSnapshot> {
   if (rooms.length === 0) return { ...snapshot, thermal_zones: [] };
   delete snapshot.room_outdoor_estimate_c;
   const recentEnd = Math.floor(Date.parse(snapshot.captured_at) / SLOT_MS) * SLOT_MS;
   const quarters = recentQuarterStarts(recentEnd);
   const delayedRooms = rooms.filter(room => (room.model?.heat_lag_h ?? 0) > 0);
-  const dynamicRooms = rooms.filter(room => room.model && !isEquilibrium(room.model));
+  const modelledRooms = rooms.filter(room => room.rest);
+  // A connected room is read only where a model gives it a share.
+  const connectedRooms = modelledRooms.filter(room => room.rest!.model.peers_per_h.some(share => share > 0));
   const captured = Date.parse(snapshot.captured_at);
-  const passiveEnd = Math.floor(captured / SLOT_MS) * SLOT_MS;
-  const passiveQuarters = recentQuarterStarts(passiveEnd);
-  const passiveRooms = rooms.filter(room => room.passive_heat);
-  const doorwayRooms = rooms.filter(room => room.doorway);
   const missingWeather = snapshot.slots.some((_, i) =>
     typeof snapshot.outdoor_temperature_c?.[i] !== "number" || !Number.isFinite(snapshot.outdoor_temperature_c[i]));
-  const [latestResult, scheduleResult, recentResult, passiveSources, doorwayProbes, outdoorResult] = await Promise.all([
+  const [latestResult, scheduleResult, recentResult, connectedReadings, outdoorResult] = await Promise.all([
     // Available observations remain evidence independently of their report age.
     supabase.rpc("get_energy_latest_room_temperatures", {
       p_customer_id: customerId, p_home_id: homeId, p_from: "1970-01-01T00:00:00.000Z",
@@ -305,24 +257,19 @@ export async function captureRoomPlanningState(
       .from("energy_optimisation_comfort_schedules")
       .select("room_key, weekday_modes, weekend_modes, off_temperature_c, low_temperature_c, high_temperature_c")
       .eq("home_id", homeId),
-    // Every dynamic room needs the observation interval and elapsed inputs.
-    dynamicRooms.length
+    // Every modelled room needs the observation interval and elapsed inputs,
+    // and the last day's outdoor temperature for its surroundings.
+    modelledRooms.length
       ? supabase.rpc("get_energy_room_planning_history", {
         p_customer_id: customerId, p_home_id: homeId,
-        p_room_keys: dynamicRooms.map(room => room.key),
+        p_room_keys: modelledRooms.map(room => room.key),
         p_from: new Date(quarters[0]).toISOString(), p_to: new Date(recentEnd).toISOString(),
       })
       : Promise.resolve({ data: [], error: null }),
-    passiveRooms.length
-      ? readRoomPassiveHeat(supabase, customerId, homeId, passiveRooms.map(room => room.key),
-        new Date(passiveQuarters[0]).toISOString(), new Date(passiveEnd).toISOString()).catch(error => {
-          console.error("[ENERGY-OPTIMISATION] monitored room heat unavailable", error);
-          return null;
-        })
-      : null,
-    doorwayRooms.length
-      ? readDoorwayProbes(supabase, homeId, doorwayRooms.map(room => room.key), null, new Date(passiveEnd).toISOString()).catch(error => {
-          console.error("[ENERGY-OPTIMISATION] doorway probe evidence unavailable", error);
+    // The latest reading of each connected room: one indexed row per connection.
+    connectedRooms.length
+      ? readDoorwayProbes(supabase, homeId, connectedRooms.map(room => room.key), null, new Date(captured).toISOString()).catch(error => {
+          console.error("[ENERGY-OPTIMISATION] connected room readings unavailable", error);
           return null;
         })
       : Promise.resolve<DoorwayProbeRow[]>([]),
@@ -359,13 +306,13 @@ export async function captureRoomPlanningState(
   let history = (recentResult.data ?? []) as RoomPlanningHistory[];
   // A stale thermometer is still evidence. Extend only when its observation is
   // outside the normal read; age never disqualifies a room or means idle time.
-  const oldest = Math.min(quarters[0], ...dynamicRooms.flatMap(room => {
+  const oldest = Math.min(quarters[0], ...modelledRooms.flatMap(room => {
     const reading = observations.get(room.key);
     return reading && reading.start_ms < quarters[0] ? [reading.start_ms - RECENT_HEAT_QUARTERS * SLOT_MS] : [];
   }));
   if (oldest < quarters[0]) {
     const extended = await supabase.rpc("get_energy_room_planning_history", {
-      p_customer_id: customerId, p_home_id: homeId, p_room_keys: dynamicRooms.map(room => room.key),
+      p_customer_id: customerId, p_home_id: homeId, p_room_keys: modelledRooms.map(room => room.key),
       p_from: new Date(oldest).toISOString(), p_to: new Date(recentEnd).toISOString(),
     });
     if (!extended.error) history = extended.data ?? [];
@@ -396,9 +343,55 @@ export async function captureRoomPlanningState(
       { estimated_quarters: snapshot.slots.filter((_, i) => !Number.isFinite(snapshot.outdoor_temperature_c?.[i])).length,
         ...(resolved ? { estimate_c: Math.min(...resolved) } : {}) })]);
   }
+  const clock = roomPlanClock(snapshot);
+  const historyWarnings: ReturnType<typeof planningWarning>[] = [];
+
+  // What each room is given over the plan besides its own heater: the
+  // temperature it exchanges heat with, from its connected rooms' forecasts,
+  // and its warming from the sun and its surroundings. One weather for the home.
+  const weather = roomRestPlanWeather({ starts_ms: snapshot.slots.map(slot => Date.parse(slot.start)), now_ms: clock.start_ms,
+    outdoor_c: roomOutdoorSeries(snapshot) ?? snapshot.outdoor_temperature_c, observed_outdoor: observedWeather,
+    irradiance_w_m2: snapshot.solar_irradiance_w_per_m2, location: rest.location ?? snapshot.location ?? null });
+  const roomName = (key: string) => rest.names[key] ?? rooms.find(room => room.key === key)?.name ?? key;
+  const boundaries = new Map<string, number[]>(), given = new Map<string, number[]>();
+  let meanSun = false, meanSurroundings = false;
+  const forcedRooms = rooms.map(room => {
+    if (!room.rest) return room;
+    const now: Record<string, number> = {};
+    for (const key of room.rest.model.peers) {
+      // The connected room's own thermometer, as the model's history read it; else its room temperature.
+      const reading = connectedReadings?.find(row => row.room_key === room.key && row.other_key === key)?.quarters.at(-1)?.[1];
+      const value = typeof reading === "number" && Number.isFinite(reading) ? reading : temperature.get(key);
+      if (value !== undefined) now[key] = value;
+    }
+    const forcing = roomRestPlanForcing(room.rest, weather, now);
+    if (forcing.unknown_peers.length) {
+      const peers = forcing.unknown_peers.map(roomName).join(", ");
+      historyWarnings.push(planningWarning("room_connected_unknown", room.key,
+        `${room.name}: nothing is known about the temperature of ${peers}.`,
+        `${room.name} is planned on its measured electricity until ${peers} has a reading; its comfort instructions remain active.`));
+      return { ...room, model: null };
+    }
+    if (forcing.colder.length) {
+      const coldest = Math.min(...forcing.colder.map(peer => peer.coldest_outdoor_c ?? Infinity));
+      const peers = forcing.colder.map(peer => roomName(peer.peer)).join(", ");
+      historyWarnings.push(planningWarning("room_connected_colder", room.key,
+        `${room.name}: the forecast is colder than any day in the history of ${peers}${Number.isFinite(coldest) ? ` (coldest ${coldest.toFixed(1)} °C outdoors)` : ""}.`,
+        `The temperature of ${peers} is continued along its measured change with the cold, never warmer than its coldest reference.`,
+        Number.isFinite(coldest) ? { coldest_outdoor_c: coldest } : undefined));
+    }
+    meanSun ||= forcing.mean_sun; meanSurroundings ||= forcing.mean_surroundings;
+    if (forcing.boundary_c) boundaries.set(room.key, forcing.boundary_c);
+    given.set(room.key, forcing.given_c_per_h);
+    return room;
+  });
+  if (meanSun) historyWarnings.push(planningWarning("room_sun_estimate", "rooms", "The irradiance forecast or the home's location is incomplete.",
+    "Rooms warmed by the sun use their mean warming from the sun over their history for the quarters without a forecast."));
+  if (meanSurroundings) historyWarnings.push(planningWarning("room_surroundings_estimate", "rooms", "The last day's outdoor temperature is incomplete.",
+    "Rooms whose surroundings follow the weather use their mean warming from their surroundings for the quarters it is missing."));
+
   const recent = new Map<string, number[]>();
   const stored = new Map<string, number>();
-  const historyWarnings: ReturnType<typeof planningWarning>[] = [];
   for (const room of delayedRooms) {
     const readings = historyByRoom.get(room.key);
     // A failed read already has its database warning; an empty successful read
@@ -416,31 +409,28 @@ export async function captureRoomPlanningState(
     const warning = roomHistoryWarning(room, "room_heat_history_missing", quarters, [
       { label: "Room temperature", observed: temperatureStarts },
       { label: "Heater energy", observed: heaterWatts },
-      ...((room.model?.gain_outdoor_slope_per_c ?? 0) !== 0 ? [{ label: "Outdoor temperature", observed: outdoor }] : []),
     ], "The forecast counts measured heater energy and bounds remaining warmth where room or weather readings are missing.", snapshot.timezone);
     if (warning) historyWarnings.push(warning);
   }
-  const clock = roomPlanClock(snapshot);
-  const initializedRooms = rooms.map(room => {
-    if (!room.model || isEquilibrium(room.model)) return room;
+  const initializedRooms = forcedRooms.map(room => {
+    if (!room.model || !room.rest || isEquilibrium(room.model)) return room;
     const reading = observations.get(room.key);
     // Initial state uses the nowcast or observed weather, never tomorrow's
     // colder estimate. The resolved cold-side series belongs to future planning.
     const nowcast = snapshot.outdoor_temperature_c?.[0];
     const outdoor = typeof nowcast === "number" && Number.isFinite(nowcast) ? nowcast : observedOutdoor;
-    const house = snapshot.house_temperature_c?.find((v): v is number => typeof v === "number" && Number.isFinite(v));
-    if (!reading || outdoor === undefined || ((room.model.house_coupling_per_h ?? 0) > 0 && house === undefined)) {
-      return { ...room, model: null };
-    }
+    if (!reading || outdoor === undefined) return { ...room, model: null };
     try {
       const source = historyByRoom.get(room.key);
       const power = new Map(source?.heater_quarters ?? []);
-      const weather = new Map(source?.outdoor_quarters ?? []);
-      const starts = [...new Set([...power.keys(), ...weather.keys()])].sort((a, b) => a - b);
-      const state = estimateRoomState(room.model, { reading,
+      const elapsedWeather = new Map(source?.outdoor_quarters ?? []);
+      const starts = [...new Set([...power.keys(), ...elapsedWeather.keys()])].sort((a, b) => a - b);
+      // Between its latest reading and the capture the room is given what it is given in the plan's first quarter.
+      const model = { ...room.model, background_gain_c_per_h: room.model.background_gain_c_per_h + (given.get(room.key)?.[0] ?? 0) };
+      const state = estimateRoomState(model, { reading,
         intervals: starts.map(start => ({ start_ms: start, end_ms: start + SLOT_MS,
-          heater_w: power.get(start) ?? null, outdoor_c: weather.get(start) ?? null })),
-        fallback: { outdoor_c: outdoor, house_c: house ?? 0, solar_w_per_m2: 0 },
+          heater_w: power.get(start) ?? null, outdoor_c: elapsedWeather.get(start) ?? null })),
+        fallback: { outdoor_c: outdoor, house_c: boundaries.get(room.key)?.[0] ?? 0, solar_w_per_m2: 0 },
       }, clock.start_ms);
       temperature.set(room.key, state.temperature_c);
       stored.set(room.key, state.stored_heat_c);
@@ -451,10 +441,13 @@ export async function captureRoomPlanningState(
           "Received heater energy is retained; unreceived energy contributes no assumed warmth.",
           { observed_through: new Date(state.observed_through).toISOString(), intervals: JSON.stringify(state.missing_power) }));
       }
-      if (state.estimated_boundary.length) historyWarnings.push(planningWarning(state.estimated_boundary.some(span => span.start_ms < recentEnd - 2 * SLOT_MS) ? "room_state_boundary_estimate" : "room_state_boundary_late", room.key,
+      // The exchange temperature and the warming of the elapsed time are this plan's first quarter's,
+      // by construction; only a missing outdoor reading is reported as an estimate.
+      const estimated = state.estimated_boundary.map(span => ({ ...span, fields: span.fields.filter(field => field === "outdoor_c") })).filter(span => span.fields.length);
+      if (estimated.length) historyWarnings.push(planningWarning(estimated.some(span => span.start_ms < recentEnd - 2 * SLOT_MS) ? "room_state_boundary_estimate" : "room_state_boundary_late", room.key,
         `${room.name}: elapsed room conditions are estimated.`,
-        "The capture state uses received outdoor history and available forecast boundaries; unmeasured solar heat receives no credit.",
-        { observed_through: new Date(state.observed_through).toISOString(), intervals: JSON.stringify(state.estimated_boundary) }));
+        "The capture state uses received outdoor history and the plan's first quarter for what the room is given.",
+        { observed_through: new Date(state.observed_through).toISOString(), intervals: JSON.stringify(estimated) }));
       return room;
     } catch (error) {
       historyWarnings.push(planningWarning("room_evidence_unavailable", room.key,
@@ -464,51 +457,16 @@ export async function captureRoomPlanningState(
       return { ...room, model: null };
     }
   });
-  const passiveRates = new Map<string, number[]>();
-  for (const room of passiveRooms) {
-    const source = passiveSources?.get(room.key);
-    const model = room.passive_heat!;
-    if (passiveSources && source?.device_key !== model.device_key) continue;
-    if (!source) {
-      historyWarnings.push(planningWarning("room_evidence_unavailable", room.key,
-        `Monitored appliance energy for ${room.name} could not be read.`,
-        "The forecast only counts appliance heat supported by received readings."));
-      continue;
-    }
-    const warning = roomHistoryWarning(room, "room_passive_heat_history_missing", passiveQuarters, [
-      { label: "Monitored appliance energy", observed: source.watts },
-    ], "The forecast only counts appliance heat supported by received readings.", snapshot.timezone);
-    if (warning) historyWarnings.push(warning);
-    passiveRates.set(room.key, passiveHeatRates(model, passiveQuarters.map(start => source.watts.get(start) ?? 0),
-      passiveEnd, captured, snapshot.slots.map(slot => slot.start)));
-  }
-  const doorwayBoundaries = new Map<string, number[]>();
-  const houseForecast = snapshot.house_temperature_c;
-  if (houseForecast?.length === snapshot.slots.length &&
-      houseForecast.every((c): c is number => typeof c === "number" && Number.isFinite(c))) {
-    const slots = snapshot.slots.map(slot => Date.parse(slot.start));
-    for (const room of doorwayRooms) {
-      const result = doorwayProbes && room.model && !isEquilibrium(room.model) && doorwayBoundary(room.doorway!, room.model.house_coupling_per_h!,
-        doorwayProbes.filter(probe => probe.room_key === room.key), houseForecast, slots, captured);
-      if (result && result.temperatures) doorwayBoundaries.set(room.key, result.temperatures);
-      if (!result || result.incomplete) historyWarnings.push(planningWarning("room_evidence_unavailable", room.key,
-        `Some connected-room measurements for ${room.name} are unavailable.`,
-        "The forecast estimates exchange from the available room and house temperatures."));
-    }
-  }
-  // Connected inference belongs to the durable observation stage. Admission
-  // captures its immutable inputs and keeps the accepted controls available.
-  const plannedRooms = initializedRooms.filter(room=>!room.observed_only).map(room =>
-    room.connected_exchange ? {...room,model:rooms.find(original=>original.key===room.key)!.model} : room);
-  const { zones, warnings } = roomPlanningZones(snapshot, plannedRooms, {
-    schedules, temperature_c: temperature, temperature_observation: observations, recent_heat_w: recent, stored_heat_c: stored, passive_heat_c_per_h: passiveRates, doorway_boundary_c: doorwayBoundaries,
+  const { zones, warnings } = roomPlanningZones(snapshot, initializedRooms, {
+    schedules, temperature_c: temperature, temperature_observation: observations, recent_heat_w: recent, stored_heat_c: stored,
+    passive_heat_c_per_h: given, doorway_boundary_c: boundaries,
   });
   // Silent degradation is worse than none, so what was skipped is said out loud.
   if (warnings.length > 0) {
     console.info(`[ENERGY-OPTIMISATION] ${warnings.length} of ${rooms.length} rooms not comfort-forecast: ` +
       warnings.map(warning => warning.message).join("; "));
   }
-  return { ...snapshot, thermal_zones: zones, ...(rooms.some(room=>room.connected_exchange) ? {room_network_capture:{rooms:rooms.filter(room=>room.connected_exchange),observations:[...observations]}} : {}), planning_warnings: mergePlanningWarnings(snapshot.planning_warnings, historyWarnings, warnings) };
+  return { ...snapshot, thermal_zones: zones, planning_warnings: mergePlanningWarnings(snapshot.planning_warnings, historyWarnings, warnings) };
 }
 
 /** Complete the durable observation stage before native room preparation. */

@@ -67,7 +67,7 @@ Deno.test("one shared response plans every quarter at that quarter's outdoor tem
   assertEquals(zone.target_c.length, 8);
 });
 
-Deno.test("house evidence is required when the response couples to the house", () => {
+Deno.test("a room that exchanges heat indoors needs the temperature it exchanges with: its own series, else the house's", () => {
   const room = bathroom();
   const coupled = room.model!;
   assert(!isEquilibrium(coupled));
@@ -76,7 +76,13 @@ Deno.test("house evidence is required when the response couples to the house", (
   s.house_temperature_c = null;
   const result = roomPlanningZones(s, [room], evidence(22));
   assertEquals(result.zones[0].model, null);
-  assert(result.warnings.some(warning => warning.message.includes("house temperature unavailable")));
+  assert(result.warnings.some(warning => warning.message.includes("the temperature it exchanges heat with is unavailable")));
+  // The room resting-temperature model hands each room its own exchange temperature for every quarter;
+  // the house's is then not needed, and an incomplete series is as good as none.
+  const own = roomPlanningZones(s, [room], { ...evidence(22), doorway_boundary_c: new Map([[room.key, Array(8).fill(20)]]) });
+  assertEquals([own.zones[0].model, own.zones[0].doorway_boundary_c], [room.model, Array(8).fill(20)]);
+  const short = roomPlanningZones(s, [room], { ...evidence(22), doorway_boundary_c: new Map([[room.key, Array(7).fill(20)]]) });
+  assertEquals(short.zones[0].model, null);
 });
 
 Deno.test("sparse evidence keeps the comfort schedule and estimates electrical demand from history", () => {

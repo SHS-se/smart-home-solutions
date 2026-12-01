@@ -145,24 +145,47 @@ export type RoomRestViewOptions = RoomRestOptions & { unmoving_hours?: number; d
   /** Exchanges of the room's thermometer already applied to `recorded`, to be reported with the view. */
   thermometers?: readonly ThermometerChange[] };
 
-export function roomRestViewFromSeries(recorded: HourlyRoomSeries, options: RoomRestViewOptions = {}): RoomRestView {
+/** A room's history made ready for the fit, and the fit: the one path from stored hours to a model.
+ * The Model tab's view and the fit that planning reads (planning.ts) are both made from this. */
+export interface RoomRestFit {
+  /** The history the model was fitted on: its chosen connected rooms only, short gaps in them bridged. */
+  series: HourlyRoomSeries;
+  /** The same with every connected room, for the ones left out. */
+  all: HourlyRoomSeries;
+  peers: string[];
+  /** Share of this room's usable hours with each connected room's measured reading, in `all.peers` order. */
+  present: number[];
+  unmoving: number;
+  assumed_heating: number;
+  /** Null when the history has fewer usable hours than the model has numbers. */
+  model: RoomRestModel | null;
+}
+
+export function fitRoomRestHistory(recorded: HourlyRoomSeries, options: RoomRestViewOptions = {}): RoomRestFit {
   // A thermometer that repeats one reading for half a day is not measuring the room.
   const directed = options.default_heating === false ? { series: recorded, assumed: 0 } : withDefaultHeatingDirection(recorded, options.location?.latitude);
   const { series: measured, removed } = withoutUnmovingReadings(directed.series, options.unmoving_hours ?? UNMOVING_HOURS);
   // The shares shown are of measured readings; the model also uses short bridged gaps.
   const present = peerShares(measured), all = bridgePeerGaps(measured);
-  const { peers } = choosePeers(all, options), series = selectPeers(all, peers), count = series.room_c.length;
-  const coverage = measured.peers.map((key, j) => ({ key, share: present[j] }));
+  const { peers } = choosePeers(all, options), series = selectPeers(all, peers);
+  return { series, all, peers, present, unmoving: removed, assumed_heating: directed.assumed, model: fitRoomRest(series, options) };
+}
+
+export const roomRestViewFromSeries = (recorded: HourlyRoomSeries, options: RoomRestViewOptions = {}): RoomRestView =>
+  roomRestViewFromFit(fitRoomRestHistory(recorded, options), options);
+
+export function roomRestViewFromFit(fit: RoomRestFit, options: RoomRestViewOptions = {}): RoomRestView {
+  const { series, all, peers, model } = fit, count = series.room_c.length;
+  const coverage = all.peers.map((key, j) => ({ key, share: fit.present[j] }));
   let usable = 0;
   const complete = (t: number) => !Number.isNaN(series.room_c[t] + series.outdoor_c[t]) && series.peer_c.every(values => !Number.isNaN(values[t]));
   for (let t = 0; t < count; t++) if (complete(t)) usable++;
   const view: RoomRestView = { kind: "room_rest_v2", from_at: count ? at(series.start_hour) : null,
-    to_at: count ? at(series.start_hour + count) : null, hours: { total: count, usable, unmoving: removed, assumed_heating: directed.assumed }, peers,
+    to_at: count ? at(series.start_hour + count) : null, hours: { total: count, usable, unmoving: fit.unmoving, assumed_heating: fit.assumed_heating }, peers,
     omitted_peers: all.peers.filter(key => !peers.includes(key)),
     peer_coverage: coverage.map(peer => ({ key: peer.key, share: round(peer.share, 2) })), model: null, numbers: null, now: null, check: null,
     ...(options.thermometers?.length ? { thermometers: options.thermometers.map(change => ({ at: at(change.hour), offset_c: change.offset_c,
       ...(change.settling_hours ? { settling_hours: change.settling_hours } : {}) })) } : {}) };
-  const model = fitRoomRest(series, options);
   if (!model) return view;
   const lift = steadyLiftCPerKw(model), sunny = sunWarms(model), sun = hourlySunWarming(series, model, options.location);
   // What the room is given whatever its own temperature: the sun, and surroundings that follow the last day outdoors.

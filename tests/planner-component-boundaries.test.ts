@@ -69,10 +69,13 @@ Deno.test("EV departure concepts remain absent from executable planner and trans
 Deno.test("ingest and model capture cannot reach fitting or planning kernels", () => {
   const entries = ["supabase/functions/energy-optimisation-ingest/index.ts", shared + "room-model-capture.ts",
     shared + "device-model-store.ts", shared + "rules-planning-capture.ts"];
+  // Planning reads the stored fits of the room resting-temperature model and never makes one: the modules
+  // that read a room's history or fit it (the Model tab's view and the refit) are out of its reach too.
   const forbidden = (path: string) => path.startsWith(learning) || path.startsWith(shared + "device-model-learning/") ||
-    /(?:rules-planner\.ts|rules-room-services\.ts|room-heating-schedule\.ts|planner-wasm\/(?:runtime|core|solver-bytes)\.ts)$/.test(path);
+    /(?:rules-planner\.ts|rules-room-services\.ts|room-heating-schedule\.ts|planner-wasm\/(?:runtime|core|solver-bytes)\.ts)$/.test(path) ||
+    /room-rest-model\/(?:archive|stored|read|view|evidence)\.ts$/.test(path);
   assertEquals([...reach(tree, entries)].filter(forbidden), []);
-  for (const accidental of ["./device-learning/room/fit.ts", "./rules-planner.ts"]) {
+  for (const accidental of ["./device-learning/room/fit.ts", "./rules-planner.ts", "./room-rest-model/stored.ts", "./room-rest-model/view.ts"]) {
     const infected = { ...tree, read: (p: string) => tree.read(p) + (p === shared + "room-model-capture.ts"
       ? `\nimport "${accidental}";` : "") };
     assert([...reach(infected, entries)].some(forbidden));

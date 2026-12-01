@@ -178,9 +178,11 @@ function advanceRoomPreparation(inputs: RoomPlanningInputs,
       result.power[member.key] = [];
     }
     const outdoorKnown = roomOutdoorSeries(snapshot) !== null;
-    // A room coupled to the house cannot be run forward without it.
-    const houseKnown = !zone.model || !usesHouse(zone.model) || (snapshot.house_temperature_c?.length === n &&
-      snapshot.house_temperature_c.every(v => typeof v === "number" && Number.isFinite(v)));
+    // A room that exchanges heat indoors cannot be run forward without the temperature it exchanges with:
+    // its own series when it has one, else the house's.
+    const indoor = zone.doorway_boundary_c ?? snapshot.house_temperature_c;
+    const houseKnown = !zone.model || !usesHouse(zone.model) || (indoor?.length === n &&
+      indoor.every(v => typeof v === "number" && Number.isFinite(v)));
     const executionUnknown = members.some(m => snapshot.slots.some(slot => unavailableOwner(snapshot, commandOwner(snapshot, m), slot.start)));
     const connectedModel=roomNetwork?.nodes.find(node=>node.key===zone.key)?.model;
     const limitedFit = roomResponseEvidenceLimited(zone.model_warnings) || !!connectedModel && !connectedRoomHeaterSupported(connectedModel);

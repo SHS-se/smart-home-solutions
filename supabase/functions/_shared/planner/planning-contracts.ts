@@ -291,9 +291,13 @@ export interface ThermalZonePlanningInput {
   temperature_observation?: { start_ms: number; end_ms: number; mean_c: number };
   /** Unreleased heater heat at the start, in temperature-equivalent °C. */
   start_stored_heat_c?: number | null;
-  /** Remaining observed appliance heat, separate from heater power and base electricity. */
+  /** Warming the room is given whatever its own temperature, per quarter, °C per hour; negative is
+   * cooling. From the room resting-temperature model: the sun on the room's walls from the forecast
+   * irradiance, and its surroundings' share of the last day's outdoor temperature. Until
+   * 1 December 2026 the earlier learner's remaining appliance heat travelled here. */
   passive_heat_c_per_h?: number[];
-  /** Per-room indoor boundary estimated from connected room observations. */
+  /** The temperature the room exchanges heat with besides outdoors, per quarter: its connected rooms'
+   * forecast temperatures and its unmeasured surroundings in the model's own proportions. */
   doorway_boundary_c?: number[];
   rated_power_w: number;
   comfort_min_c: number[];

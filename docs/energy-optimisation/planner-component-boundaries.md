@@ -1057,8 +1057,24 @@ beside the learner described above, explainable through the UI and cheap to
 fit. `supabase/functions/_shared/room-rest-model/` owns it. Its learner imports
 only the planner's room type and, in tests, the planner's room kernel. Its
 read-only Model tab view (`view: "rest"` of `energy-room-diagnostics`) reuses the
-existing source-qualified native history read and writes nothing. No planning,
-capture, publication or execution code imports it yet, and the existing learner
-version is unchanged. Requirements, equations, performance design, acceptance
-and stage status are in [the room resting-temperature model](room-rest-model.md).
+existing source-qualified native history read. Requirements, equations,
+performance design, acceptance and stage status are in
+[the room resting-temperature model](room-rest-model.md).
+
+**Since 2 December 2026 planning reads this model and no other room model.**
+The ownership is:
+
+- `room-rest-model/stored.ts`, with `archive.ts`, `read.ts`, `view.ts` and
+  `evidence.ts`, reads a room's history, fits it and stores the fit
+  (`energy_room_rest_models`). Only the Model tab's view
+  (`energy-room-diagnostics`) and `energy-room-rest-refit` may import them.
+- `room-rest-model/capture.ts` and `planning.ts` read stored fits and turn
+  them into a plan's inputs. Ingest and `room-model-capture.ts` import these
+  and must not reach the modules above; the boundary test asserts it.
+- `room-model-capture.ts` no longer reads the earlier learner's room models,
+  heating bands, doorway or connected-exchange models or appliance heat, and
+  no longer produces a connected network for the durable observation stage.
+  Those stages remain in the planner, unreached by a production capture, until
+  the earlier learner is removed. `tests/superseded-room-capture.fixture.ts`
+  keeps the earlier capture for their own checks and nothing else.
 

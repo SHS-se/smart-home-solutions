@@ -1,4 +1,6 @@
 import { connectedAdmissionCpuInput, runConnectedAdmissionCpu, checkConnectedAdmissionCpu, type ConnectedAdmissionCpuFixture } from "../tests/connected-room-admission-cpu.fixture.ts";
+import { checkRoomRestAdmissionCpu, checkRoomRestFitCpu, roomRestAdmissionCpuInput, roomRestFitCpuInput, runRoomRestAdmissionCpu, runRoomRestFitCpu,
+  type RoomRestAdmissionCpuFixture, type RoomRestFitCpuFixture } from "../tests/room-rest-cpu.fixture.ts";
 import { CONNECTED_REPLICA_CPU_PHASES, CONNECTED_REPLICA_CPU_OWNER, connectedReplicaCpuInputs, connectedDenseReplicaCpuInput, connectedReplicaCpuReplay, connectedPreparationCpuInputs, connectedStiffCpuInputs, type ConnectedReplicaCpuPhase, type ConnectedReplicaCpuFixture } from "../tests/connected-room-replica-cpu.fixture.ts";
 import { CONNECTED_CAPTURE_PHASES, CONNECTED_CPU_OWNER, connectedCaptureCpuInputs, type ConnectedCapturePhase, connectedCaptureReplay, type ConnectedCpuCheckpoint } from "../tests/connected-room-capture-cpu.fixture.ts";
 
@@ -318,6 +320,23 @@ async function connectedAdmissionSample():Promise<Sample> {
   return {...sample,...checkConnectedAdmissionCpu(result),max_rss_kib:resourceUsage().maxRSS};
 }
 
+/** The room resting-temperature model as planning uses it since 1 December 2026
+ * (tests/room-rest-cpu.fixture.ts): one room's whole refit in one request, and
+ * one plan's admission from thirteen stored fits. Parsing of the raw synthetic
+ * input is timed; its generation is not. */
+async function roomRestFitSample(): Promise<Sample> {
+  const fixture = await new Response(Deno.stdin.readable).json() as RoomRestFitCpuFixture;
+  let result!: ReturnType<typeof runRoomRestFitCpu>;
+  const sample = await measure(() => { result = runRoomRestFitCpu(fixture); });
+  return { ...sample, ...checkRoomRestFitCpu(result), max_rss_kib: resourceUsage().maxRSS };
+}
+async function roomRestAdmissionSample(): Promise<Sample> {
+  const fixture = await new Response(Deno.stdin.readable).json() as RoomRestAdmissionCpuFixture;
+  let result!: Awaited<ReturnType<typeof runRoomRestAdmissionCpu>>;
+  const sample = await measure(async () => { result = await runRoomRestAdmissionCpu(fixture); });
+  return { ...sample, ...checkRoomRestAdmissionCpu(result), max_rss_kib: resourceUsage().maxRSS };
+}
+
 async function connectedReplicaSample(mode: "sequential" | "wave" | "resumed" = "sequential"):Promise<Sample> {
   const fixture:ConnectedReplicaCpuFixture=await new Response(Deno.stdin.readable).json();
   let requests = [fixture];
@@ -436,6 +455,7 @@ async function coldSample(kind:
     | "connected-stiff"
     | "connected-dense-pair" | "connected-dense-wave" | "connected-scaled-resumes"
     | "connected-admission"
+    | "room-rest-fit" | "room-rest-admission"
     | `connected-capture-${ConnectedCapturePhase}`
     | `connected-replica-${ConnectedReplicaCpuPhase | "prepare"}`,
   input?: Uint8Array<ArrayBuffer>,
@@ -482,6 +502,10 @@ if(Deno.args.includes("--connected-admission-fixture")) {
   await new Blob([connectedAdmissionCpuInput()]).stream().pipeTo(Deno.stdout.writable);
 } else if(Deno.args.includes("--connected-admission")) {
   console.log(JSON.stringify(await connectedAdmissionSample()));
+} else if (Deno.args.includes("--room-rest-fit")) {
+  console.log(JSON.stringify(await roomRestFitSample()));
+} else if (Deno.args.includes("--room-rest-admission")) {
+  console.log(JSON.stringify(await roomRestAdmissionSample()));
 } else if(Deno.args.includes("--connected-dense-fixture")) {
   await new Blob([await connectedDenseReplicaCpuInput(Deno.args.includes("--scaled-covariance"))]).stream().pipeTo(Deno.stdout.writable);
 } else if(Deno.args.includes("--connected-dense-pair")) {
@@ -554,6 +578,8 @@ if(Deno.args.includes("--connected-admission-fixture")) {
   const plans: number[] = [], references: number[] = [], preparations: number[] = [], mixedRooms: number[] = [], varyingRooms: number[] = [], roomTargets: number[] = [], calibrations: number[] = [];
   const connectedSamples: number[] = [], stiffSamples: number[] = [], admissionSamples: number[] = [];
   const admissionInput=connectedAdmissionCpuInput();
+  const restFitSamples: number[] = [], restAdmissionSamples: number[] = [];
+  const restFitInput = roomRestFitCpuInput(), restAdmissionInput = roomRestAdmissionCpuInput();
   const recoveries: number[] = [], varyingRoomTargets: number[] = [], roomCaptures: number[] = [];
   // An hour per source block exercises the cost of 9,600 independent digests
   // and gzip frames across 400 days. Fixture bytes are never generated in a measured worker.
@@ -570,6 +596,11 @@ if(Deno.args.includes("--connected-admission-fixture")) {
     const ref = await coldSample("reference");
     const admission=await coldSample("connected-admission",admissionInput);
     admissionSamples.push(admission.cpu_ms);
+    const restFit = await coldSample("room-rest-fit", restFitInput), restAdmission = await coldSample("room-rest-admission", restAdmissionInput);
+    restFitSamples.push(restFit.cpu_ms);
+    restAdmissionSamples.push(restAdmission.cpu_ms);
+    console.log(JSON.stringify({ run, stage: "room-rest-fit", ...restFit }));
+    console.log(JSON.stringify({ run, stage: "room-rest-admission", ...restAdmission }));
     const plan = await coldSample("plan");
     const recovery = await coldSample("recovery");
     recoveries.push(recovery.cpu_ms);
@@ -671,6 +702,13 @@ if(Deno.args.includes("--connected-admission-fixture")) {
   const admission=median(admissionSamples)*speed;
   console.log(JSON.stringify({median_connected_admission_cpu_ms:median(admissionSamples),baseline_connected_admission_cpu_ms:admission}));
   assert(admission<PREPARATION_BUDGET_MS,`Cold accepted connected-model admission used ${admission.toFixed(1)} baseline ms; budget is ${PREPARATION_BUDGET_MS} ms`);
+  // The room resting-temperature model: a room's whole refit is one request and must stay well inside the
+  // hosted two-second limit; a plan's admission reads stored fits and fits nothing.
+  const restFitCpu = median(restFitSamples) * speed, restAdmissionCpu = median(restAdmissionSamples) * speed;
+  console.log(JSON.stringify({ median_room_rest_fit_cpu_ms: median(restFitSamples), baseline_room_rest_fit_cpu_ms: restFitCpu,
+    median_room_rest_admission_cpu_ms: median(restAdmissionSamples), baseline_room_rest_admission_cpu_ms: restAdmissionCpu }));
+  assert(restFitCpu < PREPARATION_BUDGET_MS, `One room's cold refit used ${restFitCpu.toFixed(1)} baseline ms; budget is ${PREPARATION_BUDGET_MS} ms`);
+  assert(restAdmissionCpu < PREPARATION_BUDGET_MS, `Cold admission from stored room fits used ${restAdmissionCpu.toFixed(1)} baseline ms; budget is ${PREPARATION_BUDGET_MS} ms`);
   for(const phase of CONNECTED_REPLICA_CPU_PHASES) {
     const scaled=median(replicaSamples[phase])*speed;
     console.log(JSON.stringify({stage:`connected-replica-${phase}`,baseline_cpu_ms:scaled}));

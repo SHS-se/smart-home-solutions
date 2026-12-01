@@ -367,10 +367,12 @@ Deno.test("unknown irradiance is not darkness: without enough of it, or without 
   assert(most.sun !== null && most.fit.hours < none.fit.hours && most.fit.hours > 0.85 * none.fit.hours);
 });
 
-Deno.test("the planner's own solar term reproduces the model's sun, with the fitted mean when no forecast exists", () => {
+Deno.test("the room's own warming series reproduces the model's sun and surroundings in the planner, with the fitted mean when no forecast exists", () => {
   const model = fitRoomRest(hourlyRoomSeries(syntheticRoomRows(SUNLIT), PEERS), SUN)!, compiled = plannerRoomModel(model);
   const mean = model.sun!.mean_c_per_h + model.outdoor_day_mean_c_per_h!;
-  assertEquals([compiled.model.solar_gain_c_per_h_per_wm2, compiled.model.solar_mean_w_per_m2], [1, mean]);
+  // The planner's solar series is the plan's irradiance; this room's warming never travels in it.
+  assertEquals([compiled.model.solar_gain_c_per_h_per_wm2, compiled.model.solar_mean_w_per_m2], [null, null]);
+  assertAlmostEquals(compiled.given_mean_c_per_h, mean, 1e-12);
   let own = { temperature_c: 18.2, delayed_kw: 0 }, planner = { temperature_c: 18.2, stored_heat_c: 0 };
   // A June day's forecast irradiance, as this room's warming in °C per hour.
   const start = Date.UTC(2026, 5, 21) / 3_600_000;
@@ -379,17 +381,18 @@ Deno.test("the planner's own solar term reproduces the model's sun, with the fit
     wallIrradiance(start + Math.floor(quarter / 4), Math.max(0, 600 * Math.sin((quarter - 12) / 72 * Math.PI)), SYNTHETIC_LOCATION)));
   assert(Math.max(...sunny) > 0.2, "the room is warmed on that morning");
   const warming = sunny.map((sun, quarter) => sun + surroundingsWarmingCPerH(model, 13 - quarter / 96));
+  // The plan's own irradiance is present and must not reach this room a second time.
+  const irradiance = Array.from({ length: 96 }, () => 400);
   for (let quarter = 0; quarter < 96; quarter++) {
     const outdoor = 14 + 3 * Math.sin(quarter / 17), peer = [21 + Math.cos(quarter / 9)], kw = quarter % 11 < 3 ? 1.5 : 0;
     own = stepRoomRest(model, own, { outdoor_c: outdoor, peer_c: peer, heater_kw: kw, sun_c_per_h: warming[quarter] }, 0.25);
     planner = stepRoom(roomTransition(compiled.model, { hours: 0.25, outdoor_c: outdoor, house_c: compiled.boundary_c(peer),
-      background_c_per_h: backgroundRateForSlot(compiled.model, quarter, warming) }), planner, kw * 1000);
+      background_c_per_h: backgroundRateForSlot(compiled.model, quarter, irradiance, warming) }), planner, kw * 1000);
     assertAlmostEquals(planner.temperature_c, own.temperature_c, 1e-9);
   }
-  assertAlmostEquals(backgroundRateForSlot(compiled.model, 0, null), mean, 1e-12);
-  // A room with no measurable sun and steady surroundings hands the planner no such term at all.
+  // A room with no measurable sun and steady surroundings is given nothing.
   const shaded = plannerRoomModel({ ...model, sun: { south: 0, east: 0, west: 0, mean_c_per_h: 0 }, outdoor_day_per_h: 0, outdoor_day_mean_c_per_h: 0 });
-  assertEquals([shaded.model.solar_gain_c_per_h_per_wm2, shaded.model.solar_mean_w_per_m2], [null, null]);
+  assertEquals(shaded.given_mean_c_per_h, 0);
 });
 
 Deno.test("the Model tab states the sun's warming and its wall, and uses this hour's sun now and the day's sun for the day", () => {
