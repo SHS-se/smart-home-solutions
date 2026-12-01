@@ -1197,6 +1197,25 @@ What it means now:
 - The migration runs wherever `dev` is promoted, so promoting it to `main`
   switches the old learner off on production as well.
 
+## Handover, 1 December 2026
+
+State: on `dev` and deployed to TEST. Where this differs from the handover of
+30 November below, this one stands.
+
+- The superseded room learner is switched off for every home; planning reads
+  its last published room models, frozen, until stage 3 is built.
+- Stage 3, planning reading this model, is approved and next, in a new
+  session: "Switching planning to this model", with "Fast and efficient by
+  requirement" as a requirement and not an afterthought.
+- The bedroom's thermometer exchange can now be entered in the app (room
+  sensor inputs, "Acceptance test"); until it is, that room's fit has broken
+  down ("Checked on 1 December 2026").
+- A temperature source is stuck once it has shown one value for three hours,
+  by time alone (room sensor inputs, "Stuck means stuck"); the repaired room's
+  history was sent again except one stretch of 22 hours whose cause is not
+  known.
+- Heat pumps: [their own note](room-heat-pump-model.md), for later.
+
 ## Handover, 30 November 2026
 
 State: on `dev` and deployed to TEST. Nothing in planning uses this model. The
