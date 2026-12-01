@@ -544,144 +544,6 @@ test.describe('staff navigation shell', () => {
     });
   }
 
-  test('room Model draws the one shared response through every heating run and explains each run', async ({ page, context }, testInfo) => {
-    // Independently generated runs and response; no household measurements.
-    await mockComfortLink(context);
-    const noise = (i: number) => { const v = Math.sin(i * 12.9898 + 78.233) * 43758.5453; return v - Math.floor(v) - .5; };
-    const dispositions = ['assessed', 'assessed', 'assessed', 'uninformative', 'assessed', 'suspect_change'] as const;
-    const runs = Array.from({ length: 58 }, (_, i) => {
-      const outdoor = -16 + (i % 24) * 1.3 + noise(i), start = Date.UTC(2026, 3, 30 - i, 1);
-      const disposition = dispositions[i % dispositions.length];
-      const se = disposition === 'uninformative' ? .0012 : .0003;
-      return { id: String(start), from_ms: start, to_ms: start + 7 * 3_600_000, measured_wh: 1600 + 40 * i, transitions: 7,
-        gain: (2 + noise(i + 40) * .6) / 1000, gain_se: se, change_at_ms: disposition === 'suspect_change' ? start + 3 * 3_600_000 : null,
-        change_size: disposition === 'suspect_change' ? .4 : null, change_phase: disposition === 'suspect_change' ? 'heating' : null,
-        disposition, on_from_ms: start + 3_600_000, off_from_ms: start + 3 * 3_600_000, outdoor_c: outdoor, house_c: 20.2,
-        room_start_c: 19.4, room_peak_c: 21.1, room_end_c: 19.8, cooldown: i % 7 === 6 ? null
-          : { hours: 2.5, c_per_h: .045 * (20 - outdoor), room_c: 20.4, outdoor_c: outdoor, house_c: 20.2, residual_c_per_h: noise(i + 80) * .08 } };
-    });
-    const model = { response_family: 'finite', gain_c_per_wh: .002, cooling_constant_per_h: .045, house_coupling_per_h: .02,
-      background_gain_c_per_h: 0, thermal_capacity_wh_per_c: 500, heat_loss_w_per_c: 32.5, time_constant_h: 15.4,
-      heating_rate_c_per_h: 1, r2: .9, sample_count: 700, residual_std_c: .05, heat_lag_h: .5 };
-    let shared = true, assessed = runs;
-    await context.route('**/functions/v1/energy-room-diagnostics*', route => {
-      // The resting-model view is a separate request with its own test.
-      if (route.request().postDataJSON()?.view === 'rest') return route.fulfill({ json: {} });
-      expect(route.request().postDataJSON()).toEqual({ home_id: LINKED_HOME_ID, room_key: 'studio' });
-      return route.fulfill({ json: shared ? {
-        room: { trained: true, rejection_reason: null, last_fit_attempt: null, shared_attempt: { status: 'fitted', attempted_at: '2026-03-01T00:00:00Z' } },
-        response: { revision: 'shared-revision', model, training_from: '2026-01-03T00:00:00Z', training_to: '2026-04-30T00:00:00Z',
-          warnings: [], transition_calibration: { policy: 'shared_interval_transitions_v1', fitted_transitions: 700 } },
-        ledgers: [{ scope_key: 'shared', created_at: '2026-03-01T00:00:00Z', evidence: { assessed_against: 'shared-revision',
-          policy: 'shared_interval_transitions_v1', observed_runs: assessed.length, runs: assessed.slice(0, 50) } }],
-      } : {
-        room: { trained: true, rejection_reason: null, last_fit_attempt: null, shared_attempt: null }, response: null,
-        ledgers: [{ scope_key: '-15', created_at: '2026-03-01T00:00:00Z', evidence: { runs: runs.slice(0, 12).map(run => ({ ...run, disposition: 'fitted' })) } }],
-      } });
-    });
-    await context.route('**/rest/v1/rpc/get_energy_room_run_assessments', route => {
-      expect(route.request().postDataJSON()).toEqual({ p_home_id: LINKED_HOME_ID, p_room_key: 'studio',
-        p_revision: 'shared-revision', p_offset: 50, p_limit: 50 });
-      return route.fulfill({ json: runs.slice(50) });
-    });
-    await login(page);
-    await page.goto(COMFORT_LINK);
-    const panel = page.getByRole('region', { name: 'Valt rum' });
-    await panel.getByRole('button', { name: 'Modell', exact: true }).click();
-    const heating = panel.getByRole('img', { name: 'Värmerespons per förlopp' });
-    const cooling = panel.getByRole('img', { name: 'Avsvalning per förlopp' });
-    await expect(heating.locator('[data-run]')).toHaveCount(58);
-    await expect(cooling.locator('[data-run]')).toHaveCount(runs.filter(run => run.cooldown).length);
-    await expect(panel.getByTestId('fitted-transitions')).toHaveText('700');
-    await expect(panel.getByTestId('assessed-heating-runs')).toHaveText('58');
-    await expect(panel.getByRole('button', { name: 'Äldre förlopp' })).toHaveCount(0);
-    await expect(panel.getByRole('button', { name: 'Nyare förlopp' })).toHaveCount(0);
-    await expect(panel.getByText('Modellen lär sig rummets respons från uppmätt elanvändning, temperatur och väder. Värmarens verkningsgrad ingår i responsen.')).toBeVisible();
-    await expect(panel.getByText(/Modell: 2 °C\/kWh/)).toBeVisible();
-    await expect(panel.getByText(/Svalnar inte utan värme över/)).toBeVisible();
-    await expect(panel.getByText('Effekt som håller rummets temperatur (uppskattning)')).toBeVisible();
-    // The band selector, band summary and warm-up scenario are gone.
-    await expect(panel.getByLabel('Utomhustemperaturintervall', { exact: true })).toHaveCount(0);
-    await expect(panel.getByText('Uppskattad uppvärmning och avsvalning')).toHaveCount(0);
-    // The model line: solid over the measured runs, dashed beyond them.
-    await expect(heating.locator('.recharts-line-curve')).toHaveCount(2);
-    // All runs share one plot, so individual markers can overlap. Each remains
-    // keyboard-accessible even when a later marker covers its pointer target.
-    await heating.locator(`[data-run="${runs[5].id}"]`).press('Enter');
-    const detail = panel.getByTestId('room-run-detail');
-    await expect(detail).toContainText('2026');
-    await expect(detail).toContainText('Orsaken är inte fastställd.');
-    await expect(detail).toContainText('Rummets gemensamma modell');
-    await expect(cooling.locator(`[data-run="${runs[5].id}"][aria-pressed="true"]`)).toHaveCount(1);
-    await page.screenshot({ path: testInfo.outputPath('room-run-charts.png'), fullPage: true });
-    await detail.getByRole('button', { name: 'Stäng' }).click();
-    await expect(detail).toHaveCount(0);
-    await page.setViewportSize({ width: 390, height: 844 });
-    expect(await heating.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-    // Eligible transitions can identify a model even without a complete on/off run.
-    assessed = [];
-    await page.reload();
-    await panel.getByRole('button', { name: 'Modell', exact: true }).click();
-    await expect(panel.getByTestId('assessed-heating-runs')).toHaveText('0');
-    for (const chart of [heating, cooling]) {
-      await expect(chart.locator('[data-run]')).toHaveCount(0);
-      await expect(chart.locator('.recharts-line-curve[stroke-dasharray="5 4"]')).toHaveAttribute('d', /^M.*L/);
-    }
-    // A room still on its earlier band responses shows its points without a line.
-    shared = false;
-    await page.reload();
-    await panel.getByRole('button', { name: 'Modell', exact: true }).click();
-    await expect(panel.getByText(/gemensamma modell lärs fortfarande in/)).toBeVisible();
-    await expect(heating.locator('[data-run]')).toHaveCount(12);
-    await expect(heating.locator('.recharts-line-curve')).toHaveCount(0);
-  });
-
-  test('accepted connected rooms restore measured charts and best-fit lines without an old ledger or physical heater fit', async ({page, context}) => {
-    // Independently synthetic observations and descriptive lines, never household data.
-    await mockComfortLink(context);
-    const from = '2026-06-01T00:00:00Z', to = '2026-07-01T00:00:00Z';
-    const runs = Array.from({length: 24}, (_, i) => {
-      const at = Date.parse(from) + i * 86_400_000, outdoor = i - 12;
-      return {id: `connected-${i}`, from_ms: at, on_ms: at, off_ms: at + 3_600_000, to_ms: at + 18_000_000,
-        energy_kwh: 1, heating: {on_ms: at, peak_ms: at + 3_600_000, peak_end_ms: at + 4_500_000,
-          energy_kwh: 1, hours: 1, rise_c: .8 + outdoor * .02, c_per_kwh: .8 + outdoor * .02,
-          room_start_c: 19, room_peak_c: 20, room_mean_c: 19.5, outdoor_c: outdoor, house_c: null, native_seconds: [900]},
-        cooling: {from_ms: at + 7_200_000, to_ms: at + 18_000_000, hours: 3,
-          c_per_h: .4 - outdoor * .02, room_c: 20, outdoor_c: outdoor, house_c: null, energy_kwh: 0},
-        reference_heating_c_per_kwh: null, reference_cooling_c_per_h: null,
-        heating_residual: 0, cooling_residual: 0, heating_status: 'consistent', cooling_status: 'consistent', reasons: []};
-    });
-    const line = (heat: boolean) => ({reference_outdoor_c: 0, intercept: heat ? .8 : .4, slope_per_c: heat ? .02 : -.02,
-      robust_scale: .02, points: 24, effective_points: 24, constraint: heat ? 'rises' : 'falls', units: heat ? 'c_per_kwh' : 'c_per_h'});
-    await context.route('**/functions/v1/energy-room-diagnostics*', route => route.fulfill({json: {
-      room: {trained: true, rejection_reason: null, shared_attempt: {status: 'fitted', attempted_at: to}},
-      response: {revision: 'connected-current', model: null, training_from: from, training_to: to,
-        connected_exchange: {family: 'adaptive_connected_native_v1', thermal: {outdoor_per_h: .04, heater: null, solar_per_wm2_h: 0, background_per_h: 0},
-          incoming: [], observation_noise_c2_h: .001, thermal_noise_c2_per_h: .001,
-          reference_state: {through_ms: Date.parse(to), temperature_c: 20, stored_heat_c: 0, log_rates: [], covariance: [[.01, 0], [0, 0]], observations: 2800},
-          basis: {graph_owner: null, graph_revision: null, topology_hash: 'synthetic', source_policy: 'synthetic', source_revision: 1, history_from: from, history_to: to}, evidence: {heater_identified: false}}},
-      ledgers: [], diagnostics: {kind: 'current_training_window', response_revision: 'connected-current', from_at: from, to_at: to, read_at: to,
-        calibration: {observed_runs: 24, heating_runs: 24, cooling_runs: 24, heating_flagged_runs: 0, cooling_flagged_runs: 0, unmeasured_runs: 0,
-          lines: {heating: line(true), cooling: line(false)}}, runs},
-    }}));
-    await login(page); await page.goto(COMFORT_LINK);
-    const panel = page.getByRole('region', {name: 'Valt rum'});
-    await panel.getByRole('button', {name: 'Modell', exact: true}).click();
-    for (const title of ['Nettoökning per förlopp', 'Avsvalning per förlopp']) {
-      const chart = panel.getByRole('img', {name: title, exact: true});
-      await expect(chart.locator('[data-run]')).toHaveCount(24);
-      await expect(chart.locator('.recharts-line-curve[stroke-dasharray="5 4"]')).toHaveAttribute('d', /^M.*L/);
-    }
-    await expect(panel.getByText(/gemensamma modell lärs fortfarande in/)).toHaveCount(0);
-    await panel.getByText('Planerarens modellparametrar', {exact: true}).click();
-    await expect(panel.getByTestId('room-model-summary')).toContainText('Inte identifierad');
-    await expect(panel.getByTestId('room-model-summary')).toContainText('0,04 /h');
-    const first = panel.getByRole('img', {name: 'Nettoökning per förlopp', exact: true}).locator('[data-run="connected-0"]');
-    await first.focus(); await page.keyboard.press('Enter');
-    await expect(page.getByTestId('room-point-detail')).toBeVisible();
-  });
-
   test('room Model describes the room in plain figures and checks them against held-out days', async ({page, context}, testInfo) => {
     // Independently synthetic numbers and series, never household data.
     await mockComfortLink(context);
@@ -692,7 +554,8 @@ test.describe('staff navigation shell', () => {
       requests.push(body);
       // Older history is still waiting on the first view; one sync request finishes it and the view is read again.
       if (body?.view === 'rest-sync') return route.fulfill({json: {sync: {reduced_days: 90, pending_days: 0, failed: false}}});
-      if (body?.view !== 'rest') return route.fulfill({json: {room: {trained: true, rejection_reason: null, last_fit_attempt: null, shared_attempt: null}, response: null, ledgers: []}});
+      // The earlier learner's charts are gone, and with them the request that carried no view.
+      if (body?.view !== 'rest') return route.fulfill({status: 400, json: {error: 'invalid_body'}});
       const views = requests.filter(sent => (sent as {view?: string} | null)?.view === 'rest').length;
       return route.fulfill({json: {rest: {kind: 'room_rest_v2', from_at: '2026-03-01T00:00:00Z', to_at: '2026-05-30T00:00:00Z',
         history: {reduced_days: 10, pending_days: views > 1 ? 0 : 80, failed: false},
@@ -775,6 +638,9 @@ test.describe('staff navigation shell', () => {
     await expect(rest.getByRole('button', {name: 'Ladda ner alla rums timhistorik'})).toBeVisible();
     await expect(rest.getByTestId('room-rest-history')).toHaveText('Bygger på rummets sparade timhistorik sedan 1 mars 2026. Nyare timmar väger tyngre.');
     expect(requests).toContainEqual({home_id: LINKED_HOME_ID, room_key: 'studio', view: 'rest'});
+    expect(requests.every(sent => typeof (sent as {view?: unknown} | null)?.view === 'string')).toBe(true);
+    await expect(page.getByText('Rummets värmemodell', {exact: true})).toHaveCount(0);
+    await expect(page.getByText('Visa temperaturhistorik', {exact: true})).toHaveCount(0);
     expect(requests.filter(sent => (sent as {view?: string} | null)?.view === 'rest-sync')).toEqual([{home_id: LINKED_HOME_ID, room_key: 'studio', view: 'rest-sync'}]);
     expect(requests.filter(sent => (sent as {view?: string} | null)?.view === 'rest')).toHaveLength(2);
     await page.setViewportSize({width: 1280, height: 900});
@@ -782,114 +648,6 @@ test.describe('staff navigation shell', () => {
     const englishBreakdown = page.getByRole('region', {name: 'What warmed or cooled the room — estimate', exact: true});
     await expect(englishBreakdown).toBeVisible();
     await englishBreakdown.screenshot({path: testInfo.outputPath('room-heat-breakdown-english.png')});
-  });
-
-  test('room Model flags heating and cooling points separately, without reference or date paging controls', async ({ page, context }, testInfo) => {
-    // Independently generated measurements and published lines, never household data.
-    await mockComfortLink(context);
-    const revision = 'synthetic-measured-revision';
-    const runs = Array.from({ length: 305 }, (_, i) => {
-      const start = Date.UTC(2026, 5, 30 - i), outdoor = -10 + i % 20;
-      return { id: `synthetic-${i}`, from_ms: start, on_ms: start + 900_000, off_ms: start + 4_500_000,
-        to_ms: start + 7_200_000, energy_kwh: 1,
-        heating: i === 1 ? null : { on_ms: start + 900_000, peak_ms: start + 4_500_000, peak_end_ms: start + 5_400_000,
-          energy_kwh: 1, hours: 1.25, rise_c: .8 + outdoor * .02, c_per_kwh: .8 + outdoor * .02 + (i === 0 ? .5 : 0),
-          room_start_c: 19, room_peak_c: 19.8 + outdoor * .02, room_mean_c: 19.4,
-          outdoor_c: outdoor, house_c: 19, native_seconds: [900] },
-        cooling: i === 1 ? null : { from_ms: start + 5_400_000, to_ms: start + 7_200_000, hours: .5,
-          c_per_h: .4 - outdoor * .02 - (i === 2 ? .5 : 0), room_c: 19.7, outdoor_c: outdoor, house_c: 19, energy_kwh: 0 },
-        reference_heating_c_per_kwh: i === 1 ? null : 1.1 + outdoor * .02,
-        reference_cooling_c_per_h: i === 1 ? null : .5 - outdoor * .02,
-        heating_residual: i === 1 ? null : i === 0 ? .5 : 0, cooling_residual: i === 1 ? null : i === 2 ? -.5 : 0,
-        heating_status: i === 1 ? null : i === 0 ? 'above_line' : 'consistent',
-        cooling_status: i === 1 ? null : i === 2 ? 'below_line' : 'consistent',
-        reasons: i === 1 ? ['heating_window_incomplete', 'cooling_window_incomplete'] : [],
-      };
-    });
-    const line = (heating: boolean, reference: boolean) => ({ reference_outdoor_c: 0,
-      intercept: heating ? reference ? 1.1 : .8 : reference ? .5 : .4, slope_per_c: heating ? .02 : -.02,
-      robust_scale: .02, points: 304, effective_points: 303, constraint: heating ? 'rises' : 'falls', units: heating ? 'c_per_kwh' : 'c_per_h' });
-    await context.route('**/functions/v1/energy-room-diagnostics*', route => route.fulfill({ json: {
-      room: { trained: true, rejection_reason: null, last_fit_attempt: null },
-      response: { revision, model: { response_family: 'finite', gain_c_per_wh: .002, cooling_constant_per_h: .04,
-        house_coupling_per_h: .02, background_gain_c_per_h: 0, thermal_capacity_wh_per_c: 500, heat_loss_w_per_c: 30,
-        time_constant_h: 16.7, heating_rate_c_per_h: 1, r2: .9, sample_count: 800, residual_std_c: .05 },
-        measured_runs: { policy: 'measured_room_runs_v1', measurement_method: 'native_mean_onset_peak_v1', fitted_observations: 800,
-          residual_degrees_of_freedom: 796, observed_runs: 305, heating_runs: 304, cooling_runs: 304, heating_flagged_runs: 1, cooling_flagged_runs: 1, unmeasured_runs: 1,
-          reference: { room_c: 20, house_c: 20 }, lines: { heating: line(true, false), cooling: line(false, false),
-            reference_heating: line(true, true), reference_cooling: line(false, true) },
-          validation: { training_to: '2026-07-01T00:00:00Z', observations: 20, trajectory_mae_c: .12, trajectory_bias_c: -.01, projected_trajectory_mae_c: .2, projected_trajectory_bias_c: -.08 } } },
-      ledgers: [{ scope_key: 'shared', created_at: '2026-07-01T00:00:00Z', evidence: {
-        policy: 'measured_room_runs_v1', assessed_against: revision, observed_runs: 305, runs: runs.slice(0, 100) } }],
-    } }));
-    const requestedOffsets: number[] = [];
-    await context.route('**/rest/v1/rpc/get_energy_room_run_assessments', route => {
-      const request = route.request().postDataJSON();
-      expect(request).toEqual({ p_home_id: LINKED_HOME_ID, p_room_key: 'studio', p_revision: revision, p_offset: expect.any(Number), p_limit: 100 });
-      requestedOffsets.push(request.p_offset);
-      return route.fulfill({ json: runs.slice(request.p_offset, request.p_offset + 100) });
-    });
-    await login(page);
-    await page.goto(COMFORT_LINK);
-    const panel = page.getByRole('region', { name: 'Valt rum' });
-    await panel.getByRole('button', { name: 'Modell', exact: true }).click();
-    const heating = panel.getByRole('img', { name: 'Nettoökning per förlopp', exact: true });
-    const cooling = panel.getByRole('img', { name: 'Avsvalning per förlopp', exact: true });
-    await expect(heating.locator('[data-run]')).toHaveCount(304);
-    await expect(cooling.locator('[data-run]')).toHaveCount(304);
-    expect(requestedOffsets).toEqual([100, 200, 300]);
-    await expect(panel.getByTestId('measured-run-counts')).toHaveText('305 visade förlopp');
-    await expect(panel.getByTestId('measured-run-counts-heating')).toHaveText('303 nära linjen · 1 flaggade · 1 utan uppvärmningspunkt');
-    await expect(panel.getByTestId('measured-run-counts-cooling')).toHaveText('303 nära linjen · 1 flaggade · 1 utan avsvalningspunkt');
-    // A run flagged in one chart is an ordinary point in the other.
-    await expect(heating.locator('[data-run="synthetic-0"] rect')).toHaveCount(1);
-    await expect(cooling.locator('[data-run="synthetic-0"] rect')).toHaveCount(0);
-    await expect(cooling.locator('[data-run="synthetic-2"] rect')).toHaveCount(1);
-    await expect(heating.locator('[data-run="synthetic-2"] rect')).toHaveCount(0);
-    await expect(heating.locator('[data-run] rect')).toHaveCount(1);
-    await expect(cooling.locator('[data-run] rect')).toHaveCount(1);
-    await expect(panel.getByRole('group', { name: 'Förloppens temperaturvillkor' })).toHaveCount(0);
-    await expect(panel.getByRole('button', { name: /Nyare förlopp|Äldre förlopp|Vid referenstemperatur|Uppmätt/ })).toHaveCount(0);
-    await expect(panel.getByTestId('room-prediction-error')).toContainText('Medelabsolut prognosfel för temperatur');
-    await expect(panel.getByTestId('room-prediction-error').locator('dd')).toHaveText(['0,12 °C', '0,2 °C']);
-    await expect(panel.getByTestId('room-prediction-error')).toContainText('Planerarens prognos');
-    await expect(panel.getByText(/Publicerad linje: 0,8 °C\/kWh/)).toContainText('304 förlopp i anpassningen');
-    // Details open beside the clicked point, for that chart's measure only.
-    await expect(panel.getByLabel('Visa detaljer för ett förlopp')).toHaveCount(0);
-    await expect(panel.getByTestId('room-run-detail')).toHaveCount(0);
-    const detail = page.getByTestId('room-point-detail');
-    await heating.locator('[data-run="synthetic-0"]').click();
-    await expect(detail).toHaveCount(1);
-    await expect(detail).toContainText('Uppvärmning');
-    await expect(detail).toContainText('Flaggad: över linjen');
-    await expect(detail).toContainText('Start → topp (intervallmedel)');
-    await expect(detail).not.toContainText('Avsvalning');
-    await expect(detail).not.toContainText('annan källa');
-    await expect(cooling.locator('[data-run="synthetic-0"] circle[r="9"]')).toHaveCount(0);
-    await page.keyboard.press('Escape');
-    await expect(detail).toHaveCount(0);
-    await cooling.locator('[data-run="synthetic-2"]').click();
-    await expect(detail).toContainText('Avsvalning');
-    await expect(detail).toContainText('Flaggad: under linjen');
-    await expect(detail).not.toContainText('nettoökning');
-    await expect(heating.locator('[data-run="synthetic-2"] circle[r="9"]')).toHaveCount(0);
-    // Choosing a point in the other chart replaces the open details.
-    await heating.locator('[data-run="synthetic-304"]').click();
-    await expect(detail).toHaveCount(1);
-    await expect(detail).toContainText('2025');
-    await expect(detail).toContainText('Nära linjen');
-    await expect(heating.locator('[data-run="synthetic-304"]')).toHaveAttribute('aria-label', /0,68 °C\/kWh/);
-    await expect(heating.locator('[data-run]')).toHaveCount(304);
-    await expect(panel.getByText(/Publicerad linje: 1,1 °C\/kWh/)).toHaveCount(0);
-    await page.screenshot({ path: testInfo.outputPath('measured-room-runs-desktop.png'), fullPage: true });
-    await page.setViewportSize({ width: 390, height: 844 });
-    await heating.locator('[data-run="synthetic-304"]').scrollIntoViewIfNeeded();
-    await expect.poll(async () => {
-      const box = await detail.boundingBox();
-      return !!box && box.x >= 0 && box.x + box.width <= 390;
-    }, { message: 'point details stay on a narrow screen' }).toBe(true);
-    await page.screenshot({ path: testInfo.outputPath('measured-room-runs-mobile.png') });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
   });
 
   test('planning toggles preserve methods across Monitoring and reload without rewriting existing choices', async ({ page, context }) => {

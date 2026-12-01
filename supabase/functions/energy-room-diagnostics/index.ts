@@ -1,5 +1,4 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.2";
-import { readRoomDiagnostics, RoomDiagnosticRevisionChanged } from "../_shared/room-diagnostics.ts";
 import { readRoomRestView } from "../_shared/room-rest-model/read.ts";
 
 const cors = {
@@ -21,19 +20,16 @@ Deno.serve(async request => {
   if (!body || typeof body.home_id !== "string" || typeof body.room_key !== "string") return json({error: "invalid_body"}, 400);
   try {
     const service = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
-    // The resting-temperature model is its own request so that neither view
-    // can delay or fail the other.
-    if (body.view === "rest" || body.view === "rest-hours" || body.view === "rest-sync") {
-      const started = performance.now();
-      const result = await readRoomRestView(caller, service, body.home_id, body.room_key, body.view);
-      console.log("[ROOM-REST]", JSON.stringify({view: body.view, wall_ms: Math.round(performance.now() - started),
-        ..."rest" in result ? {hours: result.rest.hours, peers: result.rest.peers.length, fitted: result.rest.model !== null, history: result.rest.history}
-          : {history: result.sync}}));
-      return json(result);
-    }
-    return json(await readRoomDiagnostics(caller, service, body.home_id, body.room_key));
+    // The room resting-temperature model is the only room model; the earlier
+    // learner's run charts and their request were removed on 1 December 2026.
+    if (body.view !== "rest" && body.view !== "rest-hours" && body.view !== "rest-sync") return json({error: "invalid_body"}, 400);
+    const started = performance.now();
+    const result = await readRoomRestView(caller, service, body.home_id, body.room_key, body.view);
+    console.log("[ROOM-REST]", JSON.stringify({view: body.view, wall_ms: Math.round(performance.now() - started),
+      ..."rest" in result ? {hours: result.rest.hours, peers: result.rest.peers.length, fitted: result.rest.model !== null, history: result.rest.history}
+        : {history: result.sync}}));
+    return json(result);
   } catch (error) {
-    if (error instanceof RoomDiagnosticRevisionChanged) return json({error: "response_changed"}, 409);
     const message = error instanceof Error ? error.message : String(error);
     console.error("[ROOM-DIAGNOSTICS]", message);
     return json({error: message.startsWith("Room access:") ? "access_denied" : "diagnostics_unavailable"}, message.startsWith("Room access:") ? 403 : 503);

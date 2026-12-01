@@ -1041,58 +1041,6 @@ test.describe('requesting a replan', () => {
     await page.screenshot({ path: testInfo.outputPath('estimated-counter-interval.png') });
   });
 
-  test('room Model shows the shared response with its fit warnings and source-reporting checks', async ({ page, context }) => {
-    // Synthetic coefficients and room names exercise the published response contract.
-    const key = 'synthetic-studio';
-    await context.route('**/rest/v1/energy_optimisation_devices?**', route => route.fulfill({ json: [{
-      mapping_summary: { room_key: key, room_name: 'Test studio', controlled_devices: ['Test heater'] },
-    }] }));
-    let sourceEvidenceAvailable = true;
-    const model = { response_family: 'finite', gain_c_per_wh: .001, cooling_constant_per_h: .08, house_coupling_per_h: .12,
-      background_gain_c_per_h: .1, thermal_capacity_wh_per_c: 1000, heat_loss_w_per_c: 200, time_constant_h: 7,
-      heating_rate_c_per_h: 1.4, heat_lag_h: .45, r2: .8, sample_count: 427, residual_std_c: .1 };
-    await context.route('**/rest/v1/energy_optimisation_comfort_schedules?**', route => route.fulfill({ json: [{
-      id: key, room_key: key, room_name: 'Test studio', source: 'portal',
-      weekday_modes: Array(96).fill('high-temp'), weekend_modes: Array(96).fill('high-temp'),
-      off_temperature_c: 12, low_temperature_c: 18, high_temperature_c: 21, updated_at: CAPTURED_AT,
-    }] }));
-    await context.route('**/functions/v1/energy-room-diagnostics*', route => {
-      if (route.request().postDataJSON()?.view === 'rest') return route.fulfill({ json: {} });
-      expect(route.request().postDataJSON()).toEqual({ home_id: HOME_ID, room_key: key });
-      return route.fulfill({ json: {
-        room: { trained: true, rejection_reason: null, last_attempted_at: '2026-11-18T12:00:00Z',
-          last_fit_attempt: sourceEvidenceAvailable ? { source_freshness: {
-            room: { inferred: 31, unavailable: 2, unverified: 1 },
-            house: { inferred: 17, unavailable: 4, unverified: 3 },
-          } } : null, shared_attempt: null },
-        response: { revision: 'shared-synthetic', model, training_from: '2025-01-02T00:00:00Z', training_to: '2025-01-14T00:00:00Z',
-          warnings: ['insufficient_heating', 'poor_fit'], run_calibration: { fitted_runs: 3, maximum_runs: 24 } },
-        ledgers: [{ scope_key: 'shared', created_at: '2025-01-14T00:00:00Z', evidence: { assessed_against: 'shared-synthetic', runs: [] } }],
-      } });
-    });
-    await page.goto(`/portal/energy-modeling?tab=comfort&room=${key}`);
-    await page.getByRole('button', { name: /^(Modell|Model)$/ }).click();
-    await expect(page.getByTestId('fitted-heating-runs')).toHaveText('3');
-    await expect(page.getByText('7 h', { exact: true })).toBeVisible();
-    await expect(page.getByText(/2025-01-02.*2025-01-14/)).toBeVisible();
-    const fitWarnings = page.getByTestId('room-fit-warnings');
-    await expect(fitWarnings).toContainText(/begränsade uppvärmningsobservationer|limited observed heating/i);
-    await expect(fitWarnings).toContainText(/förklarade inte|does not closely match/i);
-    const sourceEvidence = page.getByTestId('room-source-evidence');
-    await sourceEvidence.locator('summary').click();
-    await expect(sourceEvidence.getByTestId('source-evidence-room').locator('dd')).toHaveText(['31', '2', '1']);
-    await expect(sourceEvidence.getByTestId('source-evidence-house').locator('dd')).toHaveText(['17', '4', '3']);
-    await expect(sourceEvidence).toContainText(/inte ett bekräftat givarfel|not a confirmed sensor fault/i);
-    await expect(page.getByRole('combobox', { name: /utomhustemperaturintervall|outdoor temperature band/i })).toHaveCount(0);
-    sourceEvidenceAvailable = false;
-    await page.reload();
-    await page.getByRole('button', { name: /^(Modell|Model)$/ }).click();
-    await sourceEvidence.locator('summary').click();
-    await expect(sourceEvidence).toContainText(/status är okänd|status is unknown/i);
-    await page.setViewportSize({ width: 390, height: 844 });
-    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1)).toBe(true);
-  });
-
   test('device Model shows the learned outdoor bands and their heating evidence', async ({ page, context }) => {
     const key = 'synthetic-weather-aircon';
     replan.devices = [{
