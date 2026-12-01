@@ -94,11 +94,12 @@ two, a disagreement can be seen but only a stuck source can be told from a
 live one. How sources of different coarseness are combined was settled on 30
 November: see "How the group forms one temperature".
 
-- A source is stuck when it has not changed while another source in the same
-  room has moved by more than a tolerance since the stuck one last changed.
-  The error a stuck source can cause is therefore bounded by the tolerance,
-  not by a duration: detection is slow only while the room itself is still,
-  when the stuck value is still nearly right.
+- *Superseded on 1 December (see "Stuck means stuck"):* a source is stuck
+  when it has not changed while another source in the same room has moved
+  by more than a tolerance since the stuck one last changed. The error a
+  stuck source can cause is therefore bounded by the tolerance, not by a
+  duration: detection is slow only while the room itself is still, when the
+  stuck value is still nearly right.
 - It applies to every source alike. A stuck source that only watches is
   reported at once, so the redundancy is restored before a measuring one
   fails too.
@@ -734,16 +735,16 @@ when the rules were run on recorded sensors before the code was written.
 - **Measures:** the room's own sensor, and a further source that follows the
   room and whose step is at most 1.25 times the room's own. Others that
   follow the room stand by.
-- **Stuck:** one value for three hours or more, while another source ranged
-  by more than their tolerance since it last changed. The tolerance is the
-  stopped source's step plus twice the larger spread of the two, and at
-  least 1.0 °C: 1.4 °C for the measured thermometer judged by its smoke
-  alarm. It stays stuck until it changes.
+- **Stuck:** one value for three hours or more. It stays stuck until it
+  changes. Time is the only test (owner, 1 December; see "Stuck means
+  stuck"). As first built a source was stuck only once another had also
+  ranged by more than a tolerance since it last changed: its step plus twice
+  the larger spread of the two, at least 1.0 °C.
 - **Agreement:** two sources that follow the room agree when their
   offset-corrected readings are within three times the spread, and at least
   1.0 °C. Of three or more, one outside that of their median is left out.
-  Two that disagree: one that has shown one value for three hours is the one
-  that stopped; otherwise there is no reading.
+  Two that disagree give no reading. (A source that has shown one value for
+  three hours is already stuck and not among them.)
 - **The value:** from the sources that measure, one alone, the mean of two,
   the median of three or more. With none healthy, from the sources standing
   by, the same way. With no healthy source that follows the room, no reading.
@@ -882,6 +883,72 @@ stops", and the room's readings should be what they were. Then the room
 whose thermometer had a flat battery: with its second sensor given its real
 "in this room since", the dead stretch that sensor recorded should be
 rebuilt.
+
+### Stuck means stuck (owner, 1 December 2026)
+
+**Found.** A check of the room model on 1 December, after the group was
+deployed and the home's flat-battery room had its second sensor given an
+"in this room since" from before the battery went flat. The room's
+thermometer showed one value for 58 days, from 13 September to 11 November.
+The room's stored history then held:
+
+- one day, 14 September, formed from the second sensor with the offset it
+  had before (+0.31 °C to the probe), correct;
+- 15 September to 4 November still the stopped value, 51 days;
+- about 29 hours on 5 November from the second sensor with an offset of
+  +2.03 °C, about 1.7 °C too warm: an offset learned from hours in which the
+  probe had already stopped;
+- 6 to 10 November no reading; the probe itself from 11 November.
+
+The cause was rule 1 as first built. After 14 September the second sensor
+rarely ranged more than the tolerance in a day, so the stopped probe was not
+called stuck while learning, and the hours it spent stopped went into the
+second sensor's offset and spread. Replayed on the two sensors' Recorder
+statistics from 7 to 16 September with the rules as first built, the
+second sensor's spread came out at 1.26 °C on 15 September and 1.48 on the
+16th, so it no longer counted as following the room, and those days had no
+reading at all once sent again. So the 51 days still holding the stopped
+value had evidently not been sent again yet when this was checked; the older
+history is sent again from the newest day back.
+
+**Owner's decision.** "Stuck means stuck. The only threshold should be the
+amount of time that passes before declaring it stuck." A source that has
+shown one value for three hours is stuck until it changes, whatever the
+other sources did. Three hours, as before: the healthy pair measured went
+79 and 120 minutes without a change at the longest. A coarse source that
+legitimately holds one value for longer in a still room is left out until
+it changes; that costs nothing while another source is healthy, and with no
+other source the room has no reading rather than a wrong one.
+
+**Built** (app 0.1.0-beta.237, integration 0.9.0-beta.270):
+
+- `room_thermometer_group._stuck` takes no tolerance. The tolerance remains
+  only for agreement. Two sources that disagree give no reading, since one
+  that has shown one value for three hours is already stuck.
+- Hours in which either source is stuck teach no offset, so a stopped probe
+  no longer drags a stand-in's offset after it. The capture's look back of
+  up to 90 days finds the hours before the probe stopped.
+- `RULES_REVISION` (now 2) is kept with each room's cursor and with the
+  home's thermometer readings. A room with further thermometers whose
+  history was sent under other rules sends it again once, from when its
+  first further thermometer counts; rooms without a group are untouched.
+  Without it, the days already sent again under the first rules would have
+  stayed as they were.
+
+**Checked.** The same replay with the new rule: 15 and 16 September formed
+from the second sensor with offset −0.30 and −0.31 and spread 0.32 and
+0.36, the stopped probe stuck from 23:00 on 13 September, three hours after
+its last change. With the week before a window wholly stopped, nothing is
+learned from it and the look back finds −0.31. Two new tests on synthetic
+rooms: a stopped probe in a room that varies by about a degree a day (which
+the first rules never called stuck, checked against them), and a room sent
+again once when the rules change. The app's 1,952 core tests and 228 app
+tests pass. The replay inputs stay outside this repository.
+
+**To check after the owner deploys.** The room's history from 13 September
+is sent again; the room's Model tab should then show no unmoving hours for
+that stretch, and 5 to 10 November should be the second sensor with an
+offset near +0.3 °C.
 
 ### What counts as a humidity jump
 

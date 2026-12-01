@@ -994,6 +994,37 @@ On real captured days, held outside this public repository:
 2. Planned kWh per room against what that room has used in similar weather.
 3. Comfort targets met.
 
+## Checked on 1 December 2026
+
+Asked by the owner: how the model does now that the flat-battery room has a
+second thermometer, and against the meters since heating went back to his
+own control with SHS verifying (23 November, 19:17). Each room fitted only
+on the history before 24 November and scored on 24 to 29 November, from an
+export of that morning; the figures per room stay outside this repository.
+
+- **The stopped stretch was still there.** 51 of the 58 days on which the
+  room's thermometer showed one value were still that value in the stored
+  history, and about 29 hours were formed with a wrong offset. See room
+  sensor inputs, "Stuck means stuck", for the cause and the fix. The
+  unmoving rule had been leaving those days out, so the room's fit hardly
+  depended on them: putting the whole stopped stretch back changed its
+  electricity since the switch by 4 % and its forecast by 0.01 °C.
+- **Electricity since the switch.** Over the rooms whose heaters ran, the
+  model was within 3 % of the meters in total, but the per-room errors add
+  up to 16 % of the metered electricity. Four rooms were under on almost
+  every day, by 11 to 25 %, the room with a heat pump among them: the
+  late-autumn under-estimate of "Season changes". The day-ahead forecast beat
+  "unchanged" in every room but one.
+- **Two fits have broken down.** A bedroom whose fit has no loss to outdoors
+  or to the room beside it: with its heater off it would settle at 0 °C, and
+  full power would lift it 130 °C. It was a third over. And a room whose
+  heater has run six hours in all, also settling at 0 °C, whose forecast is
+  worse than "unchanged". No thermometer exchange was in the export for any
+  room.
+- **Days that could not be scored.** The newest day lacked seven hours of
+  irradiance, and a heat pump's electricity was missing for 8 and 13 hours
+  on two days.
+
 ## Handover, 30 November 2026
 
 State: on `dev` and deployed to TEST. Nothing in planning uses this model. The
