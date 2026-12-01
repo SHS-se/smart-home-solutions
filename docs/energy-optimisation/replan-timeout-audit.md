@@ -291,3 +291,84 @@ projection semantics, bounded retention, streaming first-byte delivery,
 cancellation and body deadlines. Full repository lint has zero errors and 26
 existing warnings. Typecheck and test build pass; the browser suite contains 40
 passing tests.
+
+## Room history window reads — 1 December 2026
+
+A plan captured on 30 November left one observed-only room, and the two rooms
+connected to it, without a forecast. The capture's read of that room's history,
+`get_energy_room_thermal_interval_capture`, was cancelled by the 8 s statement
+limit that PostgREST calls inherit from the `authenticator` role.
+
+### Measured on the test database
+
+Read-only, through the SQL editor, with the function's own `work_mem` and `jit`
+settings. Figures are for one home with about thirteen months of history.
+
+- One ten-day window for the observed-only room returned 960 rows and touched
+  about 50,000 buffers. Warm, it took 0.45 to 0.5 s. Its first uncached run took
+  7.5 s with 1,873 pages read from disk; two older windows took 3.3 and 3.6 s
+  uncached. The instance is the Micro size and reads an uncached page in
+  roughly 2 to 4 ms, so a few thousand uncached pages reach the limit.
+- `pg_stat_statements` for the API call: 1,300 completed calls, mean 0.4 s,
+  longest 6.5 s, about 20,700 buffers and 76 disk reads per call. Cancelled
+  calls are not counted there.
+- Nine in ten of those buffers belong to the household weather read inside
+  `private.energy_observed_room_thermal_intervals`. Its index condition was
+  `home_id` and `start_ts >= p_from` only. The window's end was applied as a
+  filter on `start_ts + duration`, which no index can use, so the scan ran from
+  the start of the window to the newest row for the home: 12,388 rows kept and
+  23,806 read and discarded for a window one month back.
+- The same open end is in the shared probe reader,
+  `private.energy_qualified_room_probe_vectors`, and in a heated room's own
+  read in `private.energy_room_thermal_intervals`. Heated rooms touched 15,000
+  to 18,600 buffers for the same window.
+- Re-sent history has scattered the rows. `energy_heating_observations` holds
+  170,000 rows that have been updated 1.15 million times; the physical order
+  has a correlation of 0.1 with time, so the rows of one ten-day window sit on
+  6,042 of the table's 10,275 pages, and only 82 pages were marked all-visible.
+  The upsert rewrites a re-sent row even when nothing in it changed.
+
+### Changes
+
+Migration `20261201130000_bound_room_history_window_reads.sql`:
+
+- All three reads also carry `start_ts < p_to`. Both tables only hold 900 s and
+  3600 s intervals, so results are unchanged. Buffers touched by the weather
+  read alone, before and after, measured with the changed text against the
+  same data: two months back 69,141 to 3,275; one month back 43,557 to 13,964;
+  the newest window 15,787 to 12,465.
+- The `(home_id, start_ts)` index now includes the four columns the weather
+  read needs and replaces `energy_heating_observations_retention`, which had
+  the same key. Settled history can then be answered from the index instead of
+  one table page per row.
+- The table is vacuumed after about one row in fifty is rewritten instead of
+  one in five, so the visibility map that index-only reads depend on recovers
+  soon after a burst of re-sent history.
+- The capture RPC has a function-level `statement_timeout` of 20 s, hoisted by
+  PostgREST as described above. A first uncached read finishes instead of
+  removing the room. It sits inside the 30 s edge network deadline and the 60 s
+  step lease.
+
+### Not yet verified
+
+The bound's effect was measured. The index and vacuum changes were not: the
+planner does not choose an index-only read while the visibility map is stale
+(checked with a hypothetical index), so their effect can only be measured after
+the migration has run and the table has been vacuumed once. Repeat the buffer
+counts above then, for the newest window in particular.
+
+### Still open
+
+- The upsert in `record_energy_heating_observations` rewrites unchanged rows.
+  Skipping them would stop the scatter at its source, but the rows it returns
+  feed later steps, so it needs its own change and test.
+- The probe table's rows are about 2.9 kB each, so a ten-day window is about a
+  thousand pages however the rows are ordered. With the weather read fixed this
+  is the largest remaining uncached cost.
+
+### Care with the test database
+
+The instance has 1 GB of memory. On 1 December a single diagnostic statement
+that compared the old and new text of all three reads over four windows at once
+made the database unresponsive. Run such comparisons one window and one
+function at a time.

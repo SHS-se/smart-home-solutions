@@ -37,11 +37,10 @@ the room it blames. "A connected room has no supported thermal response or
 bounded initial state" became "<room>: no temperature forecast in this plan,
 because <connected room>, which it is connected to, could not be modelled."
 
-Open, 1 December 2026: the room that could not be modelled in that plan failed
-because `get_energy_room_thermal_interval_capture` was cancelled by the
-statement timeout during capture. Its cost has not been measured yet; do not
-change the read, its chunk length or its indexes without a query plan from the
-database that shows where the time goes.
+Measured, 1 December 2026: the room that could not be modelled in that plan
+failed because `get_energy_room_thermal_interval_capture` was cancelled by the
+8 s statement limit during capture. Where the time goes, and the change made, are in
+[the replan timeout audit](replan-timeout-audit.md#room-history-window-reads--1-december-2026).
 
 User requirement, 28 November 2026: repair the room diagnostic charts, command
 qualification, forecast accuracy and missing-weather handling without changing
