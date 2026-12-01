@@ -945,6 +945,18 @@ the first rules never called stuck, checked against them), and a room sent
 again once when the rules change. The app's 1,952 core tests and 228 app
 tests pass. The replay inputs stay outside this repository.
 
+**The battery change (checked on the owner's question, same day).** The
+battery was changed on 12 November at 20:56 UTC; the first readings were
+24.5 to 25.1 °C, warm from a hand, and fell to the room's 19 °C within 40
+minutes. Home Assistant restarted several times while the probe was dead and
+showed the same value again each time, which does not end a run. Replayed on
+the hourly statistics, with the offset learned from before 13 September:
+the hour of the change (mostly the stopped value, then four warm minutes)
+gave no reading, because the two disagreed by 2.6 °C; from the next hour the
+room's value was the probe's own again, 0.4 °C above the smoke alarm in that
+first hour while it settled and within 0.15 after. A synthetic test of the
+same now runs with the app's tests.
+
 **To check after the owner deploys.** The room's history from 13 September
 is sent again; the room's Model tab should then show no unmoving hours for
 that stretch, and 5 to 10 November should be the second sensor with an
