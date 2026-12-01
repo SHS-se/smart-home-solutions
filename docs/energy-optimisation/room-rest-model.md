@@ -129,7 +129,8 @@ candidate replacement once several rooms have fits.
 - Hourly midpoint equations instead of exact interval-mean kernels. On the
   synthetic plants this biases the return rate and lift by up to about 10–15 %.
 - Heater lift is constant. Heat pumps whose output per kWh varies with outdoor
-  temperature are not yet represented.
+  temperature are not yet represented; see
+  [air-to-air heat pumps in the room model](room-heat-pump-model.md).
 - The sun reaches the room at once. Sun that first warms a floor or wall and
   the air later is not represented.
 - One delay per room.
@@ -1043,6 +1044,22 @@ rewritten is not known. Scored on 24 to 30 November:
 - Over the rooms whose heaters ran the model is 6 % under in total, with
   per-room errors adding up to 17 %. The bedroom with the broken-down fit is
   still a third over and the guest room a quarter under.
+
+**Why that bedroom's fit has broken down (owner's question, 1 December).** It
+is the thermometer exchange. The room's stored history is the present
+thermometer's own history from the beginning, and until 10:00 local time on
+9 November that thermometer was outdoors: the room "measured" −13 °C in
+February and 2 to 10 °C through October. This is step 1 of the acceptance test
+under "A moved or replaced thermometer" in room sensor inputs: the app's first
+list for the room starts the present thermometer from the beginning, and
+steps 2 and 3, giving the room its earlier thermometer until the move, have
+not been done yet. Fitted on that history the room cools toward 0 °C with a
+half-life of 135 hours, its heater would lift it 130 °C at full power, and the
+fit explains 2 % of the hourly changes with a residual of 0.58 °C per hour,
+three times other rooms'. Fitted on the 22 days since the move alone it is an
+ordinary room: rest 19 °C, half-life 9 hours, 0.87 °C per kWh, 9 °C at full
+power, day-ahead error 0.28 against 0.54, and 13 % under the meter over 24 to
+30 November.
 
 ## Handover, 30 November 2026
 
