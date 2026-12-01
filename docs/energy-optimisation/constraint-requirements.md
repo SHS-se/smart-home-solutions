@@ -1,5 +1,48 @@
 # Requirements for planner and controller constraints
 
+User requirement, 1 December 2026: **planning must not fail because of an
+arbitrary logical error.** This restates the 17 September and 15 October
+requirements below after they were broken again, and it now leads `AGENTS.md`
+as [A rule of ours never fails a plan](../../AGENTS.md#a-rule-of-ours-never-fails-a-plan).
+Leaving a device out is for a device that cannot be planned at all. It is never
+the response to one of our own checks failing: the planner plans from the
+nearest value the check allows, bounded so the device is not overstated, and
+says so in a note that names the device.
+
+What broke it. A learned pool source is fitted so that steady heat stays
+positive at the highest draw in its fitting window. Recovery speeds cannot be
+told apart on ordinary data, so the fit takes the slowest one that rule allows,
+which puts steady heat at zero exactly at that draw. The plan then used a
+slightly higher draw (the heater's power setting had been raised and not yet
+measured, so the greatest recorded draw stood in for it). Publication checked
+the same rule at the planned draw, threw, and the pool was left out of all 288
+quarters with "Pool rescheduling failed". The same throw blanked the savings
+estimate, which publishes the pool the same way.
+
+Decision, 1 December 2026: publication applies the fit's own rule at the planned
+draw instead of rejecting the model. A source planned above the draw it covers
+uses the slowest recovery that still leaves steady heat at that draw; the
+measured loss per kWh is unchanged. This is the most cautious source the model
+supports there, because any slower recovery has no steady heat to plan with. A
+source within its range is published exactly as fitted, so no other home's plan
+changes. The plan carries the visible note `pool_source_range` with both draws.
+`plannedSource` in `planner/pool-physics.ts` owns this;
+`pool-source-range.test.ts` holds it, including a plan through the native solver.
+This is a publication rule, not a change to the fitted model or its shape. That
+the fit cannot identify the recovery speed, and sits on its own limit, is a
+separate model question and is not addressed here.
+
+Also decided, 1 December 2026: a planning note names the room it is about and
+the room it blames. "A connected room has no supported thermal response or
+bounded initial state" became "<room>: no temperature forecast in this plan,
+because <connected room>, which it is connected to, could not be modelled."
+
+Open, 1 December 2026: the room that could not be modelled in that plan failed
+because `get_energy_room_thermal_interval_capture` was cancelled by the
+statement timeout during capture. Its cost has not been measured yet; do not
+change the read, its chunk length or its indexes without a query plan from the
+database that shows where the time goes.
+
 User requirement, 28 November 2026: repair the room diagnostic charts, command
 qualification, forecast accuracy and missing-weather handling without changing
 physical fitting mathematics. Descriptive run points and their existing robust

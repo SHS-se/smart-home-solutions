@@ -90,3 +90,13 @@ model migration makes the next normal background refresh refit each pool; no
 home-specific coefficients are seeded. HA beta `0.9.0-beta.121` supplies the new
 current-quarter interval evidence. Its change is telemetry only and does not
 alter controller writes or handover behaviour.
+
+## Planning above the draw the source covers — 1 December 2026
+
+The fit keeps steady heat positive at the highest draw it saw and takes the
+slowest recovery that allows it. A plan can need a higher draw: a raised power
+setting, or the greatest recorded draw standing in for a setting not yet
+measured. Publication then applies the same rule at the planned draw, so the
+pool is planned with the slowest recovery that draw allows and the plan says so
+(`pool_source_range`). It is never a reason to leave the pool out. See the
+1 December 2026 entry in [the constraint requirements](constraint-requirements.md).

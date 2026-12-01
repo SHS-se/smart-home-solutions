@@ -13,6 +13,32 @@ impossible to perform its function, such as the database being unavailable.
 
 A general preference for failing fast does not apply to these two paths.
 
+## A rule of ours never fails a plan
+
+User requirement, restated 1 December 2026 after a learned pool model failed a
+consistency check and the pool was left out of every quarter of the plan:
+**planning must not fail because of an arbitrary logical error.** This applies
+to every change, not only planner changes.
+
+Leaving a device out is the last resort, for a device that cannot be planned at
+all: its rows cannot be read, or nothing has ever been measured for it. It is
+never the response to a check of our own failing.
+
+- A value that breaks a rule we wrote (a learned model used outside the range it
+  was fitted on, a figure that fails a consistency or validity test, a threshold,
+  an ordering) must not throw on the planning or execution path, and must not
+  take a device, room or service out of the plan. Plan from the nearest value
+  the rule allows, bounded so the device is not overstated, and show a warning
+  that names the device and says what was assumed.
+- Before adding or keeping a `throw`, a rejection or a schema refinement that
+  planning can reach, name what the planner does instead when it trips. "The
+  device is left out" is not an answer for a device that has usable data.
+- Do not invent or restore validity constraints, including prediction bounds,
+  statistical-confidence gates and source-timestamp event ordering, unless the
+  user explicitly requires them. Every validity constraint must name the user
+  requirement it implements; see
+  [the constraint requirements](docs/energy-optimisation/constraint-requirements.md).
+
 ## Late and missing data
 
 Late data is normal, not an error. The Home Assistant integration uploads on its
@@ -134,8 +160,9 @@ A failing accepted contract is not permission to rewrite its expectation,
 widen its tolerance, alter the historical-contract runner or skip its CI gate.
 Identify the explicit user-authorized requirement change before changing one.
 
-Do not invent or restore arbitrary validity constraints, including prediction
-bounds or source-timestamp event ordering, unless the user explicitly requires them.
+[A rule of ours never fails a plan](#a-rule-of-ours-never-fails-a-plan), at the top
+of this file, governs every planner change: no invented validity constraints, and
+no check that takes a device out of a plan.
 
 Whenever the planner model version or generated plan output changes, run
 `deno task generate:ha-contract-fixture` and include any resulting changes to
@@ -184,6 +211,9 @@ the map or provide a competing editor.
 
 Do not put informational notes in banners at the top of a page. Put a note beside
 what it describes, or behind a control in the status row.
+
+A planning note names the room or device it is about, and any other room or
+device it blames, by the name the user gave it. "A connected room" is not a name.
 
 Savings copy says "estimate", never "up to" or a similar hedge. Mark a modelled
 figure as an estimate once, such as in its section heading, and leave rows and
