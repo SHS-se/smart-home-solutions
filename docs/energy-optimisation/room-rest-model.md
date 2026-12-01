@@ -144,8 +144,32 @@ background, so no later step has a term to drop. A test steps the planner's own
 `roomTransition`/`stepRoom` against the model and requires agreement to 1e-9,
 with and without a delay. No Rust change is needed.
 
-Not yet decided: the forecast of connected-room temperatures over the planning
-horizon. The first candidate is each neighbour's recent time-of-day profile.
+**Connected-room temperatures over the plan (owner, 1 December 2026).** "The
+outdoor temperature forecast should have more bearing on the predicted
+temperature rather than just taking the past 7 days. We should be looking for
+reference indoor temperatures that were there in the past during similar
+times to the outdoor temperature in the forecast."
+
+Checked the same day on the owner's home, October and November, a forecast
+every 6 hours for the next 24 hours, each made only from the hours before it,
+with the measured outdoor temperature standing in for its forecast. Mean
+error in °C for each connected room:
+
+| Method | Heated rooms (6) | Two rooms beside the heated pool |
+|---|---|---|
+| Hold the present temperature | 0.59 to 1.07 | 0.28 and 0.37 |
+| The last 7 days' mean for the hour | 0.43 to 0.79 | 0.43 and 0.79 |
+| Past hours at the same time of day (±1 hour) and a similar outdoor temperature (within 1.5 °C, widened to 3 and 6 when fewer than five), last 30 days, their median | 0.40 to 0.79 | 0.52 and 0.88 |
+| The same, plus the room's present difference from it, fading with a 6-hour half-life | 0.35 to 0.70, best in every heated room | 0.43 and 0.67 |
+
+So the reference hours matched on outdoor temperature beat the 7-day profile,
+and carrying today's difference forward for a few hours improves them in
+every heated room. Rooms whose temperature follows something other than the
+weather and the clock, here the heated pool, are best held. Proposed, for the
+owner to confirm: the matched reference with the fading difference, and for
+each connected room whichever of that and holding forecast its own last 14
+days better, chosen when its model is refitted. No room is singled out by
+configuration.
 
 ## What the UI shows
 
