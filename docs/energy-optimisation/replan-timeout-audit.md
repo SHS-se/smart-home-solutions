@@ -370,5 +370,7 @@ counts above then, for the newest window in particular.
 
 The instance has 1 GB of memory. On 1 December a single diagnostic statement
 that compared the old and new text of all three reads over four windows at once
-made the database unresponsive. Run such comparisons one window and one
-function at a time.
+made the database unresponsive. It did not recover by itself or after a
+fast database reboot; the project had to be restarted, and the test site was
+down for about half an hour. Run such comparisons one window and one function
+at a time, and run nothing else while one is still running.

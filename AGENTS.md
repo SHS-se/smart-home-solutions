@@ -227,7 +227,7 @@ shared CPU and a slow disk (an uncached page costs about 2 to 4 ms, measured
 that day). API calls are cancelled after 8 s unless the function sets its own
 `statement_timeout`. The same instance serves the test site, so a query that
 exhausts it takes the site down; one diagnostic statement did exactly that on
-1 December. Do not assume production is larger without checking.
+1 December, and only a full project restart brought it back. Do not assume production is larger without checking.
 
 - Design every read for a cold cache. Count the pages it touches, not only its
   warm time: a few thousand uncached pages is already the 8 s limit.
