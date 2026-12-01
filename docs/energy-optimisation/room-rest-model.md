@@ -186,6 +186,76 @@ has. In the owner's heated rooms that change is small, about 0.1 to 0.2 °C
 per °C outdoors (the kitchen's mean is 19.9 °C at 0 to 5 °C outdoors and 18.0
 below −10 °C).
 
+**Built, not yet read by planning (1 December 2026, late evening).**
+`connected.ts`, with `connected.test.ts` on synthetic rooms. Planning does not
+call it; that is stage 3. As built, the same for every room:
+
+- *The table* (`connectedRoomReference`). For each hour of the day (UTC) and
+  each 1.5 °C of outdoor temperature in the range the history covers: the
+  median room temperature of the past hours within one hour of that time of
+  day and 1.5 °C of that outdoor temperature, widened to 3 and then 6 °C when
+  fewer than five hours match, a past hour counting half as much for every 45
+  days of age (the room model's own half-life). Stored in tenths of a degree.
+- *Over a plan* (`forecastConnectedRoom`). The table is read between its two
+  nearest outdoor steps and its two nearest hours of the day, and the room's
+  present difference from it is added, halving every 6 hours. Nothing is
+  searched or fitted at planning time.
+- *Reference or hold.* When the table is made, a second table is made without
+  the room's last 14 days, and over those days a forecast is made every 6
+  hours for the next 24, with the measured outdoor temperature standing in for
+  its forecast. The room is forecast from its reference where that was closer
+  than holding the present temperature, and held otherwise. A room with less
+  than 28 days of history is compared over half of what it has; a room with
+  under two days is held, because nothing has tested its table.
+- *Colder than the history.* Below the coldest step that has a reference, the
+  forecast continues along the room's change per °C outdoors, measured as a
+  weighted straight line through its hours within 6 °C of its coldest at that
+  time of day, and never taken as negative, so it is never warmer than the
+  coldest reference. The forecast reports that it did so and the coldest
+  outdoor temperature in the room's history, for the plan's note; the note's
+  wording, naming the room, belongs to stage 3.
+- *The cold end of the table.* Found by the synthetic test, not planned: a
+  step at the cold end is matched mostly by hours milder than it, so its
+  median was too warm. Within 6 °C of the coldest hour the median is therefore
+  moved to its step along the same change per °C. Warmer than the history the
+  warmest reference is used as it is.
+- *Missing readings* never fail a forecast: without the room's present
+  temperature the reference stands alone; without a table, or with no outdoor
+  temperature at all, the present temperature is held; an interval without an
+  outdoor forecast takes the nearest one before it; a room about which
+  nothing is known returns no value, for the caller to handle as it does a
+  room without a thermometer.
+
+Checked on the owner's home the same evening, on every heated room and the
+connected rooms without a heater; the figures stay outside this repository.
+The reference was closer than holding in every room whose temperature follows
+the weather and the clock, by a clear margin in winter and a smaller one in
+autumn, and holding was chosen for the heated pool's room and the rooms that
+draw their heat from it, as the first check expected. The half-life made
+almost no difference from 15 days to none, so it stays at the model's 45.
+
+Cost, on the synthetic 410-day room of the test: the table is under 3 kB as
+JSON, it is made in about 14 ms with its comparison (two tables and 52
+forecasts) on a development VM, and a 72-hour plan of quarters is 288 look-ups
+in about a hundredth of a millisecond. It reads no
+pages of its own: its input is the stored hourly history the room's fit
+already reads. Hosted CPU is not measured, because nothing hosted calls it
+yet; that belongs with stage 3's first build.
+
+Limits, for the owner to know:
+
+- Time of day is UTC, so the household's routine moves by an hour against the
+  table when daylight saving changes; the window of one hour either side
+  covers it.
+- A room that is held has a table too, used only when the room has no present
+  reading. Where a room's surroundings have changed since its cold hours were
+  recorded, that table is poor and its change per °C at the cold end can come
+  out far above anything a room does. No bound has been put on it: a bound
+  would be a rule of ours, and the owner has not asked for one. Open: whether
+  a held room with no present reading should keep its last reading instead.
+- In a season that is turning the reference is weaker than in settled
+  weather; the choice between it and holding is made again at every refit.
+
 ## What the UI shows
 
 Owner, 29 November 2026: plain figures such as "0.89 °C per kWh" are
@@ -1141,6 +1211,91 @@ ordinary room: rest 19 °C, half-life 9 hours, 0.87 °C per kWh, 9 °C at full
 power, day-ahead error 0.28 against 0.54, and 13 % under the meter over 24 to
 30 November.
 
+## Checked on rolling weeks (1 December 2026, late evening)
+
+Asked by the owner: why the rooms with resistive heaters come out under the
+meter in the latest week, judged on several held-out weeks and not on one,
+with the evidence for each suspect shown before the model's shape is changed.
+The suspects named: the recency weighting across the season change, the heater
+delay, the unobserved loss, the sun terms and the down-weighting. The figures,
+per room and in total, were reported to the owner and stay outside this
+repository; this section records the method and what was decided.
+
+**Method.** 54 weeks ending at local midnight. For each week every room is
+fitted on all its hours before the week and scored on the week's seven days
+exactly as the Model tab's check does: electricity on the days the heater ran,
+and the day-ahead forecast against "unchanged". The rooms with resistive
+heaters that heat regularly are also taken together, by season. Every variant
+below was run over the same weeks.
+
+**What was found.**
+
+1. *There is no standing under-estimate.* Over the heating weeks the regularly
+   heated resistive rooms are slightly over in total, not under. The latest
+   week is inside the ordinary week-to-week spread, for the rooms together and
+   for each room: the room furthest under that week was as far over the week
+   before. A room's error in one week is not a property of the room.
+2. *The sign follows the weather turning.* A week colder than the weeks before
+   it comes out under and a milder one over. The latest week was the coldest
+   of the autumn. This is the spring over-estimate of "Season changes" seen
+   from the other side, and the review's "follows the house more than it
+   explains it".
+3. *None of the named suspects is the cause.* A shorter or longer half-life,
+   every hour counted equally, no heater delay, no fixed term, no sun, no
+   down-weighting, and fitting on sums of the hourly equations over 6 and 24
+   hours were each scored. A longer memory removes the latest week's error and
+   puts the whole autumn well over. Nothing else moves the latest week by
+   more than a few points, and each part the review of 30 November kept still
+   earns its place.
+4. *The latest week was heated differently.* It followed the return of
+   heating to the owner's own control: longer runs from deeper setbacks, at
+   about the same daily mean temperatures. Hour by hour the model's miss has
+   the signature of the review's item 3, larger with long runs: the room warms
+   less than the model says in the first hour of a run, more in the second,
+   cools faster for a few hours after the heater stops and a little slower
+   through the night.
+
+**Three shapes tested offline; none is kept.**
+
+- *Surroundings that follow the weather slowly:* the unmeasured place takes a
+  share of the outdoor temperature averaged over the last day. It removes
+  about half of the spring over-estimate and improves the spring forecast; in
+  winter, autumn and the latest week it changes little. It is the only variant
+  that improves a season and harms none. **Open for the owner:** whether to
+  build it before spring, where its gain is. It does not explain the latest
+  week.
+- *A second heat store* that follows the room's own temperature over hours to
+  days. The fit gives it nothing in all but one room.
+- *A quick part of the heater's effect* that fades when the heater stops. It
+  improves the day-ahead forecast, but the fit gives it to two rooms only and
+  the electricity gets worse in winter. It does not win on both scores.
+
+**The three rooms singled out.**
+
+- *The room furthest under.* Its weekly error over the year is about twice the
+  other regularly heated rooms'. Across its weekly refits its heater figure
+  and above all its return rate vary several-fold. What the electricity
+  depends on is the ratio of the two, and this room's hours do not pin it
+  down. Nothing tested narrows it.
+- *The bathroom that was over.* Inside its ordinary spread. Its hours left out
+  as unmoving are the known stop outside the heating season.
+- *The barely heated room far over.* A few kWh on a few kWh. About half of it
+  is the sparse-heating default: the hours this heater ran are mostly last
+  winter's and have faded with the 45-day half-life, while the default's three
+  hours have not, so the default holds the heater figure well below what its
+  measured hours alone say. The rest is warmth the model cannot see, from the
+  room beside it and from cooking, priced as electricity. Letting the default
+  fade as the measured hours do was tried: it helps this room and one other
+  and makes two other barely heated rooms far worse, because their measured
+  heater figures are implausibly low (a neighbour's heat pump warms them while
+  their own heater runs) and the default is what keeps them sensible. The
+  default stays as it is.
+
+**Decision.** Nothing in the model's shape or its fitting is changed by this
+check. The latest week's under-estimate is one cold week under a new way of
+heating, not a fault that one of the model's parts explains, and the changes
+that would hide it cost more elsewhere.
+
 ## Switching planning to this model (stage 3, approved 1 December 2026)
 
 The owner approved the switch on 1 December, to be built in a new session,
@@ -1239,6 +1394,36 @@ and scored on 24 to 30 November:
   and the kitchen more than double on very little electricity. The day-ahead
   forecast beats "unchanged" in every room but the office, which is barely
   heated.
+
+**Late evening, 1 December.** Where this differs from "Evening" above, this
+stands.
+
+- The model is unchanged. "Checked on rolling weeks" has what was found and
+  decided. One question is open for the owner there: surroundings that follow
+  the last day's outdoor temperature.
+- The connected-room forecast of "Planner use" is built and tested
+  (`connected.ts`); planning does not call it yet. Its limits are listed with
+  it, one of them a question for the owner.
+- The bedroom whose thermometer was exchanged. Its re-sent history had reached
+  the website, but most of it was still waiting to be reduced into the stored
+  hours, because that happens only when a room is viewed or exported; this
+  evening's export did it, and the months that were missing are there. The
+  change to the present thermometer has still not reached the website:
+  compared hour by hour with Home Assistant's statistics for both
+  thermometers, the stored history is the earlier thermometer throughout,
+  today included, and no exchange is listed for the room. So the room is still
+  set to its earlier thermometer in the app, and the second half of step 2 of
+  the acceptance test in [room sensor inputs](room-sensor-inputs.md) remains
+  with the owner: choose the present thermometer again with "in this room
+  since" at the time of the move. Refitted as it stands the room is ordinary.
+- Several rooms with further thermometers also had months waiting to be
+  reduced. Until stage 3 gives the stored history its own trigger, a re-sent
+  history is only as current as the last view or export of that room.
+- To repeat the check: the browser session used here could not hand a
+  download to the analysis, so the evaluation was run inside the signed-in
+  page from a bundle of this code, as on 29 November.
+  `scripts/room-rest-evaluate.ts --connected` prints the connected-room
+  comparison from an export.
 
 ## Handover, 30 November 2026
 
@@ -1342,7 +1527,8 @@ save on a second click.
 | 2. Fit from room history and show plain figures and the held-out temperature and electricity check on the Model tab | Implemented 29 November 2026 over the last 90 days; the whole-history hourly archive and the heater's configured running power are not yet used. Not accepted: on the first deployment's check the model was clearly better than assuming no change in only a minority of the owner's rooms, so the model itself needs work before stage 3 |
 | 2b. Stored hourly archive with irradiance, so the model reads the whole history with a 45-day half-life and the Model tab and export stop re-reading raw history | Implemented 29 November 2026. New or corrected days are added when a room is viewed or exported; nothing keeps a room current that nobody views, which stage 3 needs |
 | 2c. [Backup thermometer and humidity](room-sensor-inputs.md) in the SHS app and their use by the model | Decided 29 November 2026; not built |
-| 3. Planning reads this model | Approved 1 December 2026, to be built next; see "Switching planning to this model" |
+| 3. Planning reads this model | Approved 1 December 2026, to be built after the model's accuracy (owner, 1 December, evening); see "Switching planning to this model" |
+| 3a. A connected room's temperature over a plan (`connected.ts`) | Built and tested 1 December 2026; planning does not call it yet; see "Planner use" |
 | 4. Acceptance on real days; owner decides on Controlling | Not started |
 | 5. Remove the superseded learner and search | Not started. Its room fits are switched off for every home from 1 December 2026 (below) |
 
