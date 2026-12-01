@@ -39,7 +39,8 @@ because <connected room>, which it is connected to, could not be modelled."
 
 Measured, 1 December 2026: the room that could not be modelled in that plan
 failed because `get_energy_room_thermal_interval_capture` was cancelled by the
-8 s statement limit during capture. Where the time goes, and the change made, are in
+8 s statement limit during capture, at the same point of the daily plan on 29 and
+30 November. Where the time goes, and the change made, are in
 [the replan timeout audit](replan-timeout-audit.md#room-history-window-reads--1-december-2026).
 
 User requirement, 28 November 2026: repair the room diagnostic charts, command

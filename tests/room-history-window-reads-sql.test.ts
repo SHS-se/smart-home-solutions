@@ -80,6 +80,6 @@ Deno.test("room history reads stop at the end of their window and return the sam
       "SELECT proconfig FROM pg_proc WHERE proname='get_energy_room_thermal_interval_capture'")).rows[0].proconfig;
     assert(settings.includes("statement_timeout=20s") && settings.includes("work_mem=32MB") && settings.includes("jit=off"), settings.join(","));
     assertEquals((await db.query<{ reloptions: string[] }>(
-      "SELECT reloptions FROM pg_class WHERE relname='energy_heating_observations'")).rows[0].reloptions, ["autovacuum_vacuum_scale_factor=0.02"]);
+      "SELECT reloptions FROM pg_class WHERE relname='energy_heating_observations'")).rows[0].reloptions, ["autovacuum_vacuum_scale_factor=0.02", "autovacuum_vacuum_insert_scale_factor=0.01"]);
   } finally { await db.close(); }
 });

@@ -1,36 +1,47 @@
--- A room's native history is read in windows of up to ten days. Three reads
--- stopped at the end of the window only through start_ts + duration <= p_to,
--- which no index can use, so each one walked from the start of its window to
--- the newest row stored for the home. Measured on the test database on
--- 1 December 2026 for a room that only observes (no heater of its own): one
--- ten-day window touched about 50,000 buffers to return 960 rows, nine in ten
--- of them in the household weather read, and its first uncached run took 7.5 s
--- against the 8 s API statement limit. That is the read that was cancelled
--- while a plan was captured, which left the room and the rooms connected to it
--- without a forecast.
+-- Why plans lose the pool room. The Postgres log shows the same cancelled
+-- statement at the same point of the daily plan on 29 and 30 November 2026
+-- (12:20:00 and 12:20:06 UTC): get_energy_room_thermal_interval_capture for the
+-- pool room, inside energy_observed_room_thermal_intervals, stopped by the 8 s
+-- limit API calls inherit from the authenticator role. The plan's own log puts
+-- it in the pool room's first source read (started 12:19:57.8). The pool room
+-- has no heater of its own, and the other rooms connected to it lose their
+-- forecast with it. Because the read never finished, nothing was cached for the
+-- next plan, so every plan started the same cold read again.
 --
--- 1. Give all three reads the plain upper bound. Results are unchanged: both
---    tables only hold 900 s and 3600 s intervals (CHECK constraints). Buffers
---    touched by the weather read alone, before and after, same windows:
---    two months back 69,141 -> 3,275; one month back 43,557 -> 13,964; the
---    newest window 15,787 -> 12,465.
--- 2. The weather read needs two numbers per stored row but fetched every
---    room's whole row, and re-sent history has left the rows of one window
---    spread over more than half of the table's pages. Carry what it needs in
---    the (home_id,start_ts) index so settled history is answered from the
---    index. The index replaces energy_heating_observations_retention, which
---    has the same key, so uploads maintain no additional index.
--- 3. An index answers alone only for pages the visibility map marks settled,
---    and the default vacuum threshold (a fifth of the table rewritten) leaves
---    the map stale for long after a burst of re-sent history. Vacuum this
---    table after about one row in fifty has been rewritten instead.
--- 4. Let the capture finish on a cold cache rather than lose the room: 20 s
---    instead of the 8 s role default, inside the 30 s edge network deadline
---    and the 60 s step lease. PostgREST hoists the function setting. The
---    existing work_mem and jit settings are kept.
+-- Measured on the test database on 1 December 2026 (read only):
+-- * One ten-day window for that room touched about 50,000 buffers to return
+--   960 rows. Warm it took 0.45 s; its first uncached run took 7.5 s.
+-- * Nine in ten of those buffers were the household weather read. Its only
+--   end bound was start_ts + duration <= p_to, which no index can use, so it
+--   read every row from the start of the window to the newest one stored. The
+--   heated-room read and the shared probe read have the same open end, and the
+--   heated-room read is also in the log as cancelled during room learning.
+-- * Re-sent history is rewritten even when nothing changed: 1.15 million
+--   updates against 9,000 inserted rows. The rows of one ten-day window sit on
+--   6,042 of the table's 10,275 pages, and only 82 pages were marked settled,
+--   so no read could be answered from an index alone.
 --
--- Function bodies below are the deployed ones (md5 checked against the test
--- database) with only the bound added.
+-- Changes:
+-- 1. All three history reads also stop on start_ts < p_to. Rows are unchanged:
+--    both tables hold only 900 s and 3600 s intervals (CHECK constraints). The
+--    weather read alone, same windows: two months back 69,141 -> 3,275
+--    buffers; one month back 43,557 -> 13,964; the newest 15,787 -> 12,465.
+-- 2. The upload leaves a re-sent row alone when its values do not change. It
+--    still reports it as accepted, because the app compares the accepted count
+--    with what it sent.
+-- 3. The (home_id,start_ts) index carries the four columns the weather read
+--    uses, so settled history is answered from the index. It replaces the
+--    retention index with the same key, so uploads maintain no extra index.
+-- 4. Vacuum this table after one row in fifty changes, and after new rows
+--    reach one in a hundred, so settled pages are marked soon. The current
+--    backlog of dead rows starts one throttled autovacuum after this runs.
+-- 5. The capture RPC may take 20 s instead of 8 s (hoisted by PostgREST), so a
+--    first read on a cold cache finishes and is cached instead of failing at
+--    the same point every day. That stays inside the 30 s edge network deadline
+--    and the 60 s step lease.
+--
+-- Function bodies are the deployed ones (md5 checked against the test database
+-- on 1 December 2026) with only the changes above.
 
 CREATE OR REPLACE FUNCTION private.energy_qualified_room_probe_vectors(
  p_customer_id uuid,p_home_id uuid,p_from timestamptz,p_to timestamptz,p_include_probe_evidence boolean)
@@ -251,11 +262,121 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path=pg_catalog,public,private A
    AND NOT EXISTS(SELECT FROM coarse c WHERE c.start_ts=date_trunc('hour',r.start_ts)) ORDER BY start_ts;
 $$;
 
+CREATE OR REPLACE FUNCTION public.record_energy_heating_observations(p_home_id uuid,p_customer_id uuid,p_rows jsonb)
+RETURNS jsonb LANGUAGE plpgsql SECURITY DEFINER SET search_path=public,private SET jit='off' AS $$
+DECLARE accepted jsonb;
+BEGIN
+ -- Qualify and gate before either the thermal or electrical retraction path.
+ p_rows:=private.gate_heating_counter_processing(p_home_id,p_customer_id,p_rows);
+ IF EXISTS (SELECT FROM jsonb_array_elements(p_rows) r
+   WHERE jsonb_array_length(r->'invalidated_device_keys')>0) THEN
+ PERFORM private.retract_weather_heating_meter(p_home_id,p_customer_id,p_rows);
+ -- An explicit counter retraction invalidates overlapping finer/coarser records
+ -- from that same physical source. Missing raw history alone never retracts data.
+ WITH incoming AS MATERIALIZED (
+   SELECT * FROM jsonb_to_recordset(p_rows) AS r(room_key text,source_key text,device_statistics jsonb,
+     start timestamptz,duration_s integer,invalidated_device_keys text[],device_energy_kwh jsonb)
+ ), retractions AS (
+   SELECT n.home_id,n.room_key,n.source_revision,n.start_ts,n.duration_s,
+     array_agg(DISTINCT k.device_key) AS invalidated_device_keys
+   FROM energy_heating_observations n
+   JOIN incoming r
+     ON n.room_key=r.room_key AND n.source_key=r.source_key AND n.device_statistics=r.device_statistics
+       -- Stored native intervals are at most one hour. Seek only possible
+       -- overlaps instead of scanning this room's entire retained history.
+       AND n.start_ts>r.start-interval '1 hour'
+       AND n.start_ts<r.start+make_interval(secs=>r.duration_s)
+       AND n.start_ts+make_interval(secs=>n.duration_s)>r.start
+   CROSS JOIN LATERAL unnest(r.invalidated_device_keys) k(device_key)
+   WHERE n.home_id=p_home_id AND n.customer_id=p_customer_id
+     -- A valid replacement at this exact native interval survives. Let its
+     -- UPSERT compare the final value once; clearing then restoring it would
+     -- falsely advance the evidence clock on every identical replay.
+     AND NOT EXISTS (
+       SELECT FROM incoming measured WHERE measured.room_key=n.room_key
+         AND measured.source_key=n.source_key AND measured.device_statistics=n.device_statistics
+         AND measured.start=n.start_ts AND measured.duration_s=n.duration_s
+         AND jsonb_typeof(measured.device_energy_kwh->k.device_key)='number'
+     )
+   GROUP BY n.home_id,n.room_key,n.source_revision,n.start_ts,n.duration_s
+ )
+ UPDATE energy_heating_observations n SET device_energy_kwh=n.device_energy_kwh-r.invalidated_device_keys
+ FROM retractions r WHERE (n.home_id,n.room_key,n.source_revision,n.start_ts,n.duration_s)
+   =(r.home_id,r.room_key,r.source_revision,r.start_ts,r.duration_s);
+ END IF;
+ -- Home Assistant re-sends recent history on every upload. Rewriting a row whose
+ -- values do not change leaves a dead row version behind each time: about 1.15
+ -- million rewrites against 9,000 new rows on the test home by 1 December 2026.
+ -- That scattered each window's rows over most of the table and kept vacuum
+ -- from ever marking pages settled, so history reads could not use an index
+ -- alone. An unchanged row is now left as it is. It still counts as accepted:
+ -- the app compares the accepted count with what it sent.
+ WITH eligible AS MATERIALIZED (
+  SELECT r.room_key,md5(jsonb_build_array(r.source_key,r.device_statistics)::text) AS source_revision,
+   r.source_key,r.device_statistics,r.start,r.duration_s,r.source,r.room_temperature_c,
+   r.outdoor_temperature_c,r.house_temperature_c,r.solar_w_per_m2,
+   -- The producer has already cleaned this resolution. A retraction may
+   -- refer to a different resolution, whose older overlaps were removed
+   -- above. Null still supplies no replacement for a withdrawn measurement.
+   jsonb_strip_nulls(r.device_energy_kwh) AS device_energy_kwh,
+   -- Preserve old attribution only for the blocked counter keys; an admitted
+   -- counter's complete attribution map can legitimately remove its limit.
+   coalesce((SELECT jsonb_object_agg(e.key,e.value) FROM jsonb_each(coalesce(existing.heater_energy_limits_w,'{}'::jsonb)) e
+     WHERE e.key=ANY(coalesce(r.protected_device_keys,ARRAY[]::text[]))),'{}'::jsonb)
+     ||coalesce(r.heater_energy_limits_w,'{}'::jsonb) AS heater_energy_limits_w,r.cooling
+ FROM jsonb_to_recordset(p_rows) AS r(room_key text,source_key text,device_statistics jsonb,
+   start timestamptz,duration_s integer,source text,room_temperature_c double precision,
+   outdoor_temperature_c double precision,house_temperature_c double precision,solar_w_per_m2 double precision,
+   device_energy_kwh jsonb,heater_energy_limits_w jsonb,cooling boolean,invalidated_device_keys text[],protected_device_keys text[])
+ LEFT JOIN energy_heating_observations existing ON existing.home_id=p_home_id AND existing.room_key=r.room_key
+   AND existing.source_revision=md5(jsonb_build_array(r.source_key,r.device_statistics)::text)
+   AND existing.start_ts=r.start AND existing.duration_s=r.duration_s
+ JOIN private.energy_heating_observation_sources(p_home_id) s ON s.room_key=r.room_key
+   -- Accept current-source raw captures even where a reviewed historic source
+   -- owns learning. Their source identity stays intact and the learning read
+   -- excludes them; ordinary historical backfill must not retry them forever.
+   AND ((r.source_key=s.source_key AND r.device_statistics=s.device_statistics) OR
+     private.energy_heating_source_matches(p_home_id,r.room_key,r.source_key,r.device_statistics,
+       s.source_key,s.device_statistics,r.start,r.duration_s))
+ ), written AS (INSERT INTO energy_heating_observations AS prior (home_id,customer_id,room_key,source_revision,source_key,
+   device_statistics,start_ts,duration_s,source,room_temperature_c,outdoor_temperature_c,house_temperature_c,
+   solar_w_per_m2,device_energy_kwh,heater_energy_limits_w,cooling)
+ SELECT p_home_id,p_customer_id,room_key,source_revision,source_key,device_statistics,start,duration_s,source,
+   room_temperature_c,outdoor_temperature_c,house_temperature_c,solar_w_per_m2,device_energy_kwh,heater_energy_limits_w,cooling
+ FROM eligible
+ ON CONFLICT (home_id,room_key,source_revision,start_ts,duration_s) DO UPDATE SET
+   room_temperature_c=coalesce(EXCLUDED.room_temperature_c,prior.room_temperature_c),
+   outdoor_temperature_c=coalesce(EXCLUDED.outdoor_temperature_c,prior.outdoor_temperature_c),
+   house_temperature_c=coalesce(EXCLUDED.house_temperature_c,prior.house_temperature_c),
+   solar_w_per_m2=coalesce(EXCLUDED.solar_w_per_m2,prior.solar_w_per_m2),
+   -- Unavailable rereads preserve known measurements. Explicit cleaner
+   -- retractions above remove untrusted keys, including overlapping resolutions.
+   device_energy_kwh=prior.device_energy_kwh||EXCLUDED.device_energy_kwh,
+   -- This is the complete selected-source attribution map, not additive facts.
+   heater_energy_limits_w=EXCLUDED.heater_energy_limits_w,
+   cooling=coalesce(EXCLUDED.cooling,prior.cooling)
+ WHERE (coalesce(EXCLUDED.room_temperature_c,prior.room_temperature_c),coalesce(EXCLUDED.outdoor_temperature_c,prior.outdoor_temperature_c),
+     coalesce(EXCLUDED.house_temperature_c,prior.house_temperature_c),coalesce(EXCLUDED.solar_w_per_m2,prior.solar_w_per_m2),
+     prior.device_energy_kwh||EXCLUDED.device_energy_kwh,EXCLUDED.heater_energy_limits_w,coalesce(EXCLUDED.cooling,prior.cooling))
+   IS DISTINCT FROM (prior.room_temperature_c,prior.outdoor_temperature_c,prior.house_temperature_c,prior.solar_w_per_m2,
+     prior.device_energy_kwh,prior.heater_energy_limits_w,prior.cooling))
+ SELECT jsonb_build_object('accepted',coalesce(sum(n),0),'accepted_by_source',
+   coalesce(jsonb_agg(jsonb_build_object('room_key',room_key,'source_key',source_key,'accepted',n)),'[]'::jsonb))
+ INTO accepted FROM (SELECT room_key,source_key,count(*) AS n FROM eligible GROUP BY room_key,source_key) counts;
+ PERFORM private.prune_native_room_fit_history(p_home_id,now()-interval '400 days',false);
+ DELETE FROM private.energy_weather_heating_withdrawals WHERE ctid IN (
+   SELECT ctid FROM private.energy_weather_heating_withdrawals WHERE home_id=p_home_id
+     AND start_ts<now()-interval '400 days' ORDER BY start_ts LIMIT 1000 FOR UPDATE SKIP LOCKED);
+ RETURN accepted;
+END;
+$$;
+
 CREATE INDEX energy_heating_observations_home_time ON public.energy_heating_observations
  USING btree (home_id,start_ts) INCLUDE (customer_id,duration_s,outdoor_temperature_c,solar_w_per_m2);
 DROP INDEX IF EXISTS public.energy_heating_observations_retention;
 
-ALTER TABLE public.energy_heating_observations SET (autovacuum_vacuum_scale_factor=0.02);
+ALTER TABLE public.energy_heating_observations SET (autovacuum_vacuum_scale_factor=0.02,
+ autovacuum_vacuum_insert_scale_factor=0.01);
 
 ALTER FUNCTION public.get_energy_room_thermal_interval_capture(uuid,uuid,text,timestamptz,timestamptz)
  SET statement_timeout='20s';

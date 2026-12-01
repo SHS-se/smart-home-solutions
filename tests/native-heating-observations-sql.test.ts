@@ -1,5 +1,5 @@
 import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
-import { assertEquals, assertRejects } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 
 Deno.test("native heating storage preserves interval energy, source lineage and material evidence revisions", async () => {
   const db = new PGlite();
@@ -883,6 +883,10 @@ Deno.test("native heating storage preserves interval energy, source lineage and 
       RETURNS void LANGUAGE sql AS $$ SELECT $$`);
     await db.exec(await Deno.readTextFile("supabase/migrations/20261119130000_fence_heating_counter_processing.sql"));
     await db.exec(await Deno.readTextFile("supabase/migrations/20261123043000_bound_heating_history_ingestion.sql"));
+    // The upload as replaced on 1 December 2026. Every ingestion assertion below runs against it.
+    const replaced = await Deno.readTextFile("supabase/migrations/20261201130000_bound_room_history_window_reads.sql");
+    const uploadAt = replaced.indexOf("CREATE OR REPLACE FUNCTION public.record_energy_heating_observations(");
+    await db.exec(replaced.slice(uploadAt, replaced.indexOf("$$;", uploadAt) + 3));
     const writeSettings = (await db.query<{ settings: string[] }>(`SELECT proconfig AS settings FROM pg_proc WHERE oid IN (
       'record_energy_heating_observations(uuid,uuid,jsonb)'::regprocedure,
       'record_energy_heating_probe_observations(uuid,uuid,jsonb)'::regprocedure,
@@ -919,7 +923,19 @@ Deno.test("native heating storage preserves interval energy, source lineage and 
     const blockedStamp = (await rawEnergy()).changed;
     await write({ ...protectedRow, heater_energy_limits_w: {} });
     assertEquals((await rawEnergy()).changed, blockedStamp, "an identical blocked replay is not new learning evidence");
+    // Re-sent history must not leave a dead row version behind on every upload:
+    // that churn scattered each window's rows and kept history reads off the index.
+    const rowVersion = async () => (await db.query<{ version: string }>(`SELECT ctid::text||':'||xmin::text AS version
+      FROM energy_heating_observations WHERE home_id=$1 AND room_key='room' AND source_key=$2 AND start_ts=$3
+      AND duration_s=3600`, [home, source, protectedAt])).rows[0].version;
+    const settled = await rowVersion();
+    assertEquals(await write({ ...protectedRow, heater_energy_limits_w: {} }),
+      { accepted: 1, accepted_by_source: [{ room_key: "room", source_key: source, accepted: 1 }] },
+      "an unchanged re-sent row is still acknowledged");
+    assertEquals(await rowVersion(), settled, "an unchanged re-sent row is not rewritten");
     await write({ ...protectedRow, room_temperature_c: 22, solar_w_per_m2: 123 });
+    assert(await rowVersion() !== settled, "a changed value is written");
+    assert((await rawEnergy()).changed > blockedStamp, "a changed value is new learning evidence");
     assertEquals([(await rawEnergy()).room_temperature_c, (await rawEnergy()).solar_w_per_m2], [22, 123]);
     assertEquals((await rawEnergy()).device_energy_kwh, {});
     // Same/newer processing can replace an unknown; older explicit withdrawals
