@@ -219,6 +219,24 @@ Savings copy says "estimate", never "up to" or a similar hedge. Mark a modelled
 figure as an estimate once, such as in its section heading, and leave rows and
 repeats unqualified. Measured figures are never labelled as estimates.
 
+# Database instance limits
+
+User requirement, 1 December 2026: keep the Supabase instance's performance
+constraints in mind. The test database is the Micro size: 1 GB of memory, a
+shared CPU and a slow disk (an uncached page costs about 2 to 4 ms, measured
+that day). API calls are cancelled after 8 s unless the function sets its own
+`statement_timeout`. The same instance serves the test site, so a query that
+exhausts it takes the site down; one diagnostic statement did exactly that on
+1 December. Do not assume production is larger without checking.
+
+- Design every read for a cold cache. Count the pages it touches, not only its
+  warm time: a few thousand uncached pages is already the 8 s limit.
+- Run diagnostic queries one at a time: one function, one window, one room per
+  statement. Never combine several large results in one statement, and never
+  walk away from a statement that is still running.
+- Before changing a history read, read the measurements in
+  [the replan timeout audit](docs/energy-optimisation/replan-timeout-audit.md).
+
 # Database migrations
 
 Every SQL migration must have a unique timestamp prefix across the repository.
