@@ -414,6 +414,12 @@ present setting, "from the beginning". It does not copy the hand-entered
 assignment (owner, 30 November): the one exchange in the history is to be
 entered again through the app, as the acceptance test of the whole path.
 
+**Not run on this room (owner, 1 December 2026, late).** The room's earlier
+thermometer is still in it and stays its probe; the thermometer that was moved
+in was added as a further thermometer from the time of the move. There was
+therefore no exchange of the probe to enter, and the steps below have not been
+exercised on the home. They remain the test for the first real exchange.
+
 **Acceptance test: the bedroom's exchange, entered again.** To be run after
 the existing room learner is paused, not before (owner, 30 November). The
 first list the app sends removes the hand-entered row, which changes the

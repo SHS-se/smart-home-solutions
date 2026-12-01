@@ -1447,11 +1447,27 @@ stands.
   change to the present thermometer has still not reached the website:
   compared hour by hour with Home Assistant's statistics for both
   thermometers, the stored history is the earlier thermometer throughout,
-  today included, and no exchange is listed for the room. So the room is still
-  set to its earlier thermometer in the app, and the second half of step 2 of
-  the acceptance test in [room sensor inputs](room-sensor-inputs.md) remains
-  with the owner: choose the present thermometer again with "in this room
-  since" at the time of the move. Refitted as it stands the room is ordinary.
+  today included, and no exchange is listed for the room.
+  **Closed by the owner the same night:** the earlier thermometer is still in
+  the room, so it stays the room's probe. The thermometer that was moved in
+  is added as a further thermometer from the time of the move, with the
+  room's smoke alarm, and the room's temperature stays on the probe's scale.
+  The stored history being the earlier thermometer throughout is therefore
+  right, and nothing remains to do for this room. The exchange of a room's
+  probe through the app has consequently not been run on the home; see the
+  acceptance test in [room sensor inputs](room-sensor-inputs.md).
+- The unheated rooms are in the app (owner, same night): a room with a
+  thermometer and no heater. A room's model reads one only where a connection
+  names it. The 29 November item "repeat the season table with and without
+  the fixed term" is the "No fixed term" row of "Checked on rolling weeks":
+  with the unheated rooms that are connected in the history, leaving the term
+  out still helps spring and costs the winter forecast, so the term stays.
+- On the slow-outdoor surroundings the owner asked whether it is one more
+  hardcoded number, and why the real outdoor temperature and its forecast are
+  not simply used. They are: the outdoor term reads each hour's measured
+  temperature, and the variant reads the same temperatures averaged over the
+  day before. Its one fixed number is that averaging time, and 1 to 14 days
+  scored nearly alike. Not decided.
 - Several rooms with further thermometers also had months waiting to be
   reduced. Until stage 3 gives the stored history its own trigger, a re-sent
   history is only as current as the last view or export of that room.
