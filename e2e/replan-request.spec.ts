@@ -2264,6 +2264,40 @@ test.describe('requesting a replan', () => {
     await expect(notes).toHaveCount(0);
   });
 
+  test('planning notes identify each affected room and its connected rooms without forecasts or measurements', async ({page}) => {
+    // Independently generated synthetic room identities; no projection or history
+    // exists for these rooms. The app's mappings still identify every note.
+    const rooms = [
+      { key: 'synthetic-hall', name: 'Synthetic hall' },
+      { key: 'synthetic-study', name: 'Synthetic study' },
+      { key: 'synthetic-cellar', name: 'Synthetic cellar' },
+    ];
+    replan.devices = rooms.map(room => ({
+      id: `${room.key}-heater`, device_key: `${room.key}-heater`, name: `${room.name} heater`,
+      category: 'heating', planning_role_override: 'controllable', control_type_override: 'setpoint',
+      mapping_status: 'ready', mapped_control_type: 'setpoint',
+      mapping_summary: { room_key: room.key, room_name: room.name },
+    }));
+    replan.publishedPlan = { ...PLAN, planning_warnings: rooms.slice(0, 2).map(room => ({
+      code: 'room_evidence_unavailable', scope: room.key, severity: 'warning',
+      message: 'A connected room has no supported thermal response or bounded initial state.',
+      consequence: 'The affected room keeps comfort instructions and measured electrical demand.',
+      evidence: { peers: 'synthetic-cellar' },
+    })) };
+    await page.goto('/portal/energy-modeling?tab=plan');
+    await page.getByTestId('planning-notes').click();
+    const notes = page.getByTestId('planning-warnings').getByRole('listitem');
+    await expect(notes).toHaveCount(2);
+    for (const [index, room] of rooms.slice(0, 2).entries()) {
+      await expect(notes.nth(index)).toContainText(room.name);
+      await expect(notes.nth(index)).toContainText(/(?:Connected rooms|Anslutna rum): Synthetic cellar/);
+      await expect(notes.nth(index)).not.toContainText(room.key);
+    }
+    await page.keyboard.press('Escape');
+    await expect(page.getByTestId('planning-notes')).toBeFocused();
+    await expect(page.getByRole('button', {name: replanButton})).toBeEnabled();
+  });
+
   test('an unavailable comparison leaves the executable plan visible and replanning enabled', async ({page}) => {
     replan.publishedPlan = {...PLAN, plans: {...PLAN.plans,
       baseline: {...PLAN.plans.baseline, status: 'infeasible', validation_errors: ['shared_grid_limit'], slots: [], summary: null}},

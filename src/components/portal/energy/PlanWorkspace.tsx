@@ -347,6 +347,21 @@ const PlanWorkspace: React.FC<PlanWorkspaceProps> = ({ section, customerId, home
     };
   }, [homeId]);
 
+  // Notes also concern rooms without a forecast or a working thermometer.
+  // Their names still belong to the app's device mappings.
+  const planningScopeNames = useMemo(() => {
+    const names = new Map<string, string>();
+    for (const room of current?.plan.thermal_projection?.zones ?? []) names.set(room.key, room.name);
+    for (const row of roomActuals) names.set(row.room_key, row.room_name);
+    for (const device of empiricalDevices) {
+      names.set(device.device_key, device.name);
+      const room_key = device.mapping_summary?.room_key;
+      const room_name = device.mapping_summary?.room_name;
+      if (typeof room_key === 'string' && typeof room_name === 'string') names.set(room_key, room_name);
+    }
+    return names;
+  }, [current?.plan, roomActuals, empiricalDevices]);
+
   const activeConnection: HomeAssistantConnection | undefined = latestRuntime?.ha_runtime_received_at
     ? { device_name: 'Home Assistant', home_id: homeId!, last_seen_at: latestRuntime.ha_runtime_received_at }
     : undefined;
@@ -502,6 +517,7 @@ const PlanWorkspace: React.FC<PlanWorkspaceProps> = ({ section, customerId, home
           <AccuracyButtons report={accuracy} error={accuracyError} input={latestRuntime?.ha_runtime?.input_accuracy ?? null}
             inputUnavailable={testEnvironment} />
           <PlanningNotesButton warnings={current?.plan.planning_warnings ?? []}
+            scopeNames={planningScopeNames}
             charted={current?.plan ? controlledRooms(current.plan).map(room => room.key) : []} />
         </div>
         <span className="inline-flex items-center gap-2 text-xs text-muted-foreground" aria-label={t('Home Assistant-anslutning', 'Home Assistant connection')}>

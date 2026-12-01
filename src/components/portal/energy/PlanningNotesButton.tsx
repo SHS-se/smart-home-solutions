@@ -9,8 +9,9 @@ import { actionablePlanningWarnings, type PlanningWarning } from '../../../../su
  * accuracy figures rather than in a banner over the page. A room's comfort
  * shortfall is left out when the chart already says it beside that room.
  */
-export default function PlanningNotesButton({ warnings, charted }: {
+export default function PlanningNotesButton({ warnings, charted, scopeNames }: {
   warnings: readonly PlanningWarning[];
+  scopeNames: ReadonlyMap<string, string>;
   /** Rooms whose comfort note the chart's room temperature panel carries. */
   charted: readonly string[];
 }) {
@@ -33,10 +34,16 @@ export default function PlanningNotesButton({ warnings, charted }: {
         onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus(); }}>
         <DialogHeader><DialogTitle>{label}</DialogTitle></DialogHeader>
         <ul className="divide-y" data-testid="planning-warnings">
-          {notes.map(warning => <li key={`${warning.scope}:${warning.code}`} className="py-2 text-sm">
-            <span className={`font-medium ${warning.severity === 'error' ? 'text-red-700 dark:text-red-400' : ''}`}>{warning.message}</span>{' '}
-            <span className="text-muted-foreground">{warning.consequence}</span>
-          </li>)}
+          {notes.map(warning => {
+            const peers = typeof warning.evidence?.peers === 'string'
+              ? warning.evidence.peers.split(', ').map(key => scopeNames.get(key)).filter(Boolean) : [];
+            return <li key={`${warning.scope}:${warning.code}`} className="py-2 text-sm">
+              {scopeNames.has(warning.scope) && <p className="font-semibold">{scopeNames.get(warning.scope)}</p>}
+              <span className={`font-medium ${warning.severity === 'error' ? 'text-red-700 dark:text-red-400' : ''}`}>{warning.message}</span>{' '}
+              <span className="text-muted-foreground">{warning.consequence}</span>
+              {peers.length > 0 && <p className="text-muted-foreground">{t('Anslutna rum', 'Connected rooms')}: {peers.join(', ')}</p>}
+            </li>;
+          })}
         </ul>
       </DialogContent>
     </Dialog>
