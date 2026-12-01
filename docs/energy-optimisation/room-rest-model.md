@@ -281,6 +281,47 @@ same for every room:
   model is stored yet. The function logs usable hours, the sync result and wall
   time per request as `[ROOM-REST]`.
 
+### Fast and efficient by requirement (owner, 1 December 2026)
+
+"The only concern I have is performance. I'm still on a micro instance and
+I've already hit 9 hour refits multiple times." The test database is the
+Micro size (see "Database instance limits" in `AGENTS.md`). The superseded
+learner's refit of one home took 9 h 8 min for 14 rooms, about 13,800 worker
+requests, 2 h 10 min of CPU and 47 GB of decoded intermediate data for about
+2.8 MB of finished models, and overloaded the instance. Nothing built for
+planning with this model may go that way. Specifically:
+
+- **A room's fit is one bounded piece of work.** It reads the room's stored
+  hourly history, already reduced, never raw observations, and fits in one
+  request with no checkpoints, no intermediate rows and no fan-out. Measured
+  on 1 December in a laptop browser on the owner's home (about 9,800 hours per
+  room): a room's Model tab view including its held-out check, about 40
+  solves, took 260 to 320 ms, so one fit with its delay search is on the order
+  of 100 ms. Hosted CPU is to be measured when it is built; one room must stay
+  well inside the 2-second limit of one request.
+- **Refit only what changed.** A room is refitted when its stored history
+  gains or corrects days, and at most once a day otherwise. A changed
+  thermometer refits that room and the rooms that read it as a connected
+  room, nothing else. One room per request, run one after another, never all
+  rooms of all homes at once.
+- **Planning reads stored results only.** A plan never fits, never searches
+  the history and never waits for either. A room without a stored fit is
+  planned on its measured electricity, with a note naming the room.
+- **The connected-room search is precomputed.** The reference temperatures
+  are not searched for at planning time. When a connected room is refitted,
+  its history is reduced once into a small table: for each hour of the day
+  and each outdoor temperature step, the recency-weighted median, its count,
+  and the room's change per °C at the cold end; with the choice between that
+  and holding the present temperature, from its own last 14 days. A plan then
+  looks up one row per quarter: work in proportion to the plan's length, not
+  the history's. The table is a few kilobytes per room.
+- **Every read is designed for a cold cache.** Count the pages a read touches
+  before shipping it, read one room per statement, and check the read on the
+  test database's size, not a development machine.
+- **Measure before calling it done.** Report the CPU per room fit, the size of
+  what is stored and the pages read per refit, on the owner's home, with the
+  first build.
+
 ## Stored hourly history (stage 2b)
 
 Decided 29 November 2026, before implementation. Measured the same day on the
@@ -1100,6 +1141,36 @@ ordinary room: rest 19 °C, half-life 9 hours, 0.87 °C per kWh, 9 °C at full
 power, day-ahead error 0.28 against 0.54, and 13 % under the meter over 24 to
 30 November.
 
+## Switching planning to this model (stage 3, approved 1 December 2026)
+
+The owner approved the switch on 1 December, to be built in a new session,
+with the performance requirements above ("Fast and efficient by
+requirement"). The plan as agreed:
+
+1. **Stored fits.** Each room's model is fitted on the website from its stored
+   hourly history and stored. It is refitted when that history changes and
+   at most daily otherwise. Planning reads the stored fit only.
+2. **Planner form.** `plannerRoomModel` in `forecast.ts`, already tested to
+   step exactly like the model. Each room's connected-room exchange becomes
+   its own boundary temperature per quarter (`doorway_boundary_c` is the
+   per-room boundary series the planner already accepts), and the sun becomes
+   the room's own warming per quarter from the forecast irradiance.
+3. **Connected rooms' temperatures over the plan.** The rule under "Planner
+   use", approved in principle with its revision for days colder than the
+   history: matched reference hours from the whole history with the present
+   difference fading over 6 hours, or holding the present temperature where
+   that forecast the room's own last 14 days better; colder than the history,
+   continued along the room's own change with the cold, never warmer than the
+   coldest reference, with a note. Precomputed as above.
+4. **Taken out of planning:** the old learner's heating bands, doorway and
+   connected-exchange models and appliance heat.
+5. **Heat pump rooms** use the model as it is, with its known under-estimate
+   in cold weather ([heat pumps in the room model](room-heat-pump-model.md)).
+   Heating is in Verification, so it changes what the plan says, not what
+   runs.
+6. **Checks:** the planner contracts, the CPU check, the generated fixture and
+   the bench as `AGENTS.md` requires, and a replan on the test site.
+
 ## The superseded room learner is switched off (1 December 2026)
 
 Owner, 1 December: "Switch the old learner off in dev for all houses. I want
@@ -1228,7 +1299,7 @@ save on a second click.
 | 2. Fit from room history and show plain figures and the held-out temperature and electricity check on the Model tab | Implemented 29 November 2026 over the last 90 days; the whole-history hourly archive and the heater's configured running power are not yet used. Not accepted: on the first deployment's check the model was clearly better than assuming no change in only a minority of the owner's rooms, so the model itself needs work before stage 3 |
 | 2b. Stored hourly archive with irradiance, so the model reads the whole history with a 45-day half-life and the Model tab and export stop re-reading raw history | Implemented 29 November 2026. New or corrected days are added when a room is viewed or exported; nothing keeps a room current that nobody views, which stage 3 needs |
 | 2c. [Backup thermometer and humidity](room-sensor-inputs.md) in the SHS app and their use by the model | Decided 29 November 2026; not built |
-| 3. Planner reads this model in Verification beside the existing path | Not started |
+| 3. Planning reads this model | Approved 1 December 2026, to be built next; see "Switching planning to this model" |
 | 4. Acceptance on real days; owner decides on Controlling | Not started |
 | 5. Remove the superseded learner and search | Not started. Its room fits are switched off for every home from 1 December 2026 (below) |
 
