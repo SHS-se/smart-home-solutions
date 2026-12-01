@@ -56,7 +56,8 @@ export function RoomHeatBreakdown({ check, peers, roomNames, span, ticks }: {
           dot={{ r: 3, fill: FOREGROUND }} connectNulls={false} isAnimationActive={false} />
       </ComposedChart>
     </ChartContainer>
-    <RoomChartKey items={[...parts, { colour: ACCENT, label: modeledLabel, dashed: true }, { colour: FOREGROUND, label: measuredLabel }]} />
+    <RoomChartKey items={[...parts.map(part => ({ ...part, marker: 'circle' as const })),
+      { colour: ACCENT, label: modeledLabel, marker: 'line', dashed: true }, { colour: FOREGROUND, label: measuredLabel, marker: 'line' }]} />
     <details className="text-xs">
       <summary className="cursor-pointer py-2">{t('Visa dygnets värden och täckning', 'Show daily values and coverage')}</summary>
       <label className="flex flex-wrap items-center gap-2 py-2">{t('Period', 'Period')}

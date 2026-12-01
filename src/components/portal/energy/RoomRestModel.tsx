@@ -136,7 +136,7 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
               <Line dataKey="model" type="linear" stroke={ACCENT} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls={false} />
             </ComposedChart>
           </ChartContainer>
-          <Key items={[{ colour: MEASURED, label: t('Uppmätt', 'Measured') }, { colour: ACCENT, label: t('Modellens prognos', 'The model\'s forecast') }]} />
+          <Key items={[{ colour: MEASURED, label: t('Uppmätt', 'Measured'), marker: 'line' }, { colour: ACCENT, label: t('Modellens prognos', 'The model\'s forecast'), marker: 'line' }]} />
           <p className="text-xs text-muted-foreground">{t('Prognosen börjar om vart 24:e timme från den uppmätta temperaturen och använder den uppvärmning som faktiskt skedde.',
             'The forecast starts again every 24 hours from the measured temperature and uses the heating that actually happened.')}</p>
           <RoomHeatBreakdown check={check} peers={view.peers} roomNames={roomNames} span={span} ticks={ticks} />
@@ -166,7 +166,7 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
                 <Bar dataKey="model" fill={ACCENT} isAnimationActive={false} />
               </ComposedChart>
             </ChartContainer>
-            <Key items={[{ colour: MUTED, label: t('Uppmätt, kWh per dygn', 'Measured, kWh per day') }, { colour: ACCENT, label: t('Modellen, kWh per dygn', 'The model, kWh per day') }]} />
+            <Key items={[{ colour: MUTED, label: t('Uppmätt, kWh per dygn', 'Measured, kWh per day'), marker: 'circle' }, { colour: ACCENT, label: t('Modellen, kWh per dygn', 'The model, kWh per day'), marker: 'circle' }]} />
             {heated !== null && compared !== null && heated < compared && <p className="text-xs text-muted-foreground" data-testid="room-rest-heater-off">
               {t(`Dygn utan stapel för modellen: värmaren använde mindre än ${number(check.heater_ran_kwh)} kWh, och då jämförs inte elen.`,
                 `Days with no bar for the model: the heater used less than ${number(check.heater_ran_kwh)} kWh, and electricity is not compared then.`)}
