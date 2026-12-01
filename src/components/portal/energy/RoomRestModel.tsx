@@ -134,7 +134,7 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
             <ComposedChart data={hours} margin={{ top: 10, right: 16, left: 0, bottom: 4 }}>
               <CartesianGrid className="stroke-border" />
               <XAxis dataKey="x" type="number" domain={span} ticks={ticks} tickFormatter={(hour: number) => day(hour * HOUR_MS)} />
-              <YAxis type="number" width={44} domain={['auto', 'auto']} tickFormatter={(value: number) => number(value)} unit="°" />
+              <YAxis type="number" width={64} domain={['auto', 'auto']} tickFormatter={(value: number) => number(value)} unit="°" />
               <Line dataKey="measured" type="linear" stroke={MEASURED} strokeWidth={1.25} dot={false} isAnimationActive={false} connectNulls={false} />
               <Line dataKey="model" type="linear" stroke={ACCENT} strokeWidth={2} dot={false} isAnimationActive={false} connectNulls={false} />
             </ComposedChart>
@@ -161,7 +161,8 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
               <ComposedChart data={days} margin={{ top: 10, right: 16, left: 0, bottom: 4 }}>
                 <CartesianGrid className="stroke-border" vertical={false} />
                 <XAxis dataKey="x" type="number" domain={span} ticks={ticks} tickFormatter={(hour: number) => day(hour * HOUR_MS)} />
-                <YAxis type="number" width={44} tickFormatter={(value: number) => number(value)} />
+                <YAxis type="number" width={64} tickFormatter={(value: number) => number(value)}
+                  label={{ value: 'kWh', angle: -90, position: 'insideLeft', offset: 12, fontSize: 12 }} />
                 {below && <ReferenceLine y={0} stroke={MUTED} />}
                 <Bar dataKey="metered" fill={MUTED} isAnimationActive={false} />
                 <Bar dataKey="model" fill={ACCENT} isAnimationActive={false} />
