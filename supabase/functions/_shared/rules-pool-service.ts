@@ -1,6 +1,6 @@
 import type { OptimisationSnapshot, PlannedSlot } from "./planner/planning-contracts.ts";
 import { type PublishedHeater, type ThermalStoreModel } from "./planner/device-models.ts";
-import { poolPhysics } from "./planner/pool-physics.ts";
+import { poolPhysics, poolSourceRange } from "./planner/pool-physics.ts";
 import { poolElectricalDemand } from "./planner/models/pool/electrical.ts";
 import { planningWarning, type PlanningWarning } from "./planner/planning-warnings.ts";
 import { commandOwner, unavailableOwner } from "./rules-commitments.ts";
@@ -49,7 +49,13 @@ export function preparePoolService(snapshot: OptimisationSnapshot, retained: Par
     if (!hardware || hardware.control !== "external_enable" || !finite(hardware.start_c) || !finite(hardware.stop_c)) {
       throw new Error("Pool native start/stop evidence is incomplete");
     }
-    return { ...empty(), physics, pending_heat_kwh: pending, source_depletion_kwh: depletion ?? null, stop_c: stop };
+    const range = poolSourceRange(snapshot);
+    const watts = (w: number) => `${Math.round(w).toLocaleString("en-US")} W`;
+    return { ...empty(), physics, pending_heat_kwh: pending, source_depletion_kwh: depletion ?? null, stop_c: stop,
+      warnings: range ? [planningWarning("pool_source_range", "pool",
+        `Pool heater: planned at ${watts(range.planned_w)}, above the ${watts(range.covered_w)} its learned ground-source model covers.`,
+        "The pool is planned with the slowest ground recovery this draw allows, the most cautious figure the model supports. This ends on its own once the heater has been measured running at this draw.",
+        { planned_w: Math.round(range.planned_w), covered_w: Math.round(range.covered_w) })] : [] };
   } catch (error) {
     reason = error instanceof Error ? error.message : String(error);
   }

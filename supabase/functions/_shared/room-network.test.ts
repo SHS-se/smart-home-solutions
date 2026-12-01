@@ -145,6 +145,7 @@ Deno.test("later neighbour commands replay earlier thermostat demand and preserv
 
 import {
   assembleConnectedRoomNodes,
+  finalizeConnectedRoomNodes,
 } from "./room-network-capture.ts";
 import type { PreparedRoom } from "./prepared-energy-forecasts.ts";
 
@@ -603,4 +604,22 @@ Deno.test("an observed accepted posterior anchors bounded state when a fresh pro
     result.nodes[0].start_temperature_c <=
       room.connected_exchange!.reference_state.temperature_c,
   );
+});
+
+Deno.test("a room that loses its forecast is named, with the connected room it was waiting for", () => {
+  const names: Record<string, string> = { "synthetic-a": "Synthetic hall", "synthetic-b": "Synthetic study", "synthetic-c": "Synthetic cellar" };
+  // The cellar never produced a node. The hall waits for it; the study waits for the hall.
+  const result = finalizeConnectedRoomNodes(
+    [{ key: "synthetic-a", peers: ["synthetic-c"] }, { key: "synthetic-b", peers: ["synthetic-a"] }, { key: "synthetic-independent", peers: [] }],
+    (node) => node.peers,
+    (key) => names[key] ?? key,
+  );
+  assertEquals(result.nodes.map((node) => node.key), ["synthetic-independent"]);
+  assertEquals(result.warnings.map((w) => [w.scope, w.message, w.consequence, w.evidence]), [
+    ["synthetic-a", "Synthetic hall: no temperature forecast in this plan, because Synthetic cellar, which it is connected to, could not be modelled.",
+      "Synthetic hall keeps its comfort instructions and measured electrical demand.", { peers: "synthetic-c" }],
+    ["synthetic-b", "Synthetic study: no temperature forecast in this plan, because Synthetic hall, which it is connected to, could not be modelled.",
+      "Synthetic study keeps its comfort instructions and measured electrical demand.", { peers: "synthetic-a" }],
+  ]);
+  assert(!result.warnings.some((w) => /A connected room/.test(w.message)));
 });

@@ -165,12 +165,13 @@ export async function advanceConnectedPlanningCapture(db: ModelDatabase, owner: 
     }
   }
   const unpackMs = performance.now() - unpackStarted;
+  const roomName = (key: string) => pending.rooms.find(room => room.key === key)?.name ?? key;
   if (state.phase === "complete") {
     if (options.ownedSlice) {
-      const network = finalizeConnectedRoomNodes(saved.completed_headers!, node => node.required_peers);
+      const network = finalizeConnectedRoomNodes(saved.completed_headers!, node => node.required_peers, roomName);
       return { pending: false, ...completeOwnedRoomCapture(snapshot, network.nodes, [...state.warnings, ...network.warnings]) };
     }
-    const network = finalizeConnectedRoomNodes(state.nodes!, connectedRoomDependencies);
+    const network = finalizeConnectedRoomNodes(state.nodes!, connectedRoomDependencies, roomName);
     return { pending: false, snapshot: applyConnectedRoomCapture(snapshot, network.nodes, [...state.warnings, ...network.warnings]) };
   }
   const room = pending.rooms[state.room];

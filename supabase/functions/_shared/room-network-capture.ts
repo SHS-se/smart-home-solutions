@@ -197,8 +197,12 @@ export function assembleConnectedRoomNodes(
   return { nodes, warnings };
 }
 
-/** Resolve named model dependencies only after all staged nodes are assembled. */
-export function finalizeConnectedRoomNodes<T extends {key: string}>(nodes: T[], dependencies: (node: T) => string[]) {
+/** Resolve named model dependencies only after all staged nodes are assembled.
+ * `roomName` gives the name the user knows a room by, so the note can say which
+ * room lost its forecast and which connected room it was waiting for. */
+export function finalizeConnectedRoomNodes<T extends {key: string}>(
+  nodes: T[], dependencies: (node: T) => string[], roomName: (key: string) => string = (key) => key,
+) {
   const warnings: ReturnType<typeof planningWarning>[] = [];
   // Missing model identity is distinct from missing observations. A receiving
   // equation cannot be evaluated with a fabricated peer response.
@@ -214,8 +218,10 @@ export function finalizeConnectedRoomNodes<T extends {key: string}>(nodes: T[], 
           planningWarning(
             "room_evidence_unavailable",
             node.key,
-            "A connected room has no supported thermal response or bounded initial state.",
-            "The affected room keeps comfort instructions and measured electrical demand.",
+            `${roomName(node.key)}: no temperature forecast in this plan, because ${
+              listNames(missing.map(roomName))
+            }, which it is connected to, could not be modelled.`,
+            `${roomName(node.key)} keeps its comfort instructions and measured electrical demand.`,
             { peers: missing.join(", ") },
           ),
         );
@@ -226,4 +232,8 @@ export function finalizeConnectedRoomNodes<T extends {key: string}>(nodes: T[], 
     usable = next;
   }
   return { nodes: usable, warnings };
+}
+
+function listNames(names: string[]): string {
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 }
