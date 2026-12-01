@@ -809,7 +809,11 @@ the owner had added thermometers to several rooms:
   entities under one name in Home Assistant. The gateway now says which
   device each temperature sensor is part of and which are diagnostic, and a
   sensor on the probe's own device, or a device's internal temperature, is
-  neither offered nor accepted. Every sensor is shown with its entity.
+  neither offered nor accepted. Every sensor is shown with its entity. The
+  room's own probe picker, used by a room without a heater, was missed in
+  that fix and corrected on 1 December: it names each sensor with its entity
+  and does not offer or accept a device's internal temperature, except to
+  show one that is already the probe.
 - The app captures history through a shallow copy of the household. The
   group's status was assigned to that copy, so the room's settings stayed at
   "Waiting for its next readings" and no warning was raised. Each source's
