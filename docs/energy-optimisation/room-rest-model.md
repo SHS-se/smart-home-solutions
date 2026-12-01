@@ -1025,6 +1025,25 @@ export of that morning; the figures per room stay outside this repository.
   irradiance, and a heat pump's electricity was missing for 8 and 13 hours
   on two days.
 
+**Again after the stuck rule was changed (1 December, afternoon).** The app
+with "stuck means stuck" re-sent the history and the room is repaired: its
+hours left out as unmoving went from 1,248 to 21, which are one stretch of 22
+hours on 31 October that still holds the stopped value; that stretch ends
+where Home Assistant's 30 days of raw states begin, and why it was not
+rewritten is not known. Scored on 24 to 30 November:
+
+- The repaired room's day-ahead forecast is unchanged (0.56 °C against 1.40
+  for "unchanged"), but its electricity went from right (with the stopped
+  stretch left out) to 11 % under, and on the 14-day check from 10 % to 23 %
+  under. The new hours are September and October, mild weather with the heat
+  pump heating, and they raise the learned lift per kWh and slow the cooling.
+  The other room with a heat pump is 18 % under. Both point at the known
+  approximation that a heat pump's heat per kWh does not depend on the
+  outdoor temperature.
+- Over the rooms whose heaters ran the model is 6 % under in total, with
+  per-room errors adding up to 17 %. The bedroom with the broken-down fit is
+  still a third over and the guest room a quarter under.
+
 ## Handover, 30 November 2026
 
 State: on `dev` and deployed to TEST. Nothing in planning uses this model. The
