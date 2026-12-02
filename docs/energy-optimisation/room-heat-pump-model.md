@@ -41,8 +41,12 @@ What planning does now (`planner/heat-pump-draw.ts`,
 - A run starts with the first heating quarter after the unit has stood idle
   for a whole hour, the learner's standby hour. A shorter pause belongs to the
   run it interrupts. A heating quarter draws the figure of the hour of the run
-  it falls in, from the nearest outdoor band that states it (the colder on a
-  tie), and never less than steady running. Steady running is the model's own
+  it falls in at the quarter's outdoor temperature, and never less than steady
+  running. Each band's figures belong to the mean outdoor temperature they
+  were measured at; between two bands the figure follows a straight line, and
+  colder or warmer than every band that states the hour the nearest band's
+  figure stands in, extended no further (changed from the nearest band's
+  figure on 2 December, after the comparison below). Steady running is the model's own
   figure; where it states none, the weather draw or running power as before.
 - Where the unit stood in a run at capture comes from the room's last day of
   metered quarters (under 100 W is idle), where the unit is the room's only
@@ -120,8 +124,10 @@ owner, not here):
 - **Figures that step at band edges cost what the run gains.** For the
   long-running unit the run-following draw was slightly worse hour by hour
   than the flat one, which is a line between points: a unit's draw changes a
-  great deal across one 5 °C band. Reading the figures as a line between the
-  bands is the next change.
+  great deal across one 5 °C band. The figures are now read as a line between
+  the bands. On the same weeks the run-following draw is then as good as the
+  flat one hour by hour for the long-running unit and clearly better for the
+  short-running one, and better than the flat one in steady running for both.
 - **The start hour reads high by construction.** A metered start hour begins
   part-way through; the plan counts a whole hour of starting, but only for the
   quarters it heats. Hourly data cannot settle which is right.

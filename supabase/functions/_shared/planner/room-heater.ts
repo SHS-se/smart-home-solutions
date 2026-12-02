@@ -43,7 +43,7 @@ export const followsRun = (heater: RoomHeater): boolean => heater.power.kind ===
 /**
  * What a heating quarter is expected to draw in the given hour of the heater's
  * run. A heat pump with a learned run draws that hour's figure for the outdoor
- * band, and never less than its steady running draw: a recovering unit does
+ * temperature, and never less than its steady running draw: a recovering unit does
  * not draw less than a running one. Where the run states no steady figure, and
  * for every other heater, the draw is what it was before runs were followed:
  * the weather draw, else the measured running power.

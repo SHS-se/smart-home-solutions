@@ -7,7 +7,7 @@
  * it does once it is running steadily, and how much more depends on the
  * outdoor temperature. The device's learned start-up model
  * (device-learning/heat-pump-startup.ts) already states both per 5 °C outdoor
- * band: the draw of the hour a run starts in, of the two hours after it, and
+ * band, with the mean outdoor temperature each band was measured at: the draw of the hour a run starts in, of the two hours after it, and
  * of steady running. This is the planner's reading of that model.
  *
  * A run starts with the first heating quarter after the unit has stood idle
@@ -16,7 +16,7 @@
  * falls in. Nothing here fits, reads a database or chooses a schedule.
  * See docs/energy-optimisation/room-heat-pump-model.md, "The planned draw".
  */
-import { heatingBand } from "./heating-bands.ts";
+import { HEATING_BAND_WIDTH_C, heatingBand } from "./heating-bands.ts";
 
 export const HEAT_PUMP_STARTUP_METHOD = "heat_pump_startup_v1";
 /** Below this mean draw the compressor did not run (fan and electronics only). */
@@ -34,6 +34,8 @@ const finite = (value: unknown): value is number => typeof value === "number" &&
 
 export interface HeatPumpRunBand {
   band_c: number;
+  /** Mean outdoor temperature of the hours the band's figures were measured in. */
+  outdoor_c: number;
   /** Mean draw, W, in each hour of a run: the hour it starts in, each recovery hour after it,
    * and last steady running. Null where the band never showed that hour. */
   hours_w: (number | null)[];
@@ -72,13 +74,15 @@ export function readHeatPumpRunBands(value: unknown): HeatPumpRunBand[] | null {
   if (!model || typeof model !== "object" || model.method !== HEAT_PUMP_STARTUP_METHOD || !Array.isArray(model.bands)) return null;
   const draw = (watts: unknown) => finite(watts) && watts > 0 ? watts : null;
   const bands = new Map<number, HeatPumpRunBand>();
-  for (const item of model.bands as { band_c?: unknown; first_hour_w?: unknown; recovery_w?: unknown; running_w?: unknown }[]) {
+  for (const item of model.bands as { band_c?: unknown; outdoor_c?: unknown; first_hour_w?: unknown; recovery_w?: unknown; running_w?: unknown }[]) {
     if (!item || typeof item !== "object" || !finite(item.band_c) || heatingBand(item.band_c) !== item.band_c) continue;
+    // A band's figures belong to the outdoor temperature they were measured at; a model that does not say takes the band's middle.
+    const outdoor_c = finite(item.outdoor_c) ? Math.min(item.band_c + HEATING_BAND_WIDTH_C, Math.max(item.band_c, item.outdoor_c)) : item.band_c + HEATING_BAND_WIDTH_C / 2;
     const recovery = Array.from({ length: RECOVERY_HOURS }, (_, hour) => draw(Array.isArray(item.recovery_w) ? item.recovery_w[hour] : null));
     const first = draw(item.first_hour_w);
     const start = first === null ? null : Math.max(first, recovery[0] ?? 0);
     const hours_w = [start, ...recovery, draw(item.running_w)];
-    if (hours_w.some(watts => watts !== null)) bands.set(item.band_c, { band_c: item.band_c, hours_w });
+    if (hours_w.some(watts => watts !== null)) bands.set(item.band_c, { band_c: item.band_c, outdoor_c, hours_w });
   }
   return bands.size ? [...bands.values()].sort((a, b) => a.band_c - b.band_c) : null;
 }
@@ -87,7 +91,7 @@ export function readHeatPumpRunBands(value: unknown): HeatPumpRunBand[] | null {
 export function isHeatPumpRunDraw(value: unknown): value is HeatPumpRunDraw {
   const draw = value as HeatPumpRunDraw | null;
   return !!draw && typeof draw === "object" && draw.method === HEAT_PUMP_STARTUP_METHOD && finite(draw.revision) &&
-    Array.isArray(draw.bands) && draw.bands.length > 0 && draw.bands.every(band => band && finite(band.band_c) &&
+    Array.isArray(draw.bands) && draw.bands.length > 0 && draw.bands.every(band => band && finite(band.band_c) && finite(band.outdoor_c) &&
       Array.isArray(band.hours_w) && band.hours_w.length === RUNNING_HOUR + 1 &&
       band.hours_w.every(watts => watts === null || finite(watts) && watts > 0)) &&
     (draw.run === undefined || !!draw.run && (draw.run.age_quarters === null || finite(draw.run.age_quarters) && draw.run.age_quarters >= 0) &&
@@ -118,19 +122,32 @@ export function heatPumpRunAfter(quartersW: readonly (number | null | undefined)
   return run;
 }
 
-/** The band nearest the outdoor temperature that states the hour; a tie takes the colder band. */
+/**
+ * An hour's draw at an outdoor temperature: a straight line between the two
+ * bands on either side that state the hour, each at the mean outdoor
+ * temperature its figures were measured at. A unit's draw changes a great deal
+ * across one 5 °C band, so a figure that stepped at band edges was measurably
+ * worse than this (docs/energy-optimisation/room-heat-pump-model.md). Colder
+ * or warmer than every band that states the hour, the nearest one's figure
+ * stands in: nothing is extended beyond what was measured. `band_c` names the
+ * nearer band.
+ */
 export function heatPumpRunDrawAt(bands: readonly HeatPumpRunBand[], hour: number, outdoorC: number | null | undefined):
   { watts: number; band_c: number } | null {
   if (!finite(outdoorC)) return null;
-  const target = heatingBand(outdoorC);
-  let best: { watts: number; band_c: number } | null = null;
+  const at = Math.min(RUNNING_HOUR, hour);
+  let below: HeatPumpRunBand | null = null, above: HeatPumpRunBand | null = null;
   for (const band of bands) {
-    const watts = band.hours_w[Math.min(RUNNING_HOUR, hour)];
-    if (watts === null || watts === undefined) continue;
-    const distance = Math.abs(band.band_c - target), bestDistance = best ? Math.abs(best.band_c - target) : Infinity;
-    if (distance < bestDistance || distance === bestDistance && band.band_c < best!.band_c) best = { watts, band_c: band.band_c };
+    if (band.hours_w[at] === null || band.hours_w[at] === undefined) continue;
+    if (band.outdoor_c <= outdoorC ? !below || band.outdoor_c > below.outdoor_c : !above || band.outdoor_c < above.outdoor_c) {
+      if (band.outdoor_c <= outdoorC) below = band; else above = band;
+    }
   }
-  return best;
+  const end = below ?? above;
+  if (!end) return null;
+  if (!below || !above) return { watts: end.hours_w[at]!, band_c: end.band_c };
+  const share = (outdoorC - below.outdoor_c) / (above.outdoor_c - below.outdoor_c);
+  return { watts: below.hours_w[at]! + (above.hours_w[at]! - below.hours_w[at]!) * share, band_c: (share <= 0.5 ? below : above).band_c };
 }
 
 /** The hour of its run each quarter of a programme falls in; null for an idle quarter. */
@@ -145,8 +162,8 @@ export function runHours(heating: readonly boolean[], before: HeatPumpRun = STEA
 
 /**
  * What a heating quarter is planned to draw in each hour of a run at one
- * outdoor temperature, as the Model tab shows it: the nearest band's figure,
- * never below steady running. The last entry is steady running; null there
+ * outdoor temperature, as the Model tab shows it: the figure on the line
+ * between the bands, never below steady running. The last entry is steady running; null there
  * means the model states none and the unit's measured running power is used.
  */
 export function plannedRunHoursW(bands: readonly HeatPumpRunBand[], outdoorC: number): (number | null)[] {

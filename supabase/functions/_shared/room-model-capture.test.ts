@@ -399,16 +399,16 @@ Deno.test("a heat pump's learned run is captured from its stored model, with whe
   device.load_type = "inverter";
   device.weather_heating_binding = binding;
   // Whatever a client sends in this field is not the stored model and is dropped.
-  device.heat_pump_run = { method: "heat_pump_startup_v1", revision: 99, bands: [{ band_c: 0, hours_w: [9000, 9000, 9000, 9000] }] };
+  device.heat_pump_run = { method: "heat_pump_startup_v1", revision: 99, bands: [{ band_c: 0, outdoor_c: 2, hours_w: [9000, 9000, 9000, 9000] }] };
   const startup = { method: "heat_pump_startup_v1", bands: [
-    { band_c: 0, first_hour_w: 1500, recovery_w: [1800, 1100], running_w: 700 }, { band_c: 10, first_hour_w: 900, recovery_w: [600, null], running_w: 400 }] };
+    { band_c: 0, outdoor_c: 2, first_hour_w: 1500, recovery_w: [1800, 1100], running_w: 700 }, { band_c: 10, outdoor_c: 12, first_hour_w: 900, recovery_w: [600, null], running_w: 400 }] };
   bundle.devices = [{ device_key: device.key, model_revision: 14, operating_points: { method: "weather_heating_draw_v1", binding, points: [], heat_pump: startup } }];
   snapshot.outdoor_temperature_c = snapshot.slots.map(() => 2);
   const read = (value: typeof snapshot) => value.device_models.find(model => model.key === device.key)?.heat_pump_run;
   const prepared = prepareRoomModels(snapshot, mappings, bundle, stored);
   // The start hour is planned at no less than the hour after it; no weather draw is needed for the run to be read.
   assertEquals(read(prepared.snapshot), { method: "heat_pump_startup_v1", revision: 14,
-    bands: [{ band_c: 0, hours_w: [1800, 1800, 1100, 700] }, { band_c: 10, hours_w: [900, 600, null, 400] }] });
+    bands: [{ band_c: 0, outdoor_c: 2, hours_w: [1800, 1800, 1100, 700] }, { band_c: 10, outdoor_c: 12, hours_w: [900, 600, null, 400] }] });
   assertEquals(prepared.snapshot.device_models.find(model => model.key === device.key)?.weather_heating, undefined);
   // The room's ceiling admits a start at the forecast temperature.
   assertEquals(prepared.rooms[0].maximum_power_w_by_slot[0], 1800);

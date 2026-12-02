@@ -20,7 +20,7 @@ refactor does not create a new priority or spending policy.
 | `device-learning/pool` | Water/electricity observations, pool loss and response fitting, prospective model-family selection | Room coefficients, commitments, electrical permission |
 | `device-learning/operating-points.ts` | Measured draw and heat per kWh of variable-power equipment, per combination of its power settings | Planning, prices, commands or electrical permission |
 | `device-learning/heat-pump-startup.ts` | A heat pump's start-up peak, recovery draw and running draw and peak per outdoor band, with an out-of-sample check | Planning, commands or electrical permission |
-| `planner/heat-pump-draw.ts` | The planner's reading of that model: a heating quarter's draw by the hour of the run it falls in, and where a unit stands in a run | Fitting, database reads, prices, choosing a schedule |
+| `planner/heat-pump-draw.ts` | The planner's reading of that model: a heating quarter's draw by the hour of the run it falls in and the outdoor temperature, and where a unit stands in a run | Fitting, database reads, prices, choosing a schedule |
 | `device-learning/linear-algebra.ts` | Numerical equation solving | Room or pool policy |
 | `planner/models/room/thermal.ts` | Room thermal response and delayed heat | Regression, prices, scheduling |
 | `planner/models/room/connected-exchange.ts` | Native-mean observation/state contract, positive stochastic exchange, causal posterior and coefficient prediction | Database, tariffs, actuator permissions |

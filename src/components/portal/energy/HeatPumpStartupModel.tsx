@@ -180,7 +180,6 @@ function PlannedDraw({ model }: { model: HeatPumpStartup }) {
   const bands = readHeatPumpRunBands(model);
   if (!bands) return null;
   const title = t('Effekt som planen räknar med', 'Draw the plan counts on');
-  const range = (band_c: number) => formatHeatingRange(band_c, band_c + HEATING_BAND_WIDTH_C, value => number(value, 1));
   return <div className="space-y-2 border-t pt-4">
     <h4 className="font-medium">{title}</h4>
     <div className="overflow-x-auto">
@@ -196,16 +195,16 @@ function PlannedDraw({ model }: { model: HeatPumpStartup }) {
         </thead>
         <tbody>
           {bands.map(band => <tr key={band.band_c} className="border-t align-top">
-            <th scope="row" className="py-1 pr-2 font-normal">{range(band.band_c)}</th>
-            {plannedRunHoursW(bands, band.band_c).map((watts, hour) =>
+            <th scope="row" className="py-1 pr-2 font-normal">{number(band.outdoor_c, 1)} °C</th>
+            {plannedRunHoursW(bands, band.outdoor_c).map((watts, hour) =>
               <td key={hour} className="py-1 pr-2 font-medium">{kw(watts)}</td>)}
           </tr>)}
         </tbody>
       </table>
     </div>
     <p className="text-xs text-muted-foreground">
-      {t('En kvart med värme planeras med effekten för den timme av körningen den hamnar i. En körning börjar när värmepumpen har stått still i en timme; kortare pauser hör till körningen. Där ett intervall saknar ett värde används det närmaste intervallets, och en start räknas aldrig lägre än timmen efter.',
-        'A heating quarter is planned at the draw of the hour of the run it falls in. A run begins once the heat pump has stood idle for an hour; shorter pauses belong to the run. Where a band has no figure the nearest band\'s is used, and a start is never counted lower than the hour after it.')}
+      {t('En kvart med värme planeras med effekten för den timme av körningen den hamnar i. En körning börjar när värmepumpen har stått still i en timme; kortare pauser hör till körningen. Mellan temperaturerna i tabellen följer effekten en rät linje, och utanför dem gäller den närmaste raden. En start räknas aldrig lägre än timmen efter.',
+        'A heating quarter is planned at the draw of the hour of the run it falls in. A run begins once the heat pump has stood idle for an hour; shorter pauses belong to the run. Between the temperatures in the table the draw follows a straight line, and beyond them the nearest row applies. A start is never counted lower than the hour after it.')}
     </p>
   </div>;
 }

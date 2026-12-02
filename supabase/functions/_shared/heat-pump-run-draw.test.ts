@@ -22,7 +22,11 @@ Deno.test("the planner reads the learner's model: a start is never planned below
       hour(at + 4, 500, 2), hour(at + 5, 500, 2), hour(at + 6, 20, 2));
   }
   const model = learnHeatPumpStartup(intervals, 80 * HOUR);
-  assertEquals(readHeatPumpRunBands(model), [{ band_c: 0, hours_w: [1200, 1200, 900, 500] }]);
+  assertEquals(readHeatPumpRunBands(model), [{ band_c: 0, outdoor_c: 2, hours_w: [1200, 1200, 900, 500] }]);
+  // A model that does not say where in its band it was measured takes the band's middle; a figure outside its band is held to it.
+  const band = { band_c: 0, first_hour_w: 900, recovery_w: [null, null], running_w: null };
+  assertEquals(readHeatPumpRunBands({ method: HEAT_PUMP_STARTUP_METHOD, bands: [band] })![0].outdoor_c, 2.5);
+  assertEquals(readHeatPumpRunBands({ method: HEAT_PUMP_STARTUP_METHOD, bands: [{ ...band, outdoor_c: 7 }] })![0].outdoor_c, 5);
   // What is not a start-up model, or states nothing, is no profile at all.
   assertEquals(readHeatPumpRunBands({ ...model, method: "another_method" }), null);
   assertEquals(readHeatPumpRunBands({ method: HEAT_PUMP_STARTUP_METHOD, bands: [{ band_c: 0, first_hour_w: null, recovery_w: [null, null], running_w: null }] }), null);
@@ -53,17 +57,19 @@ Deno.test("a quarter with no reading is unknown, never idle", () => {
   assertEquals(heatPumpRunAfter([0, 0, 0, 0, 100]).age_quarters, 1);
 });
 
-const bands = [{ band_c: -5, hours_w: [1500, 1300, 1000, 700] }, { band_c: 5, hours_w: [800, null, 450, 400] }];
+const bands = [{ band_c: -5, outdoor_c: -3, hours_w: [1500, 1300, 1000, 700] }, { band_c: 5, outdoor_c: 7, hours_w: [800, null, 450, 400] }];
 
-Deno.test("an hour's draw comes from the nearest band that states it, the colder on a tie", () => {
+Deno.test("an hour's draw is a line between the bands on either side, and the nearest band's beyond them", () => {
   assertEquals(heatPumpRunDrawAt(bands, 0, -3), { watts: 1500, band_c: -5 });
   assertEquals(heatPumpRunDrawAt(bands, 0, 7), { watts: 800, band_c: 5 });
-  // 0 to 5 °C is as far from either band: the colder one, which draws more.
-  assertEquals(heatPumpRunDrawAt(bands, 0, 2), { watts: 1500, band_c: -5 });
-  // The warm band never showed a second hour.
+  // Half-way between where the two bands were measured: half-way between their figures.
+  assertEquals(heatPumpRunDrawAt(bands, 0, 2), { watts: 1150, band_c: -5 });
+  assertEquals(heatPumpRunDrawAt(bands, RUNNING_HOUR, 5), { watts: 460, band_c: 5 });
+  // The warm band never showed a second hour: the only band that did stands in at every temperature.
   assertEquals(heatPumpRunDrawAt(bands, 1, 7), { watts: 1300, band_c: -5 });
-  // Colder than anything seen: the coldest band stands in.
+  // Colder or warmer than anything measured: the end band's figure, extended no further.
   assertEquals(heatPumpRunDrawAt(bands, RUNNING_HOUR, -22), { watts: 700, band_c: -5 });
+  assertEquals(heatPumpRunDrawAt(bands, 0, 19), { watts: 800, band_c: 5 });
   assertEquals(heatPumpRunDrawAt(bands, 0, null), null);
 });
 
@@ -75,7 +81,7 @@ function heatPumpHome(run?: HeatPumpRunDraw["run"], learned = true) {
   const d = s.device_models[0];
   d.control_type = "setpoint"; d.load_type = "inverter"; d.active_power_w = 600;
   d.thermostat = { entity_id: "climate.synthetic", minimum_c: 5, maximum_c: 35, step_c: .5, current_temperature_c: 18, target_temperature_c: 18, hvac_action: "idle" };
-  if (learned) d.heat_pump_run = { method: HEAT_PUMP_STARTUP_METHOD, revision: 7, bands: [{ band_c: 10, hours_w: [2000, 1400, 900, 500] }], ...(run ? { run } : {}) };
+  if (learned) d.heat_pump_run = { method: HEAT_PUMP_STARTUP_METHOD, revision: 7, bands: [{ band_c: 10, outdoor_c: 12, hours_w: [2000, 1400, 900, 500] }], ...(run ? { run } : {}) };
   s.thermal_zones![0].maximum_power_w_by_slot = s.slots.map(() => 2000);
   s.thermal_zones![0].model_source = { kind: "general", revision: "synthetic" };
   return s;
@@ -129,7 +135,7 @@ Deno.test("a heat pump with no learned run is planned exactly as before", () => 
 
 Deno.test("a recovering unit is never planned below its steady draw, and a missing steady figure falls back to the measured one", () => {
   const s = heatPumpHome();
-  s.device_models[0].heat_pump_run!.bands = [{ band_c: 10, hours_w: [2000, 300, null, null] }];
+  s.device_models[0].heat_pump_run!.bands = [{ band_c: 10, outdoor_c: 12, hours_w: [2000, 300, null, null] }];
   const heater = roomHeater(s.device_models[0])!;
   assertEquals(roomHeaterRunDraw(heater, 10, 0).watts, 2000);
   // 300 W in the second hour is below the 600 W the unit is measured to run at: 600 W.
@@ -142,17 +148,19 @@ Deno.test("a recovering unit is never planned below its steady draw, and a missi
 
 Deno.test("the figures the Model tab shows are the ones the planner draws", () => {
   const s = heatPumpHome();
-  const shown = [{ band_c: -5, hours_w: [1500, 1300, 1000, 700] }, { band_c: 5, hours_w: [800, null, 300, 400] }, { band_c: 15, hours_w: [500, 450, null, null] }];
+  const shown = [{ band_c: -5, outdoor_c: -3, hours_w: [1500, 1300, 1000, 700] }, { band_c: 5, outdoor_c: 7, hours_w: [800, null, 300, 400] },
+    { band_c: 15, outdoor_c: 16, hours_w: [500, 450, null, null] }];
   s.device_models[0].heat_pump_run!.bands = shown;
   const heater = roomHeater(s.device_models[0])!;
-  for (const band of shown) {
-    const planned = plannedRunHoursW(shown, band.band_c);
-    planned.forEach((watts, hour) => assertEquals(watts, roomHeaterRunDraw(heater, band.band_c, hour).watts, `${band.band_c} °C, hour ${hour}`));
+  for (const outdoor of [-8, -3, 2, 7, 11.5, 16, 21]) {
+    const planned = plannedRunHoursW(shown, outdoor);
+    planned.forEach((watts, hour) => assertEquals(watts, roomHeaterRunDraw(heater, outdoor, hour).watts, `${outdoor} °C, hour ${hour}`));
   }
-  // A missing hour takes the nearest band's; a recovery hour below steady running is planned at steady running.
-  assertEquals(plannedRunHoursW(shown, 5), [800, 1300, 400, 400]);
+  // At a band's own temperature: its figures, a missing hour from the line between its neighbours,
+  // and a recovery hour below steady running planned at steady running.
+  assertEquals(plannedRunHoursW(shown, 7), [800, (1300 * 9 + 450 * 10) / 19, 400, 400]);
   // With no steady figure anywhere the last column is empty: the unit's measured running power is used.
-  assertEquals(plannedRunHoursW([{ band_c: 0, hours_w: [900, null, null, null] }], 0), [900, null, null, null]);
+  assertEquals(plannedRunHoursW([{ band_c: 0, outdoor_c: 2, hours_w: [900, null, null, null] }], 0), [900, null, null, null]);
 });
 
 Deno.test("a second search that cannot be made keeps the first programme, carried through the room at the draws its runs imply", () => {
