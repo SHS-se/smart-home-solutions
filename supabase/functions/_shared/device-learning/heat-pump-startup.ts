@@ -7,6 +7,8 @@
  * states, per 5 °C outdoor band, the peak power of a start, the draw of the
  * hours that follow it, and the draw and peak of steady running (defrost
  * restarts included), so planning can keep starts within the house limit.
+ * Since 2 December 2026 planning reads the draws (planner/heat-pump-draw.ts);
+ * the peaks are still only shown.
  *
  * Evidence is hourly. An hour is assembled from four complete quarters or one
  * native hour; a missing hour is unknown, never idle, and ends any start or
@@ -16,12 +18,11 @@
  * the unit actually ran and the outdoor temperature they had.
  */
 import { heatingBand } from "../planner/heating-bands.ts";
+// The planner reads this model (planner/heat-pump-draw.ts); what both mean by a
+// standby hour and a recovery hour is defined once, there.
+import { HEAT_PUMP_STARTUP_METHOD, RECOVERY_HOURS, STANDBY_W } from "../planner/heat-pump-draw.ts";
 
-export const HEAT_PUMP_STARTUP_METHOD = "heat_pump_startup_v1";
-/** Below this hourly mean the compressor did not run (fan and electronics only). */
-export const STANDBY_W = 100;
-/** Hours after the start hour that belong to its recovery. */
-export const RECOVERY_HOURS = 2;
+export { HEAT_PUMP_STARTUP_METHOD, RECOVERY_HOURS, STANDBY_W };
 export const CHECK_DAYS = 14;
 const HOUR_MS = 3_600_000;
 const MAX_LISTED_STARTS = 200;

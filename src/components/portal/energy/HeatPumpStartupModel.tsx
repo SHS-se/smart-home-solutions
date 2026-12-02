@@ -3,6 +3,7 @@ import { CartesianGrid, ComposedChart, Line, ReferenceLine, Scatter, XAxis, YAxi
 import { ChartContainer } from '@/components/ui/chart';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { formatHeatingRange, HEATING_BAND_WIDTH_C } from '../../../../supabase/functions/_shared/planner/heating-bands';
+import { plannedRunHoursW, readHeatPumpRunBands } from '../../../../supabase/functions/_shared/planner/heat-pump-draw';
 import type { HeatPumpStartup } from './heat-pump-startup-schema';
 import { HeatingBandSelect } from './HeatingBandSelect';
 import { useHomeTimeZone } from './HomeTimeZoneContext';
@@ -172,11 +173,49 @@ function ModelCheck({ check }: { check: HeatPumpStartup['check'] }) {
   </div>;
 }
 
+/** The figures planning reads, from the same function it reads them with. */
+function PlannedDraw({ model }: { model: HeatPumpStartup }) {
+  const { t } = useLanguage();
+  const { number, kw } = useFormat();
+  const bands = readHeatPumpRunBands(model);
+  if (!bands) return null;
+  const title = t('Effekt som planen räknar med', 'Draw the plan counts on');
+  const range = (band_c: number) => formatHeatingRange(band_c, band_c + HEATING_BAND_WIDTH_C, value => number(value, 1));
+  return <div className="space-y-2 border-t pt-4">
+    <h4 className="font-medium">{title}</h4>
+    <div className="overflow-x-auto">
+      <table className="w-full table-fixed text-left" aria-label={title}>
+        <thead className="align-bottom text-muted-foreground">
+          <tr>
+            <th scope="col" className="py-1 pr-2 font-normal">{t('Utomhus', 'Outdoors')}</th>
+            <th scope="col" className="py-1 pr-2 font-normal">{t('Timmen den startar', 'Hour it starts in')}</th>
+            <th scope="col" className="py-1 pr-2 font-normal">{t('Timmen efter', 'Hour after')}</th>
+            <th scope="col" className="py-1 pr-2 font-normal">{t('Tredje timmen', 'Third hour')}</th>
+            <th scope="col" className="py-1 font-normal">{t('Därefter', 'After that')}</th>
+          </tr>
+        </thead>
+        <tbody>
+          {bands.map(band => <tr key={band.band_c} className="border-t align-top">
+            <th scope="row" className="py-1 pr-2 font-normal">{range(band.band_c)}</th>
+            {plannedRunHoursW(bands, band.band_c).map((watts, hour) =>
+              <td key={hour} className="py-1 pr-2 font-medium">{kw(watts)}</td>)}
+          </tr>)}
+        </tbody>
+      </table>
+    </div>
+    <p className="text-xs text-muted-foreground">
+      {t('En kvart med värme planeras med effekten för den timme av körningen den hamnar i. En körning börjar när värmepumpen har stått still i en timme; kortare pauser hör till körningen. Där ett intervall saknar ett värde används det närmaste intervallets, och en start räknas aldrig lägre än timmen efter.',
+        'A heating quarter is planned at the draw of the hour of the run it falls in. A run begins once the heat pump has stood idle for an hour; shorter pauses belong to the run. Where a band has no figure the nearest band\'s is used, and a start is never counted lower than the hour after it.')}
+    </p>
+  </div>;
+}
+
 export function HeatPumpStartupSection({ model }: { model: HeatPumpStartup }) {
   const { t } = useLanguage();
   return <section className="space-y-4 rounded-md border p-4 text-sm">
     <h3 className="font-semibold">{t('Start och drift för värmepumpen', 'Heat pump start-up and running')}</h3>
     <StartPeaks model={model} />
+    <PlannedDraw model={model} />
     <div className="border-t pt-4"><ModelCheck check={model.check} /></div>
   </section>;
 }

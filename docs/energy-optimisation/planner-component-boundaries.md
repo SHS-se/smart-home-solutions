@@ -20,6 +20,7 @@ refactor does not create a new priority or spending policy.
 | `device-learning/pool` | Water/electricity observations, pool loss and response fitting, prospective model-family selection | Room coefficients, commitments, electrical permission |
 | `device-learning/operating-points.ts` | Measured draw and heat per kWh of variable-power equipment, per combination of its power settings | Planning, prices, commands or electrical permission |
 | `device-learning/heat-pump-startup.ts` | A heat pump's start-up peak, recovery draw and running draw and peak per outdoor band, with an out-of-sample check | Planning, commands or electrical permission |
+| `planner/heat-pump-draw.ts` | The planner's reading of that model: a heating quarter's draw by the hour of the run it falls in, and where a unit stands in a run | Fitting, database reads, prices, choosing a schedule |
 | `device-learning/linear-algebra.ts` | Numerical equation solving | Room or pool policy |
 | `planner/models/room/thermal.ts` | Room thermal response and delayed heat | Regression, prices, scheduling |
 | `planner/models/room/connected-exchange.ts` | Native-mean observation/state contract, positive stochastic exchange, causal posterior and coefficient prediction | Database, tariffs, actuator permissions |
@@ -977,8 +978,11 @@ It reports the mean hourly error and bias and how many measured peaks stayed
 within the predicted highest.
 
 The model is recomputed by the device's daily weather-draw refit and stored as
-`operating_points.heat_pump`. It does not enter the planning snapshot, and the
-planner does not read it yet. A failed read keeps the previous model and never
+`operating_points.heat_pump`. Until 2 December 2026 it did not enter the planning
+snapshot and the planner did not read it. Since then a capture carries its draw
+figures and the planner follows them by the hour of the unit's run; see
+[the planned draw](room-heat-pump-model.md#the-planned-draw-built-2-december-2026).
+The start peaks are still read by nothing. A failed read keeps the previous model and never
 holds back the draw refit. Device-key indexing keeps its history read out of
 unrelated rooms' observations. Publication of a draw with
 `heat_pump_startup_unavailable` leaves the same fenced learning job pending; the
@@ -993,7 +997,9 @@ history, so summer cooling still appears in the warm bands.
 `planner/room-heater.ts` derives actuator command families and electrical laws
 from reviewed control/load types and measured running power. It creates no
 second editable capability record. Fixed and duty-cycle equipment has immutable
-ON watts; inverter equipment may select its measured weather draw. Native
+ON watts; inverter equipment may select its measured weather draw, and since
+2 December 2026 a heat pump with a learned start-up model draws by the hour of
+its run instead ([the planned draw](room-heat-pump-model.md#the-planned-draw-built-2-december-2026)). Native
 interval-heater contracts reject changed fixed watts. Search chooses Boolean
 states through the existing constant-input relay branch, including for native
 Setpoint equipment. It does not optimize device temperatures or relay duty.

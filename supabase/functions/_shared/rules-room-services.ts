@@ -3,8 +3,9 @@ import type { RoomNetworkWork } from "./room-network-contract.ts";
 import { roomOutdoorSeries } from "./room-outdoor.ts";
 import { prepareConnectedRoomStage, advanceConnectedRoomBarrier, compileConnectedRoomForecast, compileConnectedRoomCatalog, proposalDependencies, type ConnectedRoomCatalog, type ConnectedRoomProposalNetwork, type ConnectedRoomForecastRequest } from "./rules-connected-room-services.ts";
 import type { RoomHeatingPlan } from "./room-heating-schedule.ts";
-import { compileRoomSchedule, storeRoomCommands, electricalSource, schedulableRoomThermostat } from "./room-scheduling-inputs.ts";
-import { roomHeater, roomHeaterState, roomHeaterCommand, roomHeaterDraw } from "./planner/room-heater.ts";
+import { compileRoomSchedule, followRunDraws, storeRoomCommands, electricalSource, schedulableRoomThermostat } from "./room-scheduling-inputs.ts";
+import { followsRun, roomHeater, roomHeaterRun, roomHeaterRunDraw, roomHeaterState, roomHeaterCommand, roomHeaterDraw } from "./planner/room-heater.ts";
+import { advanceRun, runHour } from "./planner/heat-pump-draw.ts";
 import { heatingModelRuns, type RoomHeatingModelUse } from "./planner/heating-bands.ts";
 import { connectedRoomHeaterSupported, roomResponseEvidenceLimited } from "./planner/room-response.ts";
 import { PlanningError, PlanningInputError } from "./planning-errors.ts";
@@ -232,18 +233,33 @@ function scheduleRoom(snapshot: OptimisationSnapshot, zone: Zone, members: Membe
   retained: Retained, remaining: number[], surplus: number[],
   prices: RoomPrices | undefined, result: RoomServices, trace?: PlanningTrace): {misses:number;plan:RoomHeatingPlan} {
   const n = snapshot.slots.length;
-  const { quarters, controlled, interval_heaters } = compileRoomSchedule(snapshot, zone, [...members, ...relays], retained, remaining, surplus, prices, result);
-  const plan = planRoomHeating(zone.start_temperature_c!, [], quarters, zone.start_stored_heat_c ?? 0, trace, interval_heaters);
+  const compiled = compileRoomSchedule(snapshot, zone, [...members, ...relays], retained, remaining, surplus, prices, result);
+  const { controlled, heaters, outdoor, interval_heaters } = compiled;
+  const search = (quarters: typeof compiled.quarters) =>
+    planRoomHeating(zone.start_temperature_c!, [], quarters, zone.start_stored_heat_c ?? 0, trace, interval_heaters);
+  let quarters = compiled.quarters, plan = search(quarters);
+  if (heaters.some(followsRun)) {
+    // A heat pump's draw follows its runs, which only a programme defines.
+    const followed = followRunDraws(zone, compiled, plan, search);
+    quarters = followed.quarters; plan = followed.plan;
+    const use = result.heating_model_use?.[zone.key];
+    if (use) use.electrical = Object.fromEntries(controlled.map((member, j) =>
+      [member.key, heatingModelRuns(followed.draws.map(draws => electricalSource(member, draws[j].weather, draws[j].run)))]));
+  }
   storeRoomCommands(result, controlled, retained, plan, quarters);
   let misses = 0, previousC = zone.start_temperature_c!;
   let unplanned: ThermostatRoomState = { temperature_c: zone.start_temperature_c!, stored_heat_c: zone.start_stored_heat_c ?? 0, heating_mask: 0 };
+  // Left to its thermostat the unit starts and stops on its own schedule, so its runs are its own too.
+  const unplannedRuns = heaters.map(roomHeaterRun);
   for (let i = 0; i < n; i++) {
     const q = quarters[i];
     let baselineRelayW = 0;
     for (let j = 0; j < controlled.length; j++) {
       const fixed = q.fixed_relays[j];
-      const on = fixed ?? (unplanned.temperature_c < zone.target_c[i] && baselineRelayW + q.relay_w[j] <= q.maximum_w);
-      if (on) baselineRelayW += q.relay_w[j];
+      const watts = followsRun(heaters[j]) ? roomHeaterRunDraw(heaters[j], outdoor[i], runHour(unplannedRuns[j])).watts : q.relay_w[j];
+      const on = fixed ?? (unplanned.temperature_c < zone.target_c[i] && baselineRelayW + watts <= q.maximum_w);
+      if (on) baselineRelayW += watts;
+      unplannedRuns[j] = advanceRun(unplannedRuns[j], on);
     }
     const baseline = projectThermostatQuarter(q, [], unplanned, [], baselineRelayW);
     unplanned = baseline.state;

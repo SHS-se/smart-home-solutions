@@ -246,6 +246,9 @@ export interface EmpiricalDeviceModelInput {
   weather_heating_binding?: string;
   /** Backend-owned profile captured with a single model revision. */
   weather_heating?: WeatherHeatingProfile & { revision: number };
+  /** Backend-owned: a heat pump's learned draw by the hour of its run, and where the
+   * unit stood in a run at capture (planner/heat-pump-draw.ts). */
+  heat_pump_run?: import("./heat-pump-draw.ts").HeatPumpRunDraw;
   /** Current room relay observation captured from the existing actuator. */
   relay_on?: boolean | null;
   /** Explicit membership resolved from the installation mapping, never category alone. */

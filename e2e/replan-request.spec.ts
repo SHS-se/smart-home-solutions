@@ -1132,6 +1132,12 @@ test.describe('requesting a replan', () => {
     await expect(model.getByText('0 / 2', { exact: true })).toBeVisible();
     await expect(model.getByText('46 / 46', { exact: true })).toBeVisible();
     await expect(model.getByText(/^±0[,.]05 kW$/)).toBeVisible();
+    // What planning reads from this model: a start is never counted lower than the hour after it,
+    // and a recovery hour never lower than steady running.
+    const planned = model.getByRole('table', { name: /effekt som planen räknar med|draw the plan counts on/i });
+    await expect(planned.getByRole('row')).toHaveCount(3);
+    await expect(planned.getByRole('row').nth(1).getByRole('cell')).toHaveText([/^1[,.]5 kW$/, /^1[,.]4 kW$/, /^1[,.]2 kW$/, /^1 kW$/]);
+    await expect(planned.getByRole('row').nth(2).getByRole('cell')).toHaveText([/^1[,.]1 kW$/, /^1 kW$/, /^0[,.]8 kW$/, /^0[,.]7 kW$/]);
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await model.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
   });

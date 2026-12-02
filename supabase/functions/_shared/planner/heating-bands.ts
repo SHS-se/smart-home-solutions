@@ -99,6 +99,9 @@ export type HeatingModelSource =
   | { kind: "band"; band_c: number; revision: string; extrapolated?: true }
   | { kind: "weather_curve"; revision: string | number | null; anchors_c: number[] }
   | { kind: "running_power"; watts: number; revision?: string; binding?: string }
+  /** A heat pump's learned draw in one hour of its run: 0 the hour it starts in,
+   * then its recovery hours, last steady running (planner/heat-pump-draw.ts). */
+  | { kind: "heat_pump_run"; hour: number; band_c: number; revision: number }
   | { kind: "empirical" };
 
 export type HeatingModelRun = { from: number; through: number; source: HeatingModelSource };

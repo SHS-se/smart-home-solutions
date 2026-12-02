@@ -1,7 +1,7 @@
 {
   "abi": 18,
   "wasm_sha256": "a2b79dbf8f0bfb8cbf2a177915fb8a24e9ab76e106464de04bfa97ba951a857e",
-  "source_sha256": "7f47afdff1b10ea7120a6236149b6593c33e76de32b8d678467d174a66ccaa5a",
+  "source_sha256": "035941adea9f7a91880478bb333baa4f8d0194f8762ac8c2110fe1804141e16c",
   "rust": "1.99.0",
   "target": "wasm32-unknown-unknown",
   "profile": "release",
@@ -88,6 +88,7 @@
     "supabase/functions/_shared/planner/energy-price-shape.ts",
     "supabase/functions/_shared/planner/ev-usage.ts",
     "supabase/functions/_shared/planner/execution-evidence.ts",
+    "supabase/functions/_shared/planner/heat-pump-draw.ts",
     "supabase/functions/_shared/planner/heating-bands.ts",
     "supabase/functions/_shared/planner/input-error.ts",
     "supabase/functions/_shared/planner/measurement-isolation.ts",

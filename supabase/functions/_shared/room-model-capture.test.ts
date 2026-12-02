@@ -392,6 +392,52 @@ Deno.test("weather draw is pinned only for the matching device in Verification",
   assertEquals(read(prepareRoomModels(snapshot, mappings, bundle, stored).snapshot), undefined);
 });
 
+Deno.test("a heat pump's learned run is captured from its stored model, with where the unit stood at capture", async () => {
+  const { snapshot, mappings, bundle, stored } = syntheticCapture();
+  const mapping = mappings[0], device = snapshot.device_models.find(model => model.key === mapping.key)!;
+  const binding = "climate.unit|sensor.power|sensor.energy";
+  device.load_type = "inverter";
+  device.weather_heating_binding = binding;
+  // Whatever a client sends in this field is not the stored model and is dropped.
+  device.heat_pump_run = { method: "heat_pump_startup_v1", revision: 99, bands: [{ band_c: 0, hours_w: [9000, 9000, 9000, 9000] }] };
+  const startup = { method: "heat_pump_startup_v1", bands: [
+    { band_c: 0, first_hour_w: 1500, recovery_w: [1800, 1100], running_w: 700 }, { band_c: 10, first_hour_w: 900, recovery_w: [600, null], running_w: 400 }] };
+  bundle.devices = [{ device_key: device.key, model_revision: 14, operating_points: { method: "weather_heating_draw_v1", binding, points: [], heat_pump: startup } }];
+  snapshot.outdoor_temperature_c = snapshot.slots.map(() => 2);
+  const read = (value: typeof snapshot) => value.device_models.find(model => model.key === device.key)?.heat_pump_run;
+  const prepared = prepareRoomModels(snapshot, mappings, bundle, stored);
+  // The start hour is planned at no less than the hour after it; no weather draw is needed for the run to be read.
+  assertEquals(read(prepared.snapshot), { method: "heat_pump_startup_v1", revision: 14,
+    bands: [{ band_c: 0, hours_w: [1800, 1800, 1100, 700] }, { band_c: 10, hours_w: [900, 600, null, 400] }] });
+  assertEquals(prepared.snapshot.device_models.find(model => model.key === device.key)?.weather_heating, undefined);
+  // The room's ceiling admits a start at the forecast temperature.
+  assertEquals(prepared.rooms[0].maximum_power_w_by_slot[0], 1800);
+  // A model learned on another meter or actuator is not this device's.
+  device.weather_heating_binding = "replaced";
+  assertEquals(read(prepareRoomModels(snapshot, mappings, bundle, stored).snapshot), undefined);
+  device.weather_heating_binding = binding;
+
+  const keys = prepared.rooms.map(room => room.key), end = Math.floor(Date.parse(snapshot.captured_at) / QUARTER) * QUARTER;
+  const run = async (watts: (quartersAgo: number) => number | null) => {
+    const db = database({
+      get_energy_latest_room_temperatures: () => latest(keys, snapshot.captured_at),
+      energy_optimisation_comfort_schedules: () => routine(keys),
+      get_energy_room_planning_history: () => [{ room_key: mapping.room!.key, temperature_starts: [], outdoor_quarters: [],
+        heater_quarters: Array.from({ length: 96 }, (_, i) => [end - (96 - i) * QUARTER, watts(96 - i)]).filter(([, value]) => value !== null) }],
+    });
+    const result = await captureRoomPlanningState(db, "synthetic-customer", "synthetic-home", prepared.snapshot, prepared.rooms, prepared.rest);
+    return read(result)!.run;
+  };
+  // Idle all day: the next heating quarter is a start.
+  assertEquals(await run(() => 20), { age_quarters: null, idle_quarters: 4 });
+  // Started half an hour ago.
+  assertEquals(await run(ago => ago <= 2 ? 1500 : 20), { age_quarters: 2, idle_quarters: 0 });
+  // Idle, but the two newest quarters have not arrived: they are unknown, never idle.
+  assertEquals(await run(ago => ago <= 2 ? null : 20), { age_quarters: 2, idle_quarters: 0 });
+  // Nothing read at all: running steadily.
+  assertEquals(await run(() => null), { age_quarters: 12, idle_quarters: 0 });
+});
+
 function continuityCapture(model = restModel()) {
   const { snapshot, mappings, bundle } = syntheticCapture();
   const mapping = mappings[0], key = mapping.room!.key;

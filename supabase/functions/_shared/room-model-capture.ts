@@ -5,6 +5,8 @@ import { connectedRoomHeaterSupported, roomResponseEvidenceLimited } from "./pla
 import { estimateRoomState, roomPlanClock, type RoomStateReading } from "./planner/models/room/state.ts";
 import { readDoorwayProbes, type DoorwayProbeRow } from "./room-doorway-probes.ts";
 import { heatingWatts, isWeatherHeatingBinding, readWeatherHeating } from "./planner/weather-heating.ts";
+import { HEAT_PUMP_STARTUP_METHOD, heatPumpRunAfter, readHeatPumpRunBands, RUNNING_HOUR } from "./planner/heat-pump-draw.ts";
+import { followsRun, roomHeater, roomHeaterRunDraw } from "./planner/room-heater.ts";
 /** Joins current room evidence with the stored room models; never learns or schedules. */
 import type { DeviceControlType, OptimisationSnapshot } from "./planner/planning-contracts.ts";
 import type { DeviceModelBundle } from "./device-model-store.ts";
@@ -95,11 +97,18 @@ export function prepareRoomModels(
   const weatherByDevice = new Map((bundle?.devices ?? []).map(row => [row.device_key, row]));
   snapshot = { ...snapshot, device_models: snapshot.device_models.map(model => {
     // Only server-owned, versioned calibration can enter the planner.
-    const { weather_heating: _supplied, ...device } = model;
-    const binding = device.weather_heating_binding;
-    if (device.control_type !== "setpoint" || device.load_type !== "inverter" || device.planning_service === "pool" || !isWeatherHeatingBinding(binding)) return device;
-    const mode = scope?.modes[scope.device_owners[device.key]];
-    const row = weatherByDevice.get(device.key);
+    const { weather_heating: _supplied, heat_pump_run: _suppliedRun, ...unlearned } = model;
+    const binding = unlearned.weather_heating_binding;
+    if (unlearned.control_type !== "setpoint" || unlearned.load_type !== "inverter" || unlearned.planning_service === "pool" || !isWeatherHeatingBinding(binding)) return unlearned;
+    const mode = scope?.modes[scope.device_owners[unlearned.key]];
+    const row = weatherByDevice.get(unlearned.key);
+    // A heat pump's draw by the hour of its run sits beside its weather draw in the same stored
+    // model, learned from the same meter: it is used only while that meter and actuator are the device's.
+    const stored = row?.operating_points as { binding?: unknown; heat_pump?: unknown } | null | undefined;
+    const runBands = unlearned.category === "heating" && stored && typeof stored === "object" && stored.binding === binding
+      ? readHeatPumpRunBands(stored.heat_pump) : null;
+    const device = runBands && row
+      ? { ...unlearned, heat_pump_run: { method: HEAT_PUMP_STARTUP_METHOD, revision: row.model_revision, bands: runBands } } : unlearned;
     const profile = row && readWeatherHeating(row.operating_points, binding);
     if (profile?.versioned && device.category !== "heating") return device;
     const useBand = device.category === "heating" && profile?.versioned && mode === "controlling";
@@ -198,6 +207,20 @@ export function prepareRoomModels(
         (model.weather_heating ? heatingWatts(model.weather_heating, temperature) : null) ?? model.active_power_w ?? 0
       ), 0))
       : null;
+    // A heat pump that follows its runs draws most in the hour it starts in. The room's ceiling
+    // admits that draw, or a start could never be planned. Without a complete outdoor forecast
+    // the ceiling admits the largest start the unit has shown at any temperature.
+    const heaters = room.models.map(model => roomHeater(model));
+    const startDraws = heaters.some(heater => heater && followsRun(heater))
+      ? starts.map((_start, i) => heaters.reduce((sum, heater, j) => {
+        if (!heater) return sum + (room.models[j].active_power_w ?? 0);
+        const learned = heater.power.kind === "inverter" ? heater.power.run : undefined;
+        const hours = Array.from({ length: RUNNING_HOUR + 1 }, (_, hour) => hour);
+        return sum + Math.max(...(outdoor
+          ? hours.map(hour => roomHeaterRunDraw(heater, outdoor[i], hour).watts)
+          : [heater.power.on_w, ...(learned?.bands.flatMap(band => band.hours_w.map(watts => watts ?? 0)) ?? [])]));
+      }, 0))
+      : null;
     for (const member of room.models) {
       const profile = member.weather_heating;
       if (!profile && isWeatherHeatingBinding(member.weather_heating_binding) &&
@@ -222,7 +245,7 @@ export function prepareRoomModels(
     prepared.push({ key: room.key, name: room.name, device_keys: room.models.map(m => m.key),
       model: model ? plannerRoomModel(model).model : null, rated_power_w: ratedPowerW,
       ...(model ? { rest: { model, peer_references: fit!.peer_references }, model_source: { kind: "general" as const, revision: fit!.fitted_at } } : {}),
-      maximum_power_w_by_slot: summerLockout.map((locked, i) => locked ? 0 : Math.max(baselineCapW, weather?.[i] ?? 0)) });
+      maximum_power_w_by_slot: summerLockout.map((locked, i) => locked ? 0 : Math.max(baselineCapW, weather?.[i] ?? 0, startDraws?.[i] ?? 0)) });
   }
   return { snapshot, rooms: prepared, rest: { names: stored.names, location: stored.location } };
 }
@@ -457,6 +480,17 @@ export async function captureRoomPlanningState(
       return { ...room, model: null };
     }
   });
+  // Where each heat pump stood in a run at capture, from the last day's metered quarters. The
+  // meter read here is the room's: it tells one unit's runs only where that unit is the room's
+  // only heater. Any other heat pump is taken to be running steadily, never to be about to start.
+  const runs = new Map<string, ReturnType<typeof heatPumpRunAfter>>();
+  for (const room of initializedRooms) {
+    if (!room.rest || room.device_keys.length !== 1) continue;
+    const watts = new Map(historyByRoom.get(room.key)?.heater_quarters ?? []);
+    runs.set(room.device_keys[0], heatPumpRunAfter(quarters.map(start => watts.get(start))));
+  }
+  if (runs.size) snapshot = { ...snapshot, device_models: snapshot.device_models.map(model =>
+    model.heat_pump_run && runs.has(model.key) ? { ...model, heat_pump_run: { ...model.heat_pump_run, run: runs.get(model.key)! } } : model) };
   const { zones, warnings } = roomPlanningZones(snapshot, initializedRooms, {
     schedules, temperature_c: temperature, temperature_observation: observations, recent_heat_w: recent, stored_heat_c: stored,
     passive_heat_c_per_h: given, doorway_boundary_c: boundaries,

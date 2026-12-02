@@ -375,3 +375,9 @@ their measured electrical model may vary their expected ON draw. Comfort
 objectives and temperature forecasts remain planner inputs/outputs, separately
 from native actuator settings. This supersedes earlier shared-room relay
 controllers and numerical room-device setpoint scheduling.
+
+User requirement, 2 December 2026: a heat pump must not be planned as one fixed
+consumption. Its expected draw in a heating quarter follows its measured
+electrical model: more in the hours after a start than in steady running, by
+outdoor temperature. The instruction stays a whole-quarter Boolean. See
+[the planned draw](room-heat-pump-model.md#the-planned-draw-built-2-december-2026).

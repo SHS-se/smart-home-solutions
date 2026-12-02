@@ -23,7 +23,9 @@ import type {
 } from "./rules-room-services.ts";
 import type { OptimisationSnapshot } from "./planner/planning-contracts.ts";
 import type { DeviceCommand } from "./planner/device-commands.ts";
-import { roomHeater, roomHeaterDraw, roomHeaterState, roomHeaterCommand } from "./planner/room-heater.ts";
+import { roomHeater, roomHeaterDraw, roomHeaterRun, roomHeaterRunDraw, roomHeaterState, roomHeaterCommand, type RoomHeater } from "./planner/room-heater.ts";
+import { advanceRun, runHour, RUNNING_HOUR } from "./planner/heat-pump-draw.ts";
+import { projectThermostatQuarter, type ThermostatRoomState } from "./planner/thermostat.ts";
 
 /** Verification forecasts the same interval heating it would execute in Controlling. */
 export function schedulableRoomThermostat(member: Member, scope: OptimisationSnapshot["operating_scope"]):
@@ -53,9 +55,12 @@ export function empiricalHeaterWatts(member: Member, slot: number, retained?: De
 export function electricalSource(
   member: Member,
   draw: ReturnType<typeof heatingDraw>,
+  run?: { hour: number; band_c: number; revision: number },
 ): HeatingModelSource {
   const point = draw?.band;
-  return point
+  return run
+    ? { kind: "heat_pump_run", ...run }
+    : point
     ? { kind: "band", band_c: point.band_c, revision: point.revision }
     : draw?.anchors_c
     ? {
@@ -115,9 +120,11 @@ export function compileRoomSchedule(
       0,
       Math.min(zone.maximum_power_w_by_slot[i], remaining[i]),
     );
-    const runningPower = heaters.map(heater => roomHeaterDraw(heater, conditions.outdoor_c));
+    // Steady running first: a heat pump's place in a run is known only once a
+    // programme exists (followRunDraws below).
+    const runningPower = heaters.map(heater => roomHeaterRunDraw(heater, conditions.outdoor_c, RUNNING_HOUR));
     if (zone.model_source) {
-      controlled.forEach((member, j) => electricalUse[j].push(electricalSource(member, runningPower[j])));
+      controlled.forEach((member, j) => electricalUse[j].push(electricalSource(member, runningPower[j].weather, runningPower[j].run)));
     }
     const transition = roomTransition(physics, conditions);
     return {
@@ -134,7 +141,7 @@ export function compileRoomSchedule(
       ),
       maximum_c: zone.comfort_max_c[i],
       maximum_w,
-      relay_w: heaters.map((heater, j) => runningPower[j]?.watts ?? heater.power.on_w),
+      relay_w: runningPower.map(draw => draw.watts),
       fixed_relays: controlled.map((member, j) => roomHeaterState(heaters[j], retained[i]?.device_commands?.[member.key]) ?? null),
       fixed_targets_c: [],
       ...(shared ? { room_target: { preferred_c: zone.target_c[i], fixed_c: null, fixed_switches: [] } } : {}),
@@ -154,8 +161,77 @@ export function compileRoomSchedule(
       ),
     };
   }
-  return { quarters, controlled, heaters, interval_heaters: heaters.map(heater =>
+  return { quarters, controlled, heaters, outdoor, interval_heaters: heaters.map(heater =>
     heater.power.kind === "fixed" ? {kind: "fixed" as const, on_w: heater.power.on_w} : {kind: "inverter" as const}) };
+}
+
+type RunDraw = ReturnType<typeof roomHeaterRunDraw>;
+
+/**
+ * What every quarter would draw from each heater under a programme, heating or
+ * not: a heat pump's draw follows the hour of its run, counted from where the
+ * unit stood at capture. An idle quarter carries what it would draw if it were
+ * turned on, which is what a search weighing that quarter needs to know.
+ */
+export function programmeDraws(heaters: readonly RoomHeater[], outdoor: readonly (number | null)[],
+  relaysOn: readonly (readonly boolean[])[]): RunDraw[][] {
+  const runs = heaters.map(roomHeaterRun);
+  return relaysOn.map((on, i) => heaters.map((heater, j) => {
+    const draw = roomHeaterRunDraw(heater, outdoor[i], runHour(runs[j]));
+    runs[j] = advanceRun(runs[j], on[j] === true);
+    return draw;
+  }));
+}
+
+const withDraws = (quarters: readonly RoomQuarter[], draws: readonly RunDraw[][]): RoomQuarter[] =>
+  quarters.map((quarter, i) => ({ ...quarter, relay_w: draws[i].map(draw => draw.watts) }));
+
+/** A programme carried through the room with the draws given, by the projector the search's own baseline uses. */
+export function projectProgramme(zone: Zone, quarters: readonly RoomQuarter[], plan: RoomHeatingPlan): RoomHeatingPlan {
+  let state: ThermostatRoomState = { temperature_c: zone.start_temperature_c!, stored_heat_c: zone.start_stored_heat_c ?? 0, heating_mask: 0 };
+  const power_w: number[] = [], temperature_c: number[] = [], shortfall_c: number[] = [];
+  quarters.forEach((quarter, i) => {
+    const watts = quarter.relay_w.reduce((sum, draw, j) => sum + (plan.relays_on[i][j] ? draw : 0), 0);
+    state = projectThermostatQuarter(quarter, [], state, [], watts).state;
+    power_w.push(watts);
+    temperature_c.push(state.temperature_c);
+    shortfall_c.push(Math.max(0, quarter.required_c - state.temperature_c));
+  });
+  return { ...plan, power_w, temperature_c, shortfall_c };
+}
+
+/**
+ * Let a heat pump's draw follow its runs (user requirement, 2 December 2026).
+ *
+ * The search chooses whole quarters and is given each quarter's draw before it
+ * starts, but a heat pump's draw depends on the programme: more in the hours
+ * after a start than once it runs steadily. So the first programme is searched
+ * at steady draws, every quarter is then given the draw its place in that
+ * programme's runs implies, and the search is repeated once on those. If the
+ * second programme moved a run, its quarters are finally carried through the
+ * room with the draws its own runs imply, so the published power, temperature
+ * and comfort always belong to the published programme. Nothing here can fail
+ * a plan: a second search that cannot be made keeps the first programme.
+ */
+export function followRunDraws(zone: Zone, compiled: { quarters: RoomQuarter[]; heaters: readonly RoomHeater[]; outdoor: readonly (number | null)[] },
+  first: RoomHeatingPlan, search: (quarters: RoomQuarter[]) => RoomHeatingPlan): { quarters: RoomQuarter[]; plan: RoomHeatingPlan; draws: RunDraw[][] } {
+  const { heaters, outdoor } = compiled;
+  const implied = programmeDraws(heaters, outdoor, first.relays_on);
+  const differs = (quarters: readonly RoomQuarter[], draws: readonly RunDraw[][], on?: readonly (readonly boolean[])[]) =>
+    quarters.some((quarter, i) => quarter.relay_w.some((watts, j) => (!on || on[i][j]) && watts !== draws[i][j].watts));
+  // No quarter draws anything but its steady figure: the first search already stands.
+  if (!differs(compiled.quarters, implied)) return { quarters: compiled.quarters, plan: first, draws: implied };
+  const labelled = withDraws(compiled.quarters, implied);
+  let plan = first, searched = false;
+  try {
+    plan = search(labelled);
+    searched = true;
+  } catch (error) {
+    console.warn("[ROOM-SCHEDULE] run-following search not made; the first programme is kept", zone.key, error instanceof Error ? error.message : String(error));
+  }
+  const draws = searched ? programmeDraws(heaters, outdoor, plan.relays_on) : implied;
+  const quarters = withDraws(compiled.quarters, draws);
+  return { quarters, draws, plan: searched && !differs(labelled, draws, plan.relays_on) ? plan : projectProgramme(zone, quarters, plan) };
 }
 
 export function storeRoomCommands(

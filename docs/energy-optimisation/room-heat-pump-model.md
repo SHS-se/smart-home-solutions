@@ -1,8 +1,90 @@
 # Air-to-air heat pumps in the room model
 
-Status: proposal, not built. Opened 1 December 2026 at the owner's request.
-The owner's priority for now is the rooms with resistive heaters; this note
-keeps what is known about the heat pump rooms so it is not lost.
+Status: opened 1 December 2026 at the owner's request, as a proposal. On
+2 December the owner asked for the heat pump planning to be fixed, in this
+order: the planned draw follows the unit's runs (built, "The planned draw"
+below); planned and metered electricity are compared hour by hour; then the
+outdoor-temperature term in the room fit ("Proposal" below).
+
+## The planned draw (built 2 December 2026)
+
+User requirement, 2 December 2026: "The aircons are currently being planned as
+a fixed energy consumption, and nothing could be further from the truth." A
+heat pump draws more while it recovers from standing idle than once it runs
+steadily.
+
+What was wrong. Since 27 November room heating is a whole-quarter heat/no-heat
+programme, and every heating quarter of a heat pump drew one figure: its
+weather draw for the quarter's outdoor temperature (the median over days of
+all its heating hours, starts and steady running mixed), or its single
+running-power figure where no weather draw was attached. The start-up model
+learned since 24 November (start hour, two recovery hours and steady running
+per 5 °C outdoor band) was shown on the Model tab and read by nothing.
+
+Evidence, from the owner's two heat pump rooms over the heating season so far
+(measured figures are kept outside this repository): one unit runs in long
+stretches and draws only a little more after a start; the other runs in short
+stretches, draws far more in the hours after a start than in steady running,
+and uses most of its electricity in those hours. In both, the start hour's metered
+mean is often below the hour after it, because the start falls part-way
+through the clock hour.
+
+What planning does now (`planner/heat-pump-draw.ts`,
+`followRunDraws` in `room-scheduling-inputs.ts`):
+
+- A heat pump with a stored start-up model is captured with that model's
+  figures per outdoor band: the hour a run starts in, the two hours after it,
+  and steady running. The start hour is taken at no less than the hour after
+  it. The model must have been learned on the device's present meter and
+  actuator.
+- A run starts with the first heating quarter after the unit has stood idle
+  for a whole hour, the learner's standby hour. A shorter pause belongs to the
+  run it interrupts. A heating quarter draws the figure of the hour of the run
+  it falls in, from the nearest outdoor band that states it (the colder on a
+  tie), and never less than steady running. Steady running is the model's own
+  figure; where it states none, the weather draw or running power as before.
+- Where the unit stood in a run at capture comes from the room's last day of
+  metered quarters (under 100 W is idle), where the unit is the room's only
+  heater. A quarter with no reading is unknown, never idle, so late or missing
+  data cannot turn the next quarter into a start. A unit about which nothing
+  is known is taken to be running steadily.
+- The search chooses whole quarters and must be given each quarter's draw
+  beforehand, but the draw depends on the programme. So the programme is
+  searched once at steady draws; every quarter is then given the draw its
+  place in that programme's runs implies (an idle quarter: what it would draw
+  if turned on) and the search is repeated once. If the second programme moved
+  a run, it is carried through the room at the draws its own runs imply. The
+  published power, temperature and comfort therefore always belong to the
+  published programme. A second search that cannot be made keeps the first
+  programme; nothing here takes a room out of a plan. The solver is unchanged.
+- The room's power ceiling admits a start. The plan records, per quarter,
+  which hour of the run and which band its draw came from
+  (`heating_model_use`, source `heat_pump_run`). The device's Model tab shows
+  the figures under "Draw the plan counts on", from the function planning
+  reads them with.
+- The comparison with the room left to its thermostat follows that
+  thermostat's own runs, so a plan is not credited for starts it also makes.
+- Cost: one more search for each room with such a heat pump, nothing for any
+  other room. Measured on the synthetic nine-room, three-day CPU fixture with
+  every room given a heat pump: about 20 ms more per room on the baseline
+  machine. `deno task test:planner-handler-cpu` passes unchanged.
+
+Known approximations, not yet addressed:
+
+- The room model credits a start's electricity with the same warming per kWh
+  as any other. A unit working hard has a lower COP.
+- The figures are hourly, learned while the unit held a setpoint under its own
+  thermostat. Under whole-quarter commands the unit may be asked for heat in a
+  different pattern; the hour of the run is the nearest thing measured. How
+  hard an inverter works really follows from how far the room is below its
+  setpoint, which is the room model's side of the problem.
+- A start's peak power (also in the start-up model) is not reserved against
+  the house limit; only the hour's mean draw is planned.
+- A room planned on its measured electricity (no stored room model), and a
+  heating quarter retained from an accepted plan in such a room, still use
+  the weather draw.
+- The earlier connected-network stages, which planning no longer reaches,
+  take every heating quarter at the steady figure.
 
 ## The problem
 

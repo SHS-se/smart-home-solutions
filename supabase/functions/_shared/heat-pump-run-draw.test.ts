@@ -1,0 +1,181 @@
+// Every unit, room and reading below is SYNTHETIC; none is a measured household.
+import { assert, assertAlmostEquals, assertEquals } from "@std/assert";
+import { roomHome } from "../../../tests/planner-contracts/synthetic.ts";
+import { learnHeatPumpStartup, type HeatPumpInterval } from "./device-learning/heat-pump-startup.ts";
+import { advanceRun, HEAT_PUMP_STARTUP_METHOD, heatPumpRunAfter, heatPumpRunDrawAt, plannedRunHoursW, readHeatPumpRunBands, runHours, RUNNING_HOUR, STEADY_RUN,
+  type HeatPumpRunDraw } from "./planner/heat-pump-draw.ts";
+import { roomHeater, roomHeaterRunDraw } from "./planner/room-heater.ts";
+import { followRunDraws, programmeDraws } from "./room-scheduling-inputs.ts";
+import { prepareRoomServices } from "./rules-room-services.ts";
+
+const HOUR = 3_600_000;
+const hour = (index: number, watts: number, outdoor: number): HeatPumpInterval =>
+  ({ start_ms: index * HOUR, duration_s: 3600, energy_kwh: watts / 1000, peak_w: null, outdoor_c: outdoor });
+
+Deno.test("the planner reads the learner's model: a start is never planned below the hour after it", () => {
+  // Three runs at 2 °C. Each starts part-way through its hour, so the start hour's mean (600 W) is below
+  // the hour after it (1,200 W); then 900 W, then steady at 500 W.
+  const intervals: HeatPumpInterval[] = [];
+  for (let run = 0; run < 3; run++) {
+    const at = run * 24;
+    intervals.push(hour(at, 20, 2), hour(at + 1, 600, 2), hour(at + 2, 1200, 2), hour(at + 3, 900, 2),
+      hour(at + 4, 500, 2), hour(at + 5, 500, 2), hour(at + 6, 20, 2));
+  }
+  const model = learnHeatPumpStartup(intervals, 80 * HOUR);
+  assertEquals(readHeatPumpRunBands(model), [{ band_c: 0, hours_w: [1200, 1200, 900, 500] }]);
+  // What is not a start-up model, or states nothing, is no profile at all.
+  assertEquals(readHeatPumpRunBands({ ...model, method: "another_method" }), null);
+  assertEquals(readHeatPumpRunBands({ method: HEAT_PUMP_STARTUP_METHOD, bands: [{ band_c: 0, first_hour_w: null, recovery_w: [null, null], running_w: null }] }), null);
+  assertEquals(readHeatPumpRunBands(null), null);
+});
+
+Deno.test("a run starts after a whole idle hour; a shorter pause belongs to the run it interrupts", () => {
+  const idle = heatPumpRunAfter([0, 0, 0, 0]);
+  assertEquals(idle, { age_quarters: null, idle_quarters: 4 });
+  const on = true, off = false;
+  // Start hour, a three-quarter pause inside the run, then the hours after: 0 0 . . . 1 1 1 2 …
+  assertEquals(runHours([on, on, off, off, off, on, on, on, on, on, on, on, on], idle),
+    [0, 0, null, null, null, 1, 1, 1, 2, 2, 2, 2, 3]);
+  // A whole idle hour ends the run: the next heating quarter is a start again.
+  assertEquals(runHours([on, off, off, off, off, on], idle), [0, null, null, null, null, 0]);
+  // A unit about which nothing is known is running steadily, never about to start.
+  assertEquals(runHours([on, on], STEADY_RUN), [RUNNING_HOUR, RUNNING_HOUR]);
+  assertEquals(advanceRun(STEADY_RUN, true), STEADY_RUN);
+});
+
+Deno.test("a quarter with no reading is unknown, never idle", () => {
+  // Idle for a day, then the two newest quarters have not been uploaded yet: the next quarter is still in the start hour.
+  assertEquals(runHours([true], heatPumpRunAfter([...Array(94).fill(0), null, undefined])), [0]);
+  // Nothing read at all: steady running.
+  assertEquals(heatPumpRunAfter(Array(96).fill(null)), STEADY_RUN);
+  // 99 W is the fan; 100 W is the compressor.
+  assertEquals(heatPumpRunAfter([99, 99, 99, 99]).age_quarters, null);
+  assertEquals(heatPumpRunAfter([0, 0, 0, 0, 100]).age_quarters, 1);
+});
+
+const bands = [{ band_c: -5, hours_w: [1500, 1300, 1000, 700] }, { band_c: 5, hours_w: [800, null, 450, 400] }];
+
+Deno.test("an hour's draw comes from the nearest band that states it, the colder on a tie", () => {
+  assertEquals(heatPumpRunDrawAt(bands, 0, -3), { watts: 1500, band_c: -5 });
+  assertEquals(heatPumpRunDrawAt(bands, 0, 7), { watts: 800, band_c: 5 });
+  // 0 to 5 °C is as far from either band: the colder one, which draws more.
+  assertEquals(heatPumpRunDrawAt(bands, 0, 2), { watts: 1500, band_c: -5 });
+  // The warm band never showed a second hour.
+  assertEquals(heatPumpRunDrawAt(bands, 1, 7), { watts: 1300, band_c: -5 });
+  // Colder than anything seen: the coldest band stands in.
+  assertEquals(heatPumpRunDrawAt(bands, RUNNING_HOUR, -22), { watts: 700, band_c: -5 });
+  assertEquals(heatPumpRunDrawAt(bands, 0, null), null);
+});
+
+function heatPumpHome(run?: HeatPumpRunDraw["run"], learned = true) {
+  // The room loses 30 W per °C and stores 1 kWh per °C; 10 °C outdoors, 18 °C now, 20 °C wanted.
+  const s = roomHome({ gain_c_per_wh: .001, cooling_constant_per_h: .03, background_gain_c_per_h: 0, thermal_capacity_wh_per_c: 1000,
+    heat_loss_w_per_c: 30, time_constant_h: 1 / .03, heating_rate_c_per_h: 1, r2: 1, sample_count: 1000, residual_std_c: 0 });
+  s.schema_version = 12;
+  const d = s.device_models[0];
+  d.control_type = "setpoint"; d.load_type = "inverter"; d.active_power_w = 600;
+  d.thermostat = { entity_id: "climate.synthetic", minimum_c: 5, maximum_c: 35, step_c: .5, current_temperature_c: 18, target_temperature_c: 18, hvac_action: "idle" };
+  if (learned) d.heat_pump_run = { method: HEAT_PUMP_STARTUP_METHOD, revision: 7, bands: [{ band_c: 10, hours_w: [2000, 1400, 900, 500] }], ...(run ? { run } : {}) };
+  s.thermal_zones![0].maximum_power_w_by_slot = s.slots.map(() => 2000);
+  s.thermal_zones![0].model_source = { kind: "general", revision: "synthetic" };
+  return s;
+}
+const heating = (s: ReturnType<typeof heatPumpHome>, result: ReturnType<typeof prepareRoomServices>) =>
+  result.commands[s.device_models[0].key].map(command => command.type === "heating_schedule" && command.heating === true);
+
+Deno.test("a heat pump's planned draw follows its runs, and the published room is the one that draw heats", () => {
+  for (const run of [{ age_quarters: null, idle_quarters: 4 }, undefined]) {
+    const s = heatPumpHome(run), key = s.device_models[0].key;
+    const result = prepareRoomServices(s);
+    const on = heating(s, result), hours = runHours(on, run ?? STEADY_RUN);
+    const draw = [2000, 1400, 900, 500];
+    let temperature = 18;
+    on.forEach((heats, i) => {
+      // Every heating quarter draws what its place in the published programme's runs implies …
+      const watts = heats ? draw[hours[i]!] : 0;
+      assertEquals(result.power[key][i], watts, `quarter ${i}`);
+      assertEquals(result.room_power.synthetic_room[i], watts);
+      // … and the published temperature is the room heated by exactly that.
+      const equilibrium = 10 + .001 * watts / .03;
+      temperature = equilibrium + (temperature - equilibrium) * Math.exp(-.03 * .25);
+      assertAlmostEquals(result.temperature.synthetic_room[i]!, temperature, 1e-6);
+    });
+    assert(on.some(Boolean), "an 18 °C room wanted at 20 °C is heated");
+    // The idle unit's first heating quarter is a start; the unit nothing is known about runs steadily.
+    assertEquals(result.power[key][on.indexOf(true)], run ? 2000 : 500);
+    // The plan records which hour of the run each quarter's draw came from.
+    const sources = result.heating_model_use!.synthetic_room.electrical[key];
+    for (const [i, heats] of on.entries()) {
+      if (!heats) continue;
+      const used = sources.find(span => span.from <= i && i <= span.through)!.source;
+      assertEquals(used, { kind: "heat_pump_run", hour: hours[i]!, band_c: 10, revision: 7 });
+    }
+  }
+});
+
+Deno.test("an idle heat pump is planned to heat for less time than its steady draw alone would need", () => {
+  const followed = heatPumpHome({ age_quarters: null, idle_quarters: 4 }), flat = heatPumpHome(undefined, false);
+  flat.device_models[0].active_power_w = 500;
+  const quarters = (s: ReturnType<typeof heatPumpHome>) => heating(s, prepareRoomServices(s)).filter(Boolean).length;
+  assert(quarters(followed) < quarters(flat), "a start delivers its heat sooner");
+});
+
+Deno.test("a heat pump with no learned run is planned exactly as before", () => {
+  const s = heatPumpHome(undefined, false), key = s.device_models[0].key;
+  const result = prepareRoomServices(s);
+  heating(s, result).forEach((heats, i) => assertEquals(result.power[key][i], heats ? 600 : 0));
+  assert(result.heating_model_use!.synthetic_room.electrical[key].every(span => span.source.kind === "running_power"));
+});
+
+Deno.test("a recovering unit is never planned below its steady draw, and a missing steady figure falls back to the measured one", () => {
+  const s = heatPumpHome();
+  s.device_models[0].heat_pump_run!.bands = [{ band_c: 10, hours_w: [2000, 300, null, null] }];
+  const heater = roomHeater(s.device_models[0])!;
+  assertEquals(roomHeaterRunDraw(heater, 10, 0).watts, 2000);
+  // 300 W in the second hour is below the 600 W the unit is measured to run at: 600 W.
+  assertEquals(roomHeaterRunDraw(heater, 10, 1), { watts: 600, weather: null });
+  assertEquals(roomHeaterRunDraw(heater, 10, RUNNING_HOUR), { watts: 600, weather: null });
+  // A malformed captured profile is no profile: the unit is planned as before.
+  s.device_models[0].heat_pump_run = { method: HEAT_PUMP_STARTUP_METHOD, revision: 7, bands: [] };
+  assertEquals(roomHeaterRunDraw(roomHeater(s.device_models[0])!, 10, 0), { watts: 600, weather: null });
+});
+
+Deno.test("the figures the Model tab shows are the ones the planner draws", () => {
+  const s = heatPumpHome();
+  const shown = [{ band_c: -5, hours_w: [1500, 1300, 1000, 700] }, { band_c: 5, hours_w: [800, null, 300, 400] }, { band_c: 15, hours_w: [500, 450, null, null] }];
+  s.device_models[0].heat_pump_run!.bands = shown;
+  const heater = roomHeater(s.device_models[0])!;
+  for (const band of shown) {
+    const planned = plannedRunHoursW(shown, band.band_c);
+    planned.forEach((watts, hour) => assertEquals(watts, roomHeaterRunDraw(heater, band.band_c, hour).watts, `${band.band_c} °C, hour ${hour}`));
+  }
+  // A missing hour takes the nearest band's; a recovery hour below steady running is planned at steady running.
+  assertEquals(plannedRunHoursW(shown, 5), [800, 1300, 400, 400]);
+  // With no steady figure anywhere the last column is empty: the unit's measured running power is used.
+  assertEquals(plannedRunHoursW([{ band_c: 0, hours_w: [900, null, null, null] }], 0), [900, null, null, null]);
+});
+
+Deno.test("a second search that cannot be made keeps the first programme, carried through the room at the draws its runs imply", () => {
+  const s = heatPumpHome({ age_quarters: null, idle_quarters: 4 }), zone = s.thermal_zones![0];
+  const heaters = [roomHeater(s.device_models[0])!], outdoor = s.slots.map(() => 10);
+  const step = (hours: number) => ({ decay: Math.exp(-.03 * hours), offset_c: 10 * (1 - Math.exp(-.03 * hours)), stored_heat_release: 0,
+    gain_c_per_w: .001 / .03 * (1 - Math.exp(-.03 * hours)), stored_heat_gain_c_per_w: 0, carry: 0 });
+  const quarters = Array.from({ length: 6 }, () => ({ hours: .25, steps: 15, step: step(.25 / 15), transition: step(.25), required_c: 20, maximum_c: 25,
+    maximum_w: 2000, relay_w: [500], fixed_relays: [null], fixed_targets_c: [], import_sek_per_kwh: 1, export_sek_per_kwh: 0, surplus_w: 0 }));
+  const relays_on = [[true], [true], [false], [true], [true], [true]];
+  const first = { power_w: [], thermostat_w: [], targets_c: [], relays_on, temperature_c: [], shortfall_c: [] };
+  const result = followRunDraws(zone, { quarters, heaters, outdoor }, first, () => { throw new Error("No native room command fits the configured electrical headroom"); });
+  assertEquals(result.plan.relays_on, relays_on);
+  // Start hour for four quarters of the run, pause included, then the hour after.
+  assertEquals(result.plan.power_w, [2000, 2000, 0, 2000, 1400, 1400]);
+  assertEquals(result.quarters.map(quarter => quarter.relay_w[0]), [2000, 2000, 2000, 2000, 1400, 1400]);
+  let temperature = 18;
+  result.plan.power_w.forEach((watts, i) => {
+    const equilibrium = 10 + .001 * watts / .03;
+    temperature = equilibrium + (temperature - equilibrium) * Math.exp(-.03 * .25);
+    assertAlmostEquals(result.plan.temperature_c[i], temperature, 1e-9);
+    assertAlmostEquals(result.plan.shortfall_c[i], Math.max(0, 20 - temperature), 1e-9);
+  });
+  // An idle quarter carries what it would draw if it were turned on.
+  assertEquals(programmeDraws(heaters, outdoor, [[false], [false]]).map(draws => draws[0].watts), [2000, 2000]);
+});
