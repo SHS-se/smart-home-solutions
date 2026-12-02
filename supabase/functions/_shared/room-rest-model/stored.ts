@@ -43,6 +43,27 @@ export async function storedHomeLocation(service: Database, homeId: string): Pro
     ? { latitude: place.data.latitude as number, longitude: place.data.longitude as number } : null;
 }
 
+/**
+ * Whether the room's heater is a heat pump: every heater set up in the room is an inverter
+ * load, the same definition the start-up model uses. Its warming per kWh is then learned by
+ * outdoor temperature (fit.ts, `heater_follows_outdoor`). A room that also has another kind of
+ * heater on its meter is not: its electricity is a mix. Never throws: a room whose heaters
+ * cannot be read is fitted with one figure per kWh, as every room was before.
+ */
+export async function roomHeatedByHeatPump(service: Database, homeId: string, roomKey: string): Promise<boolean> {
+  try {
+    const { data, error } = await service.from("energy_optimisation_devices")
+      .select("load_type_override,suggested_load_type,mapping_summary,retired_at")
+      .eq("home_id", homeId).eq("category", "heating").order("device_key").range(0, 499);
+    if (error) throw new Error(error.message);
+    const heaters = (Array.isArray(data) ? data : []).filter(row => row && !row.retired_at && row.mapping_summary?.room_key === roomKey);
+    return heaters.length > 0 && heaters.every(row => (row.load_type_override ?? row.suggested_load_type) === "inverter");
+  } catch (failure) {
+    console.error("[ROOM-REST] heaters not read", failure instanceof Error ? failure.message : String(failure));
+    return false;
+  }
+}
+
 /** What is stored from a fit: the model and a reference table for each connected room it reads,
  * made from that room's temperatures in this room's own history. */
 export function storedRoomRestFit(fit: RoomRestFit): { model: RoomRestModel | null; peer_references: Record<string, ConnectedRoomReference | null>; through_hour: number | null } {
@@ -126,9 +147,10 @@ export async function refreshStoredRoomRest(service: Database, homeId: string, c
     await update({ checked_at: new Date(nowMs).toISOString(), backlog: null, retry_after: null });
     return { ...base, outcome: "current" };
   }
-  const [{ series, thermometers }, location] = await Promise.all([readRoomRestHistory(service, homeId, roomKey, peers), storedHomeLocation(service, homeId)]);
+  const [{ series, thermometers }, location, heatPump] = await Promise.all([readRoomRestHistory(service, homeId, roomKey, peers), storedHomeLocation(service, homeId),
+    roomHeatedByHeatPump(service, homeId, roomKey)]);
   const started = performance.now();
-  const fit = fitRoomRestHistory(series, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS, location, thermometers });
+  const fit = fitRoomRestHistory(series, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS, location, thermometers, heater_follows_outdoor: heatPump });
   const fitMs = Math.round(performance.now() - started);
   const { bytes } = await storeRoomRestFit(service, homeId, customerId, roomKey, fit, { now_ms: nowMs, fit_ms: fitMs, checked: true });
   await update({});

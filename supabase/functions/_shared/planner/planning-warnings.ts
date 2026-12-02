@@ -17,6 +17,8 @@ const ROUTINE_LEARNING_CODES = new Set([
   "ev_replacement_price_history", "ev_usage_history_late",
   // The room resting-temperature model: a room not fitted yet, and what stood in for a missing forecast.
   "room_model_pending", "room_connected_colder", "room_sun_estimate", "room_surroundings_estimate",
+  // A heat pump room's forecast is outside the outdoor temperatures its warming per kWh was measured in.
+  "room_heater_outdoor_range",
 ]);
 
 export function actionablePlanningWarnings(warnings: readonly PlanningWarning[]): PlanningWarning[] {

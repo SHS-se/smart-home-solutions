@@ -5,7 +5,7 @@ Status: opened 1 December 2026 at the owner's request, as a proposal. On
 order: the planned draw follows the unit's runs (built, "The planned draw"
 below); planned and metered electricity are compared hour by hour (done,
 "Planned against metered" below); then the outdoor-temperature term in the
-room fit ("Proposal" below).
+room fit (built, "Heat per kWh by outdoor temperature" below).
 
 ## The planned draw (built 2 December 2026)
 
@@ -212,6 +212,91 @@ model" in the room model:
   `b` must come out near zero. If they show a slope too, the term is absorbing
   something else and is not kept;
 - whether the learned curve has the shape of the manufacturer's (below).
+
+## Heat per kWh by outdoor temperature (built 2 December 2026)
+
+The proposal above, built as the owner's third step and judged as the section
+before this one requires.
+
+**What the fit does** (`room-rest-model/fit.ts`, `heater_follows_outdoor`).
+For a heat pump room the heater term is a line over the outdoor temperatures
+the heater has run in:
+
+    heater · S   →   (a + b · (T_outdoor − T_cold)) · S
+
+- `T_cold` and `T_warm` are the ends of the outdoor temperatures of the
+  heater's heated hours, with a twentieth of those hours left out at each end
+  so one freak hour does not set them. `a` is the warming per kWh at `T_cold`;
+  `b` is how much more for every °C above it, up to `T_warm`. Both are
+  nonnegative like every other coefficient, so the warming per kWh is never
+  negative and never rises with the cold.
+- Outside that range the figure is held at the nearer end, in the fit, in
+  every figure shown and in planning. A plan whose forecast is colder than
+  `T_cold` carries a note naming the room and both temperatures
+  (`room_heater_outdoor_range`): it then counts on more heat per kWh than a
+  colder day gives. Nothing is left out of the plan for it.
+- Until heating is measured across outdoor temperatures the default is no
+  line: one figure, as before. The default counts as one hour of full-power
+  heating at the warm end (`DEFAULT_OUTDOOR_WEIGHT_H`). A heat pump mostly
+  draws far below its largest hour, so that one hour outweighs many ordinary
+  ones. A heater that never ran, or ran at one outdoor temperature only, has
+  no line. A fit that finds no slope stores none, and is then the model a
+  resistive heater gets.
+- Which rooms: those in which every heater set up is an inverter load, the
+  definition the start-up model already uses (`roomHeatedByHeatPump`). A room
+  with another kind of heater on the same meter keeps one figure: its
+  electricity is a mix. If the setup cannot be read the room is fitted with
+  one figure, as before. A resistive heater is never offered the line: its
+  kWh is a kWh of heat in any weather.
+- The stored model carries the line (`heater.outdoor`); a fit stored before
+  this has none and plans as before until its daily refit.
+- Shown on the room's Model tab as two figures, the warming per kWh at the
+  warm and at the cold end, with one sentence saying why.
+- In planning the room form already had a heater gain that follows the outdoor
+  temperature (`roomHeaterGain`); it gained the range it is held over. The
+  planner's kernel reproduces the model to 1e-9 °C from far colder to far
+  warmer than the range. The solver is unchanged. With a delayed heater the
+  planner prices stored heat at the temperature it was delivered at and the
+  room model at the present one; air-to-air heat pumps have no delay.
+
+**How it was judged.** Fourteen rolling held-out weeks on the owner's home,
+each fitted only on the history before it, with the line fitted for every
+room as the control (`scripts/heat-pump-evaluate.ts`, second table). Two
+scores, as in the review of the whole model: the electricity the model says
+the measured temperatures needed against the meter, per day on which the
+heater ran, and the day-ahead temperature forecast given the electricity that
+was used. The figures are with the owner, not in this repository.
+
+- *Both heat pump rooms improve on both scores.* The electricity error per
+  heated day falls by about a third in each, and the day-ahead forecast error
+  by about a tenth. The misfit by outdoor band, more than the meter on mild
+  days and less on cold ones, mostly closes.
+- *The lines have the shape of a heat pump's.* Each room's warming per kWh at
+  the warm end is between one and a half times and twice its figure at the
+  cold end, two to three per cent of the warm figure per °C. The line learned
+  week by week is steady and grows a little as colder weeks arrive.
+- *The control mostly holds, not entirely.* Of the eight rooms with resistive
+  heaters, five are given no line at all and the one with the most heating a
+  level one. Two bedrooms are given a line about half as steep as the heat
+  pumps', with a small gain in electricity and none in the forecast, and the
+  kitchen, which has the least heating and stands beside a heat pump room, a
+  steep one. So part of what the line takes up in a heat pump room may also
+  be something other than the heat pump's efficiency. Production does not
+  offer the line to those rooms; what it is taking up in them is not known.
+- *One room's coldest days get worse.* In the room whose heat pump runs in
+  short stretches the model with one figure was right on the coldest days and
+  far too high on mild ones; the line trades some of the first for most of
+  the second.
+- *The default's weight was chosen on these same weeks.* With no default the
+  line was steepest and best overall but overshot the newest, coldest week in
+  that room severalfold; with 3 or 24 hours most of the gain was lost. One
+  parameter, four values tried. It should be looked at again when a winter of
+  cold weeks has been measured.
+
+**Not addressed.** The manufacturer's curve has not been found, so the learned
+shape is checked against no datasheet. The run-following draw and this line
+were judged apart; a plan now uses both, and how they do together is to be
+read from the test site's plans against the meters.
 
 ## The manufacturer's data
 

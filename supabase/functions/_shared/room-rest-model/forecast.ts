@@ -83,21 +83,36 @@ export const heaterOffChangeCPerH = (model: RoomRestModel, temperatureC: number,
 export const returnHalfLifeH = (model: RoomRestModel): number | null =>
   model.return_per_h > 1e-9 ? Math.LN2 / model.return_per_h : null;
 
-/** Steady temperature above rest per kW of continuous heating. */
-export const steadyLiftCPerKw = (model: RoomRestModel): number | null =>
-  model.heater && model.return_per_h > 1e-9 ? model.heater.c_per_kwh / model.return_per_h : null;
+/**
+ * The heater's warming per kWh at an outdoor temperature. One figure for a
+ * heater whose kWh is a kWh of heat in any weather. For a heat pump, a line
+ * over the outdoor temperatures it has run in, held at the nearer end's figure
+ * outside them. Without a temperature it is the cold end's figure, the least
+ * the history shows.
+ */
+export function heaterCPerKwh(model: RoomRestModel, outdoorC?: number | null): number {
+  const heater = model.heater;
+  if (!heater) return 0;
+  const line = heater.outdoor;
+  if (!line || typeof outdoorC !== "number" || !Number.isFinite(outdoorC)) return heater.c_per_kwh;
+  return heater.c_per_kwh + line.c_per_kwh_per_c * (Math.min(line.to_c, Math.max(line.from_c, outdoorC)) - line.from_c);
+}
+
+/** Steady temperature above rest per kW of continuous heating, at an outdoor temperature for a heat pump. */
+export const steadyLiftCPerKw = (model: RoomRestModel, outdoorC?: number | null): number | null =>
+  model.heater && model.return_per_h > 1e-9 ? heaterCPerKwh(model, outdoorC) / model.return_per_h : null;
 
 /** Continuous power that holds `targetC`; 0 when the room rests at or above it.
  * Null when the heater has no effect or the room has no measurable return. */
 export function holdingPowerKw(model: RoomRestModel, targetC: number, outdoorC: number, peerC: readonly number[], sunCPerH = 0): number | null {
-  const rest = restTemperature(model, outdoorC, peerC, sunCPerH), lift = steadyLiftCPerKw(model);
+  const rest = restTemperature(model, outdoorC, peerC, sunCPerH), lift = steadyLiftCPerKw(model, outdoorC);
   if (rest === null || lift === null || !(lift > 0)) return null;
   return Math.max(0, targetC - rest) / lift;
 }
 
 /** Exact response to constant conditions over `hours`. */
 export function stepRoomRest(model: RoomRestModel, state: RoomRestState, conditions: RoomRestConditions, hours: number): RoomRestState {
-  const k = model.return_per_h, gain = model.heater?.c_per_kwh ?? 0, lag = model.heater?.lag_h ?? 0;
+  const k = model.return_per_h, gain = heaterCPerKwh(model, conditions.outdoor_c), lag = model.heater?.lag_h ?? 0;
   const power = conditions.heater_kw, drive = forcing(model, conditions.outdoor_c, conditions.peer_c, conditions.sun_c_per_h ?? 0) + gain * power;
   const decay = Math.exp(-k * hours);
   // (1 − e^{−kh}) / k, continuous through k = 0.
@@ -139,7 +154,9 @@ export function plannerRoomModel(model: RoomRestModel): {
 } {
   const house = model.return_per_h - model.outdoor_per_h, coupled = house > 1e-9;
   const interior = (peerC: readonly number[]) => forcing(model, 0, peerC);
-  const gain = model.heater?.c_per_kwh ?? 0;
+  // A heat pump's line is stated from its warm end, where its warming per kWh is largest and
+  // above zero whenever the heater warms the room at all; the planner holds it at both ends.
+  const line = model.heater?.outdoor, gain = line ? heaterCPerKwh(model, line.to_c) : model.heater?.c_per_kwh ?? 0;
   return {
     model: {
       response_family: "finite",
@@ -150,6 +167,8 @@ export function plannerRoomModel(model: RoomRestModel): {
       solar_gain_c_per_h_per_wm2: null,
       solar_mean_w_per_m2: null,
       heat_lag_h: model.heater?.lag_h ?? 0,
+      ...(line && gain > 0 ? { gain_reference_outdoor_c: line.to_c, gain_outdoor_slope_per_c: line.c_per_kwh_per_c / gain,
+        gain_outdoor_range_c: [line.from_c, line.to_c] as [number, number] } : {}),
       thermal_capacity_wh_per_c: gain > 0 ? 1000 / gain : null,
       heat_loss_w_per_c: gain > 0 ? 1000 * model.return_per_h / gain : null,
       time_constant_h: model.return_per_h > 1e-9 ? 1 / model.return_per_h : null,

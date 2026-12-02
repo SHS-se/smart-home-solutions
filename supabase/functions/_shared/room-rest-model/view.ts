@@ -7,7 +7,7 @@
  */
 import { bridgePeerGaps, hourlyRoomSeries, selectPeers, UNMOVING_HOURS, withDefaultHeatingDirection, withoutUnmovingReadings, type HourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
 import { fitRoomRest, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
-import { heaterOffChangeCPerH, holdingPowerKw, hourlyGivenWarming, hourlySunWarming, restTemperature, returnHalfLifeH, steadyLiftCPerKw, sunWarms } from "./forecast.ts";
+import { heaterCPerKwh, heaterOffChangeCPerH, holdingPowerKw, hourlyGivenWarming, hourlySunWarming, restTemperature, returnHalfLifeH, steadyLiftCPerKw, sunWarms } from "./forecast.ts";
 import { SUN_WALLS, type SunWall } from "./sun.ts";
 import { heldOutRoomRestCheck, type RoomRestCheck } from "./evidence.ts";
 import type { ThermometerChange } from "./thermometers.ts";
@@ -43,6 +43,9 @@ export interface RoomRestView {
   numbers: null | {
     return_half_life_h: number | null;
     heater_c_per_kwh: number | null;
+    /** A heat pump's warming per kWh at the cold and the warm end of the outdoor temperatures it
+     * has run in; `heater_c_per_kwh` is then the cold end's. Null or absent for any other heater. */
+    heater_by_outdoor?: null | { cold_c: number; cold_c_per_kwh: number; warm_c: number; warm_c_per_kwh: number };
     steady_lift_c_per_kw: number | null;
     full_power_lift_c: number | null;
     /** Warming from strong sun (SUN_REFERENCE_W_M2) on the wall the room is warmed through most, °C per hour;
@@ -191,8 +194,10 @@ export function roomRestViewFromFit(fit: RoomRestFit, options: RoomRestViewOptio
   // What the room is given whatever its own temperature: the sun, and surroundings that follow the last day outdoors.
   const given = hourlyGivenWarming(series, model, options.location);
   const wall = model.sun ? SUN_WALLS.reduce((best, key) => model.sun![key] > model.sun![best] ? key : best) : null;
+  const line = model.heater?.outdoor;
   view.model = model;
   view.numbers = { return_half_life_h: optional(returnHalfLifeH(model), 2), heater_c_per_kwh: optional(model.heater?.c_per_kwh ?? null),
+    heater_by_outdoor: line ? { cold_c: round(line.from_c, 1), cold_c_per_kwh: round(heaterCPerKwh(model, line.from_c)), warm_c: round(line.to_c, 1), warm_c_per_kwh: round(heaterCPerKwh(model, line.to_c)) } : null,
     steady_lift_c_per_kw: optional(lift, 2), full_power_lift_c: optional(lift === null || !model.heater ? null : lift * model.heater.rated_kw, 1),
     sun_c_per_h: model.sun && wall ? round(model.sun[wall] * SUN_REFERENCE_W_M2, 2) : null, sun_wall: sunny ? wall : null,
     rest_c_per_outdoor_c: model.return_per_h > 1e-9 ? round((model.outdoor_per_h + (model.outdoor_day_per_h ?? 0)) / model.return_per_h, 2) : null };

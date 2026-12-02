@@ -57,7 +57,7 @@ One equation per room, in °C per hour:
           + unobserved · (0 °C − T)
           + surroundings · T_day           since 1 December 2026; see "The surroundings follow the weather"
           + Σ sun_w · G_w                  one term per wall: south, east, west
-          + heater · S
+          + heater · S                     for a heat pump, heater is a line in T_outdoor; see the heat pump note
 
 `S` is the heater's electrical kW, optionally passed through one first-order
 delay (a floor slab). `T_day` is the outdoor temperature averaged over the
@@ -130,9 +130,10 @@ candidate replacement once several rooms have fits.
 
 - Hourly midpoint equations instead of exact interval-mean kernels. On the
   synthetic plants this biases the return rate and lift by up to about 10–15 %.
-- Heater lift is constant. Heat pumps whose output per kWh varies with outdoor
-  temperature are not yet represented; see
-  [air-to-air heat pumps in the room model](room-heat-pump-model.md).
+- Heater lift is constant for every heater but a heat pump. Since 2 December
+  2026 a heat pump room's warming per kWh is a line over the outdoor
+  temperatures the heat pump has run in, held at the nearer end outside them;
+  see [heat per kWh by outdoor temperature](room-heat-pump-model.md#heat-per-kwh-by-outdoor-temperature-built-2-december-2026).
 - The sun reaches the room at once. Sun that first warms a floor or wall and
   the air later is not represented.
 - One delay per room.

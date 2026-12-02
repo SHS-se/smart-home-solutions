@@ -7,7 +7,7 @@
  */
 import { sliceHourly, type HourlyRoomSeries } from "./hourly.ts";
 import { delayedHeaterKw, fitRoomRest, HEATED_KW, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
-import { heaterOffChangeCPerH, hourlyGivenWarming, hourlySunWarming, restTemperature, stepRoomRest, steadyLiftCPerKw } from "./forecast.ts";
+import { heaterCPerKwh, heaterOffChangeCPerH, hourlyGivenWarming, hourlySunWarming, restTemperature, stepRoomRest, steadyLiftCPerKw } from "./forecast.ts";
 import { stepRoomRestBreakdown, type RoomRestDayBreakdown } from "./breakdown.ts";
 import type { SunLocation } from "./sun.ts";
 
@@ -37,7 +37,7 @@ export interface RestDayPoint {
 /** Graph 1 — where the room settles: one point per complete day. */
 export function restDayPoints(series: HourlyRoomSeries, model: RoomRestModel, location: SunLocation | null = null): RestDayPoint[] {
   const sun = hourlyGivenWarming(series, model, location);
-  const points: RestDayPoint[] = [], lift = steadyLiftCPerKw(model);
+  const points: RestDayPoint[] = [];
   const first = Math.ceil(series.start_hour / 24) * 24 - series.start_hour;
   for (let from = first; from + 24 <= series.room_c.length; from += 24) {
     let room = 0, outdoor = 0, kwh = 0, expected = 0, valid = true;
@@ -49,7 +49,8 @@ export function restDayPoints(series: HourlyRoomSeries, model: RoomRestModel, lo
       expected += restTemperature(model, series.outdoor_c[t], peersAt(series, t), sun[t]) ?? NaN;
     }
     if (!valid) continue;
-    const heated = kwh > HEATED_KW;
+    // A heat pump's lift is the day's: its warming per kWh at the day's mean outdoor temperature.
+    const heated = kwh > HEATED_KW, lift = steadyLiftCPerKw(model, outdoor / 24);
     if (heated && lift === null) continue;
     // Net warming over the day is heat still on its way back to rest.
     const drift = model.return_per_h > 1e-9 ? (series.room_c[from + 23] - series.room_c[from]) / (23 * model.return_per_h) : 0;
@@ -209,7 +210,7 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
   if (split < 48) return null;
   const model = fitRoomRest(sliceHourly(series, 0, split), options);
   if (!model) return null;
-  const gain = model.heater?.c_per_kwh ?? 0, kw = series.heater_kw;
+  const kw = series.heater_kw;
   const delayed = delayedHeaterKw(kw, model.heater?.lag_h ?? 0);
   const present = (value: number) => Number.isNaN(value) ? null : value;
   const check: RoomRestCheck = { days, forecast_hours: 0, forecast_error_c: null, unchanged_error_c: null, metered_kwh: null, model_kwh: null,
@@ -249,9 +250,11 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
       if (observed) check.breakdown.push(observed);
     }
     let dayMetered = 0, dayNeeded = 0, steps = 0;
-    for (let t = from; t + 1 < from + 24 && gain > 0; t++) {
+    for (let t = from; t + 1 < from + 24 && model.heater; t++) {
       if (!complete(t) || !complete(t + 1) || Number.isNaN(kw[t] + kw[t + 1])) continue;
-      const conditions = between(t), mid = (series.room_c[t] + series.room_c[t + 1]) / 2;
+      const conditions = between(t), mid = (series.room_c[t] + series.room_c[t + 1]) / 2, gain = heaterCPerKwh(model, conditions.outdoor_c);
+      // An hour in which the heater is credited with no warming at all cannot be priced in electricity.
+      if (!(gain > 0)) continue;
       dayNeeded += (series.room_c[t + 1] - series.room_c[t] - heaterOffChangeCPerH(model, mid, conditions.outdoor_c, conditions.peer_c, conditions.sun_c_per_h)) / gain;
       dayMetered += (kw[t] + kw[t + 1]) / 2;
       steps++;

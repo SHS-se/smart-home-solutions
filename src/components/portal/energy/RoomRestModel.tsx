@@ -35,6 +35,7 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
   const settles = now.rest_c !== null && numbers.return_half_life_h !== null && numbers.return_half_life_h <= 72;
   // Null or absent: the sun is not modelled for this room. Zero: modelled, and the room shows no warming from it.
   const sun = numbers.sun_c_per_h ?? null, sunNow = now.sun_c_per_h ?? null;
+  const byOutdoor = numbers.heater_by_outdoor ?? null;
   const wall = numbers.sun_wall === 'south' ? t('söder', 'south') : numbers.sun_wall === 'east' ? t('öster', 'east') : numbers.sun_wall === 'west' ? t('väster', 'west') : null;
   const surroundings = t(`Rummet är ${number(now.room_c)} °C och det är ${number(now.outdoor_c)} °C ute.`, `The room is ${number(now.room_c)} °C and it is ${number(now.outdoor_c)} °C outdoors.`);
   const omitted = view.omitted_peers.map(key => {
@@ -69,7 +70,12 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
             `If it turns 1 °C colder outdoors and stays so, the room settles ${number(numbers.rest_c_per_outdoor_c, 2)} °C lower.`)}</span></>}
       </Figure>
       {heater && numbers.heater_c_per_kwh !== null
-        ? <Figure title={t('Värmaren', 'The heater')} value={t(`${number(numbers.heater_c_per_kwh, 2)} °C per kWh`, `${number(numbers.heater_c_per_kwh, 2)} °C per kWh`)}>
+        ? <Figure title={t('Värmaren', 'The heater')} value={byOutdoor
+          ? t(`${number(byOutdoor.warm_c_per_kwh, 2)} °C per kWh vid ${number(byOutdoor.warm_c, 0)} °C ute, ${number(byOutdoor.cold_c_per_kwh, 2)} vid ${number(byOutdoor.cold_c, 0)} °C`,
+            `${number(byOutdoor.warm_c_per_kwh, 2)} °C per kWh at ${number(byOutdoor.warm_c, 0)} °C outdoors, ${number(byOutdoor.cold_c_per_kwh, 2)} at ${number(byOutdoor.cold_c, 0)} °C`)
+          : t(`${number(numbers.heater_c_per_kwh, 2)} °C per kWh`, `${number(numbers.heater_c_per_kwh, 2)} °C per kWh`)}>
+          {byOutdoor && <><span data-testid="room-rest-heat-pump">{t('En värmepump ger mindre värme per kWh när det är kallt ute. Mellan de två temperaturerna följer värdet en rät linje; kallare eller varmare än så gäller det närmaste värdet.',
+            'A heat pump gives less heat per kWh when it is cold outdoors. Between the two temperatures the figure follows a straight line; colder or warmer than that the nearer figure applies.')}</span>{' '}</>}
           {t(`${Math.round(heater.measured_share * 100)} % mätt från ${heater.heated_hours} timmars uppvärmning. Resten är ett startvärde som används tills mer uppvärmning har mätts.`,
             `${Math.round(heater.measured_share * 100)}% measured from ${heater.heated_hours} hours of heating. The rest is a starting value used until more heating is measured.`)}
           {heater.lag_h > 0 && <>{' '}{t(`Värmen når rummet efter ungefär ${number(heater.lag_h)} h.`, `The heat takes about ${number(heater.lag_h)} h to reach the room.`)}</>}

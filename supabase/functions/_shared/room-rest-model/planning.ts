@@ -40,7 +40,9 @@ export function readStoredRoomRest(row: unknown): StoredRoomRest | null {
     [model.constant_c_per_h, model.outdoor_per_h, model.unobserved_per_h, model.return_per_h, ...model.peers_per_h].every(number => finite(number) && number >= 0) &&
     (model.outdoor_day_per_h === undefined || finite(model.outdoor_day_per_h) && model.outdoor_day_per_h >= 0) &&
     (model.sun === null || !!model.sun && [model.sun.south, model.sun.east, model.sun.west, model.sun.mean_c_per_h].every(finite)) &&
-    (model.heater === null || !!model.heater && finite(model.heater.c_per_kwh) && model.heater.c_per_kwh >= 0 && finite(model.heater.lag_h) && model.heater.lag_h >= 0) &&
+    (model.heater === null || !!model.heater && finite(model.heater.c_per_kwh) && model.heater.c_per_kwh >= 0 && finite(model.heater.lag_h) && model.heater.lag_h >= 0 &&
+      (model.heater.outdoor === undefined || !!model.heater.outdoor && [model.heater.outdoor.from_c, model.heater.outdoor.to_c, model.heater.outdoor.c_per_kwh_per_c].every(finite) &&
+        model.heater.outdoor.to_c > model.heater.outdoor.from_c && model.heater.outdoor.c_per_kwh_per_c >= 0)) &&
     !!model.fit && [model.fit.hours, model.fit.r2, model.fit.residual_c_per_h].every(finite);
   const references = value.peer_references && typeof value.peer_references === "object" && !Array.isArray(value.peer_references)
     ? value.peer_references as Record<string, ConnectedRoomReference | null> : {};

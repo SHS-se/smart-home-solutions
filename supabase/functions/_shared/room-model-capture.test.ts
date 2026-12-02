@@ -438,6 +438,34 @@ Deno.test("a heat pump's learned run is captured from its stored model, with whe
   assertEquals(await run(() => null), { age_quarters: 12, idle_quarters: 0 });
 });
 
+Deno.test("a heat pump room is planned with its heat per kWh by outdoor temperature, and a forecast colder than it was measured in says so", async () => {
+  const { snapshot, mappings, bundle, stored } = syntheticCapture();
+  const mapping = mappings[0], key = mapping.room!.key;
+  // 1.0 °C per kWh at 0 °C outdoors, 1.5 at 10 °C; the heat pump has run between those.
+  const model = restModel({}, { c_per_kwh: 1.0, outdoor: { from_c: 0, to_c: 10, c_per_kwh_per_c: 0.05 } });
+  stored.rooms.set(key, storedFit(key, model));
+  const plan = async (outdoor: number) => {
+    snapshot.outdoor_temperature_c = snapshot.slots.map(() => outdoor);
+    const prepared = prepareRoomModels(snapshot, mappings, bundle, stored), keys = prepared.rooms.map(room => room.key);
+    const db = database({
+      get_energy_latest_room_temperatures: () => latest(keys, snapshot.captured_at),
+      energy_optimisation_comfort_schedules: () => routine(keys),
+      get_energy_room_planning_history: () => [],
+    });
+    return captureRoomPlanningState(db, "synthetic-customer", "synthetic-home", prepared.snapshot, prepared.rooms, prepared.rest);
+  };
+  const mild = await plan(5), zone = mild.thermal_zones!.find(room => room.key === key)!;
+  // The planner's form states the line from its warm end and the range it holds it over.
+  assertEquals([zone.model!.gain_reference_outdoor_c, zone.model!.gain_outdoor_range_c], [10, [0, 10]]);
+  assertAlmostEquals((zone.model as { gain_c_per_wh: number }).gain_c_per_wh, 0.0015, 1e-12);
+  assertEquals((mild.planning_warnings ?? []).filter(warning => warning.code === "room_heater_outdoor_range"), []);
+  const cold = await plan(-8), [note] = (cold.planning_warnings ?? []).filter(warning => warning.code === "room_heater_outdoor_range");
+  // The note names the room and both temperatures, and is routine: nothing is left out of the plan.
+  assert(note.scope === key && note.message.startsWith(`${mapping.room!.name}:`) && note.message.includes("-8.0 °C") && note.consequence.includes("0.0 °C"), note.message);
+  assertEquals(actionablePlanningWarnings([note]), []);
+  assert(cold.thermal_zones!.find(room => room.key === key)!.model, "the room is still planned from its model");
+});
+
 function continuityCapture(model = restModel()) {
   const { snapshot, mappings, bundle } = syntheticCapture();
   const mapping = mappings[0], key = mapping.room!.key;

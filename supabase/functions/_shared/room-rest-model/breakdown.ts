@@ -1,6 +1,6 @@
 /** Diagnostic heat balance along the unchanged room forecast, in °C, not thermal kWh. */
 import type { RoomRestModel } from "./fit.ts";
-import { heaterOffChangeCPerH, stepRoomRest, type RoomRestConditions, type RoomRestState } from "./forecast.ts";
+import { heaterCPerKwh, heaterOffChangeCPerH, stepRoomRest, type RoomRestConditions, type RoomRestState } from "./forecast.ts";
 
 export interface RoomRestContributions {
   heater_c: number;
@@ -22,7 +22,7 @@ export interface RoomRestDayBreakdown extends RoomRestContributions {
 export function stepRoomRestBreakdown(model: RoomRestModel, state: RoomRestState, conditions: RoomRestConditions,
   solarCPerH: number, hours: number): { state: RoomRestState; contributions: RoomRestContributions } {
   const next = stepRoomRest(model, state, conditions, hours);
-  const gain = model.heater?.c_per_kwh ?? 0, lag = model.heater?.lag_h ?? 0;
+  const gain = heaterCPerKwh(model, conditions.outdoor_c), lag = model.heater?.lag_h ?? 0;
   const heater = gain * (conditions.heater_kw * hours + (lag > 0
     ? (state.delayed_kw - conditions.heater_kw) * lag * -Math.expm1(-hours / lag) : 0));
   const change = next.temperature_c - state.temperature_c;

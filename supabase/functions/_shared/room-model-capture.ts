@@ -403,6 +403,14 @@ export async function captureRoomPlanningState(
         `The temperature of ${peers} is continued along its measured change with the cold, never warmer than its coldest reference.`,
         Number.isFinite(coldest) ? { coldest_outdoor_c: coldest } : undefined));
     }
+    // A heat pump's warming per kWh is known over the outdoor temperatures it has run in. A forecast
+    // colder than those is planned at the coldest one's figure, and says so: the plan then counts on
+    // more heat per kWh than a colder day gives.
+    const line = room.rest.model.heater?.outdoor, coldest = Math.min(...weather.outdoor_c.filter((value): value is number => value !== null));
+    if (line && coldest < line.from_c) historyWarnings.push(planningWarning("room_heater_outdoor_range", room.key,
+      `${room.name}: the forecast is colder than the weather its heat pump's heat per kWh was measured in (${coldest.toFixed(1)} °C against ${line.from_c.toFixed(1)} °C outdoors).`,
+      `${room.name} is planned with its heat pump's heat per kWh at ${line.from_c.toFixed(1)} °C. Colder than that it gives less, so the room may need more electricity than planned.`,
+      { coldest_outdoor_c: coldest, measured_from_c: line.from_c }));
     meanSun ||= forcing.mean_sun; meanSurroundings ||= forcing.mean_surroundings;
     if (forcing.boundary_c) boundaries.set(room.key, forcing.boundary_c);
     given.set(room.key, forcing.given_c_per_h);

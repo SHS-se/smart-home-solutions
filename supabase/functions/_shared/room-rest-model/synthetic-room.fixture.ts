@@ -25,6 +25,9 @@ export interface SyntheticRoom {
    * many °C per °C of the outdoor temperature's mean over the last 24 hours. Absent: steady. */
   unobserved_follows_c_per_c?: number;
   heater_c_per_kwh: number;
+  /** A heat pump: `heater_c_per_kwh` is its warming per kWh at 0 °C outdoors, and this much more
+   * for every °C above (less below, never under a tenth of it). Absent: a kWh is a kWh in any weather. */
+  heater_c_per_kwh_per_outdoor_c?: number;
   rated_kw: number;
   lag_h: number;
   control: SyntheticControl;
@@ -42,6 +45,9 @@ export const SYNTHETIC_ROOM: SyntheticRoom = {
   unobserved_per_h: 0.03, unobserved_c: 18, heater_c_per_kwh: 0.6, rated_kw: 1.5, lag_h: 0,
   control: { kind: "thermostat", day_c: 20.5, night_c: 17.5 },
 };
+
+export const syntheticHeaterCPerKwh = (room: SyntheticRoom, outdoorC: number): number =>
+  Math.max(0.1 * room.heater_c_per_kwh, room.heater_c_per_kwh + (room.heater_c_per_kwh_per_outdoor_c ?? 0) * outdoorC);
 
 export const syntheticReturnPerH = (room: SyntheticRoom): number =>
   room.outdoor_per_h + room.unobserved_per_h + room.peers.reduce((sum, peer) => sum + peer.per_h, 0);
@@ -113,7 +119,7 @@ export function syntheticRoomRows(room: SyntheticRoom, startMs = Date.UTC(2025, 
       lastDay[dayAt] = outdoor; daySum += outdoor; dayAt = (dayAt + 1) % lastDay.length;
       const place = room.unobserved_c + follows * daySum / dayCount;
       let rate = room.outdoor_per_h * (outdoor - temperature) + room.unobserved_per_h * (place - temperature) +
-        room.heater_c_per_kwh * delayed + (sunGain ? sunGain * wallIrradianceAt(now, sun, SYNTHETIC_LOCATION)[sunWall] : 0);
+        syntheticHeaterCPerKwh(room, outdoor) * delayed + (sunGain ? sunGain * wallIrradianceAt(now, sun, SYNTHETIC_LOCATION)[sunWall] : 0);
       room.peers.forEach((peer, j) => rate += peer.per_h * (peers[j] - temperature));
       if (room.sporadic && Math.floor(day) % room.sporadic.every_days === 2 && clock >= 18 && clock < 18 + room.sporadic.hours) {
         rate += room.sporadic.c_per_h;

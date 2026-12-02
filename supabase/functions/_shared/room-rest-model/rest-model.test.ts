@@ -1,14 +1,16 @@
 // Every room below is SYNTHETIC (synthetic-room.fixture.ts); none is a measured household.
 import { assert, assertAlmostEquals, assertEquals } from "@std/assert";
-import { backgroundRateForSlot, roomTransition, stepRoom } from "../planner/models/room/thermal.ts";
+import { backgroundRateForSlot, roomHeaterGain, roomTransition, stepRoom } from "../planner/models/room/thermal.ts";
 import { bridgePeerGaps, coveredPeers, dayMeanOutdoor, hourlyRoomSeries, mergeHourlySeries, selectPeers, sliceHourly, summerHour, UNMOVING_HOURS, withDefaultHeatingDirection, withoutUnmovingReadings } from "./hourly.ts";
-import { DEFAULT_HEATING_RATE_C_PER_H, fitRoomRest, type RoomRestModel } from "./fit.ts";
-import { holdingPowerKw, hourlySunWarming, plannerRoomModel, restTemperature, steadyLiftCPerKw, stepRoomRest, sunWarmingCPerH, surroundingsWarmingCPerH } from "./forecast.ts";
+import { DEFAULT_HEATING_RATE_C_PER_H, fitRoomRest, heatedOutdoorRange, type RoomRestModel } from "./fit.ts";
+import { readStoredRoomRest } from "./planning.ts";
+import { roomHeatedByHeatPump } from "./stored.ts";
+import { heaterCPerKwh, holdingPowerKw, hourlySunWarming, plannerRoomModel, restTemperature, steadyLiftCPerKw, stepRoomRest, sunWarmingCPerH, surroundingsWarmingCPerH } from "./forecast.ts";
 import { SUN_WALLS, sunPosition, wallIrradiance } from "./sun.ts";
 import { backtestRoomRest, HEATER_RAN_KWH, heatingRunPoints, heldOutRoomRestCheck, restDayPoints, returnBins } from "./evidence.ts";
 import { roomRestHours, roomRestView, roomRestViewFromSeries } from "./view.ts";
 import { connectedRoomKeys, roomRestRow } from "./read.ts";
-import { SYNTHETIC_LOCATION, SYNTHETIC_ROOM, syntheticRestC, syntheticReturnPerH, syntheticRoomRows, type SyntheticRoom } from "./synthetic-room.fixture.ts";
+import { SYNTHETIC_LOCATION, SYNTHETIC_ROOM, syntheticHeaterCPerKwh, syntheticRestC, syntheticReturnPerH, syntheticRoomRows, type SyntheticRoom } from "./synthetic-room.fixture.ts";
 
 const PEERS = ["peer-a"];
 const fit = (room: SyntheticRoom, ratedKw: number | null = room.rated_kw) => {
@@ -518,4 +520,113 @@ Deno.test("the held-out check and the Model tab read the surroundings from the l
   // The newest day outdoors missing does not fail the view; it describes the newest hour that has one.
   const blind = { ...series, outdoor_c: Float64Array.from(series.outdoor_c, (value, t) => t >= series.outdoor_c.length - 12 ? NaN : value) };
   assert(roomRestViewFromSeries(blind, { rated_kw: FOLLOWING.rated_kw }).now !== null);
+});
+
+// A heat pump: 0.6 °C per kWh at 0 °C outdoors, a thirtieth of that more for every °C above and less below.
+const HEAT_PUMP: SyntheticRoom = { ...SYNTHETIC_ROOM, days: 240, heater_c_per_kwh_per_outdoor_c: 0.02 };
+const heatPumpSeries = (room: SyntheticRoom = HEAT_PUMP) => hourlyRoomSeries(syntheticRoomRows(room), PEERS);
+
+Deno.test("a heat pump's warming per kWh is learned as a line in the outdoor temperature; a resistive heater offered the same line is given none", () => {
+  const series = heatPumpSeries(), range = heatedOutdoorRange(series)!;
+  const model = fitRoomRest(series, { rated_kw: HEAT_PUMP.rated_kw, heater_follows_outdoor: true })!;
+  const line = model.heater!.outdoor!;
+  assertEquals([line.from_c, line.to_c], [range.from_c, range.to_c]);
+  assert(range.to_c - range.from_c > 10, "the synthetic winter and spring span more than ten degrees");
+  // The line is the plant's, at both ends of the weather the unit ran in and between them.
+  for (const outdoor of [line.from_c, 0, line.to_c]) within(heaterCPerKwh(model, outdoor), syntheticHeaterCPerKwh(HEAT_PUMP, outdoor), 0.15, `warming per kWh at ${outdoor.toFixed(1)} °C`);
+  within(line.c_per_kwh_per_c, 0.02, 0.25, "change per °C outdoors");
+  assertEquals(model.heater!.c_per_kwh, heaterCPerKwh(model, line.from_c));
+  // Outside the weather it has run in, the nearer end's figure; without a temperature, the cold end's.
+  assertEquals(heaterCPerKwh(model, line.from_c - 20), heaterCPerKwh(model, line.from_c));
+  assertEquals(heaterCPerKwh(model, line.to_c + 20), heaterCPerKwh(model, line.to_c));
+  assertEquals(heaterCPerKwh(model, null), model.heater!.c_per_kwh);
+  // The room itself is still the room: where it rests and how fast it returns there.
+  within(model.return_per_h, syntheticReturnPerH(HEAT_PUMP), 0.15, "return rate");
+  // Fitted with one figure, as any heater was before, the same room has no line and one figure between the ends.
+  const flat = fitRoomRest(series, { rated_kw: HEAT_PUMP.rated_kw })!;
+  assertEquals(flat.heater!.outdoor, undefined);
+  assert(flat.heater!.c_per_kwh > heaterCPerKwh(model, line.from_c) && flat.heater!.c_per_kwh < heaterCPerKwh(model, line.to_c));
+  // The control: a resistive heater's kWh is a kWh in any weather, and the same fit finds that.
+  const resistive = fitRoomRest(heatPumpSeries({ ...SYNTHETIC_ROOM, days: 240 }), { rated_kw: SYNTHETIC_ROOM.rated_kw, heater_follows_outdoor: true })!;
+  const ends = resistive.heater!.outdoor;
+  // Nearly level across more than ten degrees, where the heat pump's figure rises by half.
+  if (ends) within(heaterCPerKwh(resistive, ends.to_c), heaterCPerKwh(resistive, ends.from_c), 0.15, "a resistive heater at the warm and the cold end");
+  assert(heaterCPerKwh(model, line.to_c) > 1.4 * heaterCPerKwh(model, line.from_c));
+  within(resistive.heater!.c_per_kwh, SYNTHETIC_ROOM.heater_c_per_kwh, 0.15, "a resistive heater's lift");
+});
+
+Deno.test("a heat pump that has hardly run keeps one figure per kWh until heating across outdoor temperatures outweighs the default", () => {
+  // Four two-hour runs in a mild week and a cold one: far too little to tell a slope from noise.
+  const rare: SyntheticRoom = { ...HEAT_PUMP, days: 60, control: { kind: "runs", starts_h: [200, 400, 900, 1200], hours: 2 } };
+  const model = fitRoomRest(heatPumpSeries(rare), { rated_kw: rare.rated_kw, heater_follows_outdoor: true, default_outdoor_weight_h: 24 })!;
+  const line = model.heater!.outdoor;
+  if (line) assert(heaterCPerKwh(model, line.to_c) < 1.5 * heaterCPerKwh(model, line.from_c), "eight heated hours do not make a steep line");
+  assert(model.heater!.c_per_kwh > 0);
+  // A heater that never ran has no weather it ran in, and so no line.
+  const never = fitRoomRest(heatPumpSeries({ ...HEAT_PUMP, days: 40, control: { kind: "off" } }), { rated_kw: 1.5, heater_follows_outdoor: true })!;
+  assertEquals(never.heater?.outdoor, undefined);
+});
+
+Deno.test("the planner's room kernel reproduces a heat pump's line, held at both ends of the weather it has run in", () => {
+  const model = fitRoomRest(heatPumpSeries(), { rated_kw: HEAT_PUMP.rated_kw, heater_follows_outdoor: true })!, line = model.heater!.outdoor!;
+  const compiled = plannerRoomModel(model);
+  assertEquals(compiled.model.gain_outdoor_range_c, [line.from_c, line.to_c]);
+  for (const outdoor of [line.from_c - 15, line.from_c, (line.from_c + line.to_c) / 2, line.to_c, line.to_c + 15]) {
+    assertAlmostEquals(roomHeaterGain(compiled.model, outdoor) * 1000, heaterCPerKwh(model, outdoor), 1e-12);
+  }
+  let own = { temperature_c: 18.2, delayed_kw: 0 }, planner = { temperature_c: 18.2, stored_heat_c: 0 };
+  for (let quarter = 0; quarter < 300; quarter++) {
+    // From far colder to far warmer than the unit has run in.
+    const outdoor = -25 + quarter / 6, peer = [21 + Math.cos(quarter / 9)], kw = quarter % 11 < 4 ? 1.5 : 0;
+    own = stepRoomRest(model, own, { outdoor_c: outdoor, peer_c: peer, heater_kw: kw }, 0.25);
+    planner = stepRoom(roomTransition(compiled.model, { hours: 0.25, outdoor_c: outdoor, house_c: compiled.boundary_c(peer),
+      background_c_per_h: compiled.model.background_gain_c_per_h }), planner, kw * 1000);
+    assertAlmostEquals(planner.temperature_c, own.temperature_c, 1e-9);
+  }
+  // A resistive heater's planner form carries no weather at all.
+  const plain = plannerRoomModel(fit({ ...SYNTHETIC_ROOM, days: 40 }).model).model;
+  assertEquals([plain.gain_outdoor_slope_per_c, plain.gain_outdoor_range_c], [undefined, undefined]);
+});
+
+Deno.test("a heat pump's held-out electricity is priced at each hour's outdoor temperature, and the Model tab states both ends", () => {
+  const series = heatPumpSeries(), options = { rated_kw: HEAT_PUMP.rated_kw, heater_follows_outdoor: true };
+  const line = heldOutRoomRestCheck(series, options)!, flat = heldOutRoomRestCheck(series, { rated_kw: HEAT_PUMP.rated_kw })!;
+  const off = (check: typeof line) => check.daily.reduce((sum, day) => sum + (day.model_kwh === null ? 0 : Math.abs(day.model_kwh - day.metered_kwh!)), 0);
+  within(line.model_kwh!, line.metered_kwh!, 0.1, "electricity over the held-out days");
+  // The last fourteen days are spring: with one figure learned over the whole winter the model asks for too much.
+  assert(off(line) < off(flat), `day by day ${off(line)} against ${off(flat)} kWh`);
+  const view = roomRestViewFromSeries(series, options), shown = view.numbers!.heater_by_outdoor!;
+  assertAlmostEquals(shown.cold_c_per_kwh, heaterCPerKwh(view.model!, view.model!.heater!.outdoor!.from_c), 0.0006);
+  assertAlmostEquals(shown.warm_c_per_kwh, heaterCPerKwh(view.model!, view.model!.heater!.outdoor!.to_c), 0.0006);
+  assert(shown.warm_c_per_kwh > shown.cold_c_per_kwh && shown.warm_c > shown.cold_c);
+  assertEquals(view.numbers!.heater_c_per_kwh, shown.cold_c_per_kwh);
+  assertEquals(roomRestViewFromSeries(heatPumpSeries({ ...SYNTHETIC_ROOM, days: 40 })).numbers!.heater_by_outdoor, null);
+});
+
+Deno.test("a stored heat pump line is read for planning, and a malformed one makes the room unfitted, never a failure", () => {
+  const model = fitRoomRest(heatPumpSeries(), { rated_kw: HEAT_PUMP.rated_kw, heater_follows_outdoor: true })!;
+  const row = (heater: unknown) => ({ room_key: "synthetic-room", model: JSON.parse(JSON.stringify({ ...model, heater })), peer_references: {}, fitted_at: "2026-02-01T06:00:00.000Z" });
+  assertEquals(readStoredRoomRest(row(model.heater))!.model!.heater!.outdoor, model.heater!.outdoor);
+  for (const outdoor of [{ from_c: 5, to_c: 5, c_per_kwh_per_c: 0.02 }, { from_c: -5, to_c: 10, c_per_kwh_per_c: -0.01 }, { from_c: -5, to_c: 10 }, null]) {
+    assertEquals(readStoredRoomRest(row({ ...model.heater!, outdoor }))!.model, null);
+  }
+});
+
+Deno.test("a room is a heat pump room when every heater set up in it is an inverter load, and an unreadable setup is not one", async () => {
+  const devices = (rows: unknown[] | Error) => ({ from: (table: string) => {
+    assertEquals(table, "energy_optimisation_devices");
+    const query = { select: () => query, eq: () => query, order: () => query,
+      range: () => rows instanceof Error ? Promise.reject(rows) : Promise.resolve({ data: rows, error: null }) };
+    return query;
+  } });
+  const heater = (room: string, load: string | null, suggested = "fixed_full_load", retired: string | null = null) =>
+    ({ load_type_override: load, suggested_load_type: suggested, mapping_summary: { room_key: room }, retired_at: retired });
+  assertEquals(await roomHeatedByHeatPump(devices([heater("lounge", "inverter"), heater("hall", "duty_cycle")]), "home", "lounge"), true);
+  // The suggestion stands until the owner overrides it; a retired heater is not in the room.
+  assertEquals(await roomHeatedByHeatPump(devices([heater("lounge", null, "inverter"), heater("lounge", "duty_cycle", "inverter", "2026-01-01T00:00:00Z")]), "home", "lounge"), true);
+  // A second heater of another kind on the room's meter makes its electricity a mix.
+  assertEquals(await roomHeatedByHeatPump(devices([heater("lounge", "inverter"), heater("lounge", "fixed_full_load")]), "home", "lounge"), false);
+  assertEquals(await roomHeatedByHeatPump(devices([heater("hall", "inverter")]), "home", "lounge"), false);
+  assertEquals(await roomHeatedByHeatPump(devices([]), "home", "lounge"), false);
+  assertEquals(await roomHeatedByHeatPump(devices(new Error("synthetic failure")), "home", "lounge"), false);
 });

@@ -6,6 +6,10 @@
  *   dT/dt = constant + outdoor·(T_out − T) + Σ peer_j·(T_j − T)
  *           + unobserved·(REFERENCE − T) + surroundings·T_day + sun·G + heater·S
  *
+ * For a heat pump the heater's warming per kWh also follows the outdoor
+ * temperature, heater = a + b·(T_out − T_cold), because its heat per kWh falls
+ * in the cold (docs/energy-optimisation/room-heat-pump-model.md).
+ *
  * T_day is the outdoor temperature averaged over the last day (hourly.ts): the
  * unmeasured surroundings follow the weather at that pace, not hour by hour.
  *
@@ -48,6 +52,16 @@ export const HEATED_KW = 0.05;
 const LAG_IMPROVEMENT = 0.95;
 /** The sun is modelled when irradiance is known for this share of the room's usable hours. */
 export const SOLAR_SHARE = 0.8;
+/** Until heating is measured across outdoor temperatures, a heat pump's warming per kWh is the
+ * same at every one. That default counts as this many hours of full-power heating at the warm
+ * end of the outdoor temperatures the heater has run in. A heat pump mostly runs far below its
+ * largest draw, so one such hour outweighs many ordinary ones. Found on the owner's history,
+ * 2 December 2026, over fourteen rolling held-out weeks: with no default the line was steepest and
+ * best overall but overshot the newest, coldest week in one room; 3 and 24 gave up most of the gain. */
+export const DEFAULT_OUTDOOR_WEIGHT_H = 1;
+/** The outdoor temperatures a heater "has run in": this share of its heated hours is left out
+ * at each end, so one freak hour does not set the range. */
+const HEATED_RANGE_TAIL = 0.05;
 const ROBUST_ROUNDS = 3;
 const ROBUST_SCALES = 2.5;
 
@@ -56,6 +70,10 @@ export interface RoomRestOptions {
   rated_kw?: number | null;
   default_rate_c_per_h?: number;
   default_weight_h?: number;
+  /** True for a heat pump: its warming per kWh is learned as a line in the outdoor
+   * temperature. False or absent for any other heater, whose kWh is a kWh of heat in any weather. */
+  heater_follows_outdoor?: boolean;
+  default_outdoor_weight_h?: number;
   /** False leaves out the loss to a place at a steady temperature (the fixed
    * 0 °C term, which with the constant stands for any steady temperature).
    * Default true; for repeating the season check once more rooms are measured. */
@@ -72,8 +90,17 @@ export interface RoomRestOptions {
 }
 
 export interface RoomRestHeater {
-  /** Temperature rise per electrical kWh before losses. */
+  /** Temperature rise per electrical kWh before losses. With `outdoor`, at its `from_c`. */
   c_per_kwh: number;
+  /**
+   * A heat pump's warming per kWh by outdoor temperature: `c_per_kwh` at `from_c`, the cold
+   * end of the outdoor temperatures it has run in, and `c_per_kwh_per_c` more for every °C
+   * above it up to `to_c`, the warm end. Outside that range it is held at the nearer end's
+   * figure: nothing is extended beyond what was measured (forecast.ts, heaterCPerKwh).
+   * Absent for a heater whose warming per kWh does not depend on the weather, and in a
+   * model fitted before 2 December 2026.
+   */
+  outdoor?: { from_c: number; to_c: number; c_per_kwh_per_c: number };
   /** First-order delay before that heat reaches the room air; 0 is immediate. */
   lag_h: number;
   standard_error_c_per_kwh: number | null;
@@ -155,11 +182,26 @@ export function solarKnown(series: HourlyRoomSeries): boolean {
   return lit > 0 && known >= SOLAR_SHARE * usable;
 }
 
+/** The outdoor temperatures the heater has run in: its heated hours with a tail left out at
+ * each end. Null when it has not run across any range of them. */
+export function heatedOutdoorRange(series: HourlyRoomSeries): { from_c: number; to_c: number } | null {
+  const heated: number[] = [];
+  for (let t = 0; t < series.heater_kw.length; t++) {
+    if (series.heater_kw[t] > HEATED_KW && !Number.isNaN(series.outdoor_c[t])) heated.push(series.outdoor_c[t]);
+  }
+  if (heated.length < 2) return null;
+  heated.sort((a, b) => a - b);
+  const tail = Math.floor(HEATED_RANGE_TAIL * heated.length), from = heated[tail], to = heated[heated.length - 1 - tail];
+  return to > from ? { from_c: from, to_c: to } : null;
+}
+
 /** One equation per pair of adjacent hours, written at their midpoint so
  * thermometer noise does not bias the return rate. */
-function buildSteps(series: HourlyRoomSeries, delayed: Float64Array | null, allowed: Float64Array | null, walls: readonly Float64Array[] | null, fixedSink = true, day: Float64Array | null = null): Steps {
-  // Columns: constant, outdoor, connected rooms, fixed place, walls, heater, and last the day's mean outdoor temperature.
-  const count = series.room_c.length, peers = series.peer_c.length, p = 3 + peers + (walls ? walls.length : 0) + (delayed ? 1 : 0) + (day ? 1 : 0);
+function buildSteps(series: HourlyRoomSeries, delayed: Float64Array | null, allowed: Float64Array | null, walls: readonly Float64Array[] | null, fixedSink = true, day: Float64Array | null = null,
+  range: { from_c: number; to_c: number } | null = null): Steps {
+  // Columns: constant, outdoor, connected rooms, fixed place, walls, heater, the heater by outdoor
+  // temperature (a heat pump only), and last the day's mean outdoor temperature.
+  const count = series.room_c.length, peers = series.peer_c.length, p = 3 + peers + (walls ? walls.length : 0) + (delayed ? 1 : 0) + (delayed && range ? 1 : 0) + (day ? 1 : 0);
   const x: number[] = [], y: number[] = [], at: number[] = [];
   for (let t = 0; t + 1 < count; t++) {
     const a = series.room_c[t], b = series.room_c[t + 1];
@@ -182,6 +224,7 @@ function buildSteps(series: HourlyRoomSeries, delayed: Float64Array | null, allo
     x.push(fixedSink ? REST_REFERENCE_C - mid : 0);
     if (walls) for (const wall of walls) x.push((wall[t] + wall[t + 1]) / 2);
     if (delayed) x.push(heat);
+    if (delayed && range) x.push(heat * (Math.min(range.to_c, Math.max(range.from_c, outdoor)) - range.from_c));
     if (day) x.push(slow);
     y.push(b - a);
     at.push(t);
@@ -253,8 +296,9 @@ function nonnegative(A: Float64Array, c: Float64Array, p: number): Float64Array 
 interface Prior { column: number; value: number; information: number }
 interface Solved { steps: Steps; theta: Float64Array; weight: Float64Array; residual: Float64Array; A: Float64Array }
 
-/** `base` is each step's weight before sporadic disturbances are down-weighted. */
-function solveSteps(steps: Steps, prior: Prior | null, base: Float64Array | null = null): Solved {
+/** `base` is each step's weight before sporadic disturbances are down-weighted. `prior` is the
+ * heater's default; `outdoorPrior`, when the heater follows the outdoor temperature, its default of not doing so. */
+function solveSteps(steps: Steps, prior: Prior | null, base: Float64Array | null = null, outdoorPrior: Prior | null = null): Solved {
   const { n, p, x, y } = steps, weight = new Float64Array(n).fill(1), residual = new Float64Array(n);
   const heater = prior?.column ?? -1;
   let theta = new Float64Array(p), A = new Float64Array(p * p);
@@ -270,9 +314,10 @@ function solveSteps(steps: Steps, prior: Prior | null, base: Float64Array | null
       }
     }
     for (let a = 0; a < p; a++) for (let b = 0; b < a; b++) A[a * p + b] = A[b * p + a];
-    if (prior) {
-      A[heater * p + heater] += prior.information;
-      c[heater] += prior.information * prior.value;
+    for (const stated of [prior, outdoorPrior]) {
+      if (!stated) continue;
+      A[stated.column * p + stated.column] += stated.information;
+      c[stated.column] += stated.information * stated.value;
     }
     theta = nonnegative(A, c, p);
     const passive: number[] = [];
@@ -314,6 +359,10 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
   const day = options.surroundings_follow_outdoor === false ? null : dayMeanOutdoor(series.outdoor_c);
   const prior: Prior | null = rated ? { column, value: defaultGain,
     information: (options.default_weight_h ?? DEFAULT_HEATING_WEIGHT_H) * rated * rated } : null;
+  // A heat pump's warming per kWh is a line over the outdoor temperatures it has run in.
+  const range = options.heater_follows_outdoor && rated && heatedHours > 0 ? heatedOutdoorRange(series) : null;
+  const outdoorPrior: Prior | null = range && rated ? { column: column + 1, value: 0,
+    information: (options.default_outdoor_weight_h ?? DEFAULT_OUTDOOR_WEIGHT_H) * rated * rated * (range.to_c - range.from_c) ** 2 } : null;
 
   // Recent behaviour counts for more; old hours still pin down what recent ones cannot.
   const halfLife = options.recency_half_life_days, newest = kw.length - 1;
@@ -324,8 +373,8 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
     // Every candidate is judged on the same heater-influenced hours.
     const ordered = [...lags].sort((a, b) => a - b), allowed = delayedHeaterKw(kw, ordered[ordered.length - 1]);
     const heatedError = (candidate: number): number => {
-      const candidateSteps = buildSteps(series, delayedHeaterKw(kw, candidate), allowed, walls, fixedSink, day);
-      const solved = solveSteps(candidateSteps, prior, recency(candidateSteps));
+      const candidateSteps = buildSteps(series, delayedHeaterKw(kw, candidate), allowed, walls, fixedSink, day, range);
+      const solved = solveSteps(candidateSteps, prior, recency(candidateSteps), outdoorPrior);
       let error = 0, influenced = 0;
       for (let i = 0; i < solved.steps.n; i++) {
         const t = solved.steps.at[i];
@@ -351,8 +400,8 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
     }
   }
 
-  const finalSteps = buildSteps(series, rated ? delayedHeaterKw(kw, lag) : null, null, walls, fixedSink, day), finalBase = recency(finalSteps);
-  const solved = solveSteps(finalSteps, prior, finalBase);
+  const finalSteps = buildSteps(series, rated ? delayedHeaterKw(kw, lag) : null, null, walls, fixedSink, day, range), finalBase = recency(finalSteps);
+  const solved = solveSteps(finalSteps, prior, finalBase, outdoorPrior);
   const { steps, theta, weight, residual, A } = solved, { n, p } = steps;
   if (n < p + 2) return null;
   let weights = 0, squares = 0, meanY = 0, downweighted = 0, information = 0, sunlight = 0, surroundings = 0;
@@ -397,6 +446,8 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
       c_per_kwh: theta[column], lag_h: lag, standard_error_c_per_kwh: standardError,
       measured_share: information / (information + prior.information),
       heated_hours: heatedHours, measured_kwh: measuredKwh, default_c_per_kwh: defaultGain, rated_kw: rated,
+      // A slope the history does not show is no slope: the model is then the one a resistive heater gets.
+      ...(range && theta[column + 1] > 0 ? { outdoor: { ...range, c_per_kwh_per_c: theta[column + 1] } } : {}),
     } : null,
     fit: { from_hour: series.start_hour + steps.at[0], to_hour: series.start_hour + steps.at[n - 1] + 1, hours: n,
       downweighted_hours: downweighted, residual_c_per_h: Math.sqrt(squares / weights), r2: total > 0 ? 1 - squares / total : 0 },

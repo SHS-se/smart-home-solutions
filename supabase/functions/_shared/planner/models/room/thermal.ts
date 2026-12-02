@@ -14,6 +14,10 @@ export interface RoomHeaterWeatherResponse {
   /** Gain is measured at this outdoor temperature; slope is relative per °C. */
   gain_reference_outdoor_c?: number | null;
   gain_outdoor_slope_per_c?: number | null;
+  /** The outdoor temperatures the slope was measured over, coldest first. Outside them the
+   * gain is held at the nearer end's: nothing is extended beyond what was measured. Absent:
+   * the slope applies at every outdoor temperature. */
+  gain_outdoor_range_c?: [number, number] | null;
 }
 
 export interface DynamicThermalZoneModel extends RoomHeaterWeatherResponse {
@@ -99,7 +103,8 @@ export function roomHeaterGain(model: ThermalZoneModel, outdoorC: number | null)
   const slope = model.gain_outdoor_slope_per_c ?? 0;
   if (slope === 0) return heaterResponse(model);
   if (outdoorC === null || !Number.isFinite(outdoorC)) return 0;
-  return heaterResponse(model) * Math.max(0, 1 + slope * (outdoorC - model.gain_reference_outdoor_c!));
+  const range = model.gain_outdoor_range_c, at = range ? Math.min(range[1], Math.max(range[0], outdoorC)) : outdoorC;
+  return heaterResponse(model) * Math.max(0, 1 + slope * (at - model.gain_reference_outdoor_c!));
 }
 /** Scale from delivered heater watts to this response's delayed state. */
 export const roomMemoryPerWatt = (model: ThermalZoneModel): number => !(model.heat_lag_h! > 0) ? 0 :

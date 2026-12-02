@@ -8,7 +8,7 @@
  */
 import { readRoomRestHistory, RoomRestSyncError, SYNC_DAYS, syncRoomRestArchive, VIEW_SYNC_DAYS } from "./archive.ts";
 import { ROOM_REST_HALF_LIFE_DAYS } from "./fit.ts";
-import { connectedRoomKeys, storedHomeLocation, storeRoomRestFit } from "./stored.ts";
+import { connectedRoomKeys, roomHeatedByHeatPump, storedHomeLocation, storeRoomRestFit } from "./stored.ts";
 import { fitRoomRestHistory, roomRestHoursFromSeries, roomRestViewFromFit, type RoomRestHours, type RoomRestSync, type RoomRestView } from "./view.ts";
 
 export { roomRestRow } from "./archive.ts";
@@ -47,7 +47,8 @@ export async function readRoomRestView(
   if (request === "rest-hours") return { hours: roomRestHoursFromSeries(series, thermometers), sync };
   // The sun's position needs the home's coordinates. Only the stored ones are
   // read: a view never geocodes, and without them the sun is not modelled.
-  const options = { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS, location: await storedHomeLocation(service, homeId), thermometers };
+  const [location, heatPump] = await Promise.all([storedHomeLocation(service, homeId), roomHeatedByHeatPump(service, homeId, roomKey)]);
+  const options = { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS, location, thermometers, heater_follows_outdoor: heatPump };
   const started = performance.now(), fit = fitRoomRestHistory(series, options), fitMs = Math.round(performance.now() - started);
   // What the tab shows is what planning reads: the fit behind this view is stored
   // for planning. A view that cannot store it is still a view.

@@ -140,21 +140,43 @@ export interface ElectricityByOutdoor {
   model_kwh: number;
 }
 
+export interface RoomElectricityReview {
+  bands: ElectricityByOutdoor[];
+  days: number;
+  metered_kwh: number;
+  model_kwh: number;
+  /** Sum over the days of the absolute difference between model and meter, kWh. */
+  error_kwh: number;
+  /** Day-ahead temperature forecast given the electricity that was used: mean absolute
+   * error over every forecast hour, and the same for "the temperature stays where the day began". */
+  forecast_hours: number;
+  forecast_error_c: number | null;
+  unchanged_error_c: number | null;
+}
+
 /**
  * Question 2. Each of the last `weeks` weeks is checked against a room model
  * fitted on the history before it; the days are grouped by their mean outdoor
  * temperature. A model whose heater warms the room by one figure per kWh asks
- * for too little electricity on cold days if the heater is a heat pump.
+ * for too little electricity on cold days if the heater is a heat pump. The
+ * same review scores a change to the model: run it with and without the
+ * change (`options`) and compare.
  */
-export function electricityByOutdoor(recorded: HourlyRoomSeries, options: RoomRestViewOptions, weeks: number): ElectricityByOutdoor[] {
+export function reviewRoomElectricity(recorded: HourlyRoomSeries, options: RoomRestViewOptions, weeks: number): RoomElectricityReview {
   // The room's history as the fit reads it: its chosen connected rooms, unmoving readings left out.
   const series = fitRoomRestHistory(recorded, options).series, count = series.room_c.length;
   const bands = new Map<number, ElectricityByOutdoor>();
+  const review: RoomElectricityReview = { bands: [], days: 0, metered_kwh: 0, model_kwh: 0, error_kwh: 0, forecast_hours: 0, forecast_error_c: null, unchanged_error_c: null };
+  let forecast = 0, unchanged = 0;
   for (let k = weeks; k >= 1; k--) {
     const end = count - (k - 1) * WEEK_HOURS;
     if (end - WEEK_HOURS < MINIMUM_HISTORY_HOURS) continue;
     const check = heldOutRoomRestCheck(sliceHourly(series, 0, end), options, 7);
-    for (const day of check?.daily ?? []) {
+    if (!check) continue;
+    review.forecast_hours += check.forecast_hours;
+    forecast += (check.forecast_error_c ?? 0) * check.forecast_hours;
+    unchanged += (check.unchanged_error_c ?? 0) * check.forecast_hours;
+    for (const day of check.daily) {
       if (day.metered_kwh === null || day.model_kwh === null) continue;
       const from = day.hour - series.start_hour;
       let outdoor = 0, known = 0;
@@ -163,7 +185,14 @@ export function electricityByOutdoor(recorded: HourlyRoomSeries, options: RoomRe
       const band_c = heatingBand(outdoor / known), band = bands.get(band_c) ?? { band_c, days: 0, metered_kwh: 0, model_kwh: 0 };
       band.days++; band.metered_kwh += day.metered_kwh; band.model_kwh += day.model_kwh;
       bands.set(band_c, band);
+      review.days++; review.metered_kwh += day.metered_kwh; review.model_kwh += day.model_kwh;
+      review.error_kwh += Math.abs(day.model_kwh - day.metered_kwh);
     }
   }
-  return [...bands.values()].sort((a, b) => a.band_c - b.band_c);
+  if (review.forecast_hours) { review.forecast_error_c = forecast / review.forecast_hours; review.unchanged_error_c = unchanged / review.forecast_hours; }
+  review.bands = [...bands.values()].sort((a, b) => a.band_c - b.band_c);
+  return review;
 }
+
+export const electricityByOutdoor = (recorded: HourlyRoomSeries, options: RoomRestViewOptions, weeks: number): ElectricityByOutdoor[] =>
+  reviewRoomElectricity(recorded, options, weeks).bands;
