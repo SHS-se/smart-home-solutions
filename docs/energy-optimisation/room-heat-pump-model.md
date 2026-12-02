@@ -3,8 +3,9 @@
 Status: opened 1 December 2026 at the owner's request, as a proposal. On
 2 December the owner asked for the heat pump planning to be fixed, in this
 order: the planned draw follows the unit's runs (built, "The planned draw"
-below); planned and metered electricity are compared hour by hour; then the
-outdoor-temperature term in the room fit ("Proposal" below).
+below); planned and metered electricity are compared hour by hour (done,
+"Planned against metered" below); then the outdoor-temperature term in the
+room fit ("Proposal" below).
 
 ## The planned draw (built 2 December 2026)
 
@@ -85,6 +86,55 @@ Known approximations, not yet addressed:
   the weather draw.
 - The earlier connected-network stages, which planning no longer reaches,
   take every heating quarter at the steady figure.
+
+## Planned against metered, hour by hour (2 December 2026)
+
+The owner's second step: before anything else is changed, see how much of the
+heat pumps' error is the start and how much is the outdoor temperature.
+
+`scripts/heat-pump-evaluate.ts` reads a home's "Download every room's hourly
+history" export (private; it and the script's output stay outside this
+repository) and answers two questions separately, each on rolling held-out
+weeks predicted from the history before them:
+
+1. Given the hours a unit ran, is the planned draw right? The meter against
+   the draw as planned until 2 December (one figure per outdoor temperature)
+   and since (by the hour of the run), by the hour of the run, by outdoor band
+   and by week, with the planner's own functions.
+2. Given the temperatures a room reached, does the room model ask for the
+   electricity the meter shows, and does that change with the day's outdoor
+   temperature? Every room with a heater is listed; the rooms without a heat
+   pump are the control.
+
+        deno run --no-check --allow-read scripts/heat-pump-evaluate.ts <export.json> --rooms KEY[,KEY…] [--weeks N] [--location LAT,LON]
+
+What it showed on the owner's home over ten weeks (the figures are with the
+owner, not here):
+
+- **The start is the smaller part.** Over the hours the units ran, one figure
+  per outdoor temperature was already close to the meter in total. Its error
+  is in the shape. For the unit that runs in short stretches it is far too low
+  in the hour after a start and far too high in steady running; following the
+  run removes most of both and lowers the hourly error. For the unit that runs
+  most of the day there is little shape to gain.
+- **Figures that step at band edges cost what the run gains.** For the
+  long-running unit the run-following draw was slightly worse hour by hour
+  than the flat one, which is a line between points: a unit's draw changes a
+  great deal across one 5 °C band. Reading the figures as a line between the
+  bands is the next change.
+- **The start hour reads high by construction.** A metered start hour begins
+  part-way through; the plan counts a whole hour of starting, but only for the
+  quarters it heats. Hourly data cannot settle which is right.
+- **Both draws read high in the mild weeks and low in the newest, coldest
+  ones.** Every draw figure weighs last winter equally with this autumn, and
+  the house changed in between. Not addressed.
+- **The outdoor temperature is the larger part, and it is on the room model's
+  side.** In both heat pump rooms the room model asks for clearly more
+  electricity than the meter on mild days and less on cold days, band by band
+  in order. The rooms with resistive heaters show no such order: the one with
+  the most heating is level across the bands and the smaller ones scatter in
+  both directions. That is what a heat per kWh that falls in the cold looks
+  like, and it is the evidence the proposal below was waiting for.
 
 ## The problem
 

@@ -231,3 +231,25 @@ export function roomRestHoursFromSeries(series: HourlyRoomSeries, thermometers: 
     outdoor_c: compact(series.outdoor_c, 2), heater_kw: compact(series.heater_kw, 3), undirected_kw: compact(series.undirected_kw, 3), solar_w_m2: compact(series.solar_w_m2, 0),
     peer_c: series.peer_c.map(values => compact(values, 2)), ...(thermometers.length ? { thermometers: [...thermometers] } : {}) };
 }
+
+/** One series from an export's pieces of a room's hours: the inverse of `roomRestHoursFromSeries`.
+ * Hours no piece covers stay missing; the newest piece names the connected rooms. */
+export function hourlySeriesFromHours(pieces: readonly RoomRestHours[]): HourlyRoomSeries {
+  const values = (list: readonly (number | null)[]) => Float64Array.from(list, value => value === null ? NaN : value);
+  const parts = [...pieces].sort((a, b) => a.start_hour - b.start_hour), peers = parts[parts.length - 1].peers;
+  const start = parts[0].start_hour, end = Math.max(...parts.map(part => part.start_hour + part.room_c.length));
+  const blank = () => new Float64Array(end - start).fill(NaN);
+  const out: HourlyRoomSeries = { start_hour: start, peers, room_c: blank(), outdoor_c: blank(), heater_kw: blank(), undirected_kw: blank(), solar_w_m2: blank(), peer_c: peers.map(blank) };
+  for (const part of parts) {
+    const at = part.start_hour - start;
+    out.room_c.set(values(part.room_c), at);
+    out.outdoor_c.set(values(part.outdoor_c), at);
+    out.heater_kw.set(values(part.heater_kw), at);
+    // Exports made before 29 November 2026 carry no irradiance.
+    if (part.solar_w_m2) out.solar_w_m2.set(values(part.solar_w_m2), at);
+    // Exports made before the heat pump direction default carry only recorded heating.
+    out.undirected_kw.set(values(part.undirected_kw ?? part.heater_kw), at);
+    peers.forEach((key, j) => { const from = part.peers.indexOf(key); if (from >= 0) out.peer_c[j].set(values(part.peer_c[from]), at); });
+  }
+  return out;
+}
