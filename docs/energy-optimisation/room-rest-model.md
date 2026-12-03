@@ -1609,9 +1609,12 @@ The owner asked for the model to use room humidity, starting with the door
 between two connected rooms. The design, with the requirement behind each
 rule, is [room humidity](room-humidity.md). Built so far: the app sends each
 room's hourly humidity, the website stores it beside the stored hours
-(`energy_room_humidity_days`) and a refit reads it with them. The fit does
-not use it yet: a test requires a fit with humidity present to equal the fit
-without it. The door in the model waits for a backtest the owner sees first.
+(`energy_room_humidity_days`) and a refit reads it with them. Since the same
+day a connection whose two rooms measure humidity can have two exchange
+figures, door open and door shut, when that makes the room's held-out
+forecast better; planning then takes the door at one figure for the coming
+day. A room without humidity, or whose humidity shows no door, is fitted and
+planned exactly as before, and tests require it.
 
 ## Handover, 2 December 2026
 

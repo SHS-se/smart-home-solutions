@@ -87,7 +87,18 @@ export interface RoomRestOptions {
   recency_half_life_days?: number | null;
   /** Where the home is, for the sun's position. Without it the sun is not modelled. */
   location?: SunLocation | null;
+  /** Connections whose exchange depends on their door: each hour's state (1 open, 0 shut, NaN
+   * unknown) and the share of hours it is open (door.ts). Absent or empty fits the model as it
+   * was before doors: one exchange figure per connection. */
+  doors?: readonly { peer: string; state: Float64Array; open_share: number }[] | null;
 }
+
+/** A connection whose exchange depends on its door: the two figures that replace its one. */
+export interface RoomRestDoorRates { peer: string; open_per_h: number; shut_per_h: number }
+
+/** The door states in the series' connected-room order; null for a connection without one. */
+const doorColumns = (series: HourlyRoomSeries, doors: RoomRestOptions["doors"]) =>
+  series.peers.map(peer => doors?.find(door => door.peer === peer) ?? null);
 
 export interface RoomRestHeater {
   /** Temperature rise per electrical kWh before losses. With `outdoor`, at its `from_c`. */
@@ -130,6 +141,11 @@ export interface RoomRestModel {
    * when the home's location is unknown or irradiance is not known for enough
    * of the history; the sun is then not modelled at all. */
   sun: null | { south: number; east: number; west: number; mean_c_per_h: number };
+  /** For each connection whose exchange depends on its door, the exchange with the door open and
+   * with it shut. `peers_per_h` then holds that connection's figure for an hour whose door is not
+   * known, and `return_per_h` is made with it; `roomRestAtDoor` (forecast.ts) gives the model for
+   * a known door. Absent in a model fitted without doors. */
+  doors?: RoomRestDoorRates[];
   /** Sum of the exchange rates: the fraction of the gap to rest closed per hour. */
   return_per_h: number;
   heater: RoomRestHeater | null;
@@ -198,10 +214,11 @@ export function heatedOutdoorRange(series: HourlyRoomSeries): { from_c: number; 
 /** One equation per pair of adjacent hours, written at their midpoint so
  * thermometer noise does not bias the return rate. */
 function buildSteps(series: HourlyRoomSeries, delayed: Float64Array | null, allowed: Float64Array | null, walls: readonly Float64Array[] | null, fixedSink = true, day: Float64Array | null = null,
-  range: { from_c: number; to_c: number } | null = null): Steps {
+  range: { from_c: number; to_c: number } | null = null, doors: readonly ({ state: Float64Array } | null)[] | null = null): Steps {
   // Columns: constant, outdoor, connected rooms, fixed place, walls, heater, the heater by outdoor
-  // temperature (a heat pump only), and last the day's mean outdoor temperature.
-  const count = series.room_c.length, peers = series.peer_c.length, p = 3 + peers + (walls ? walls.length : 0) + (delayed ? 1 : 0) + (delayed && range ? 1 : 0) + (day ? 1 : 0);
+  // temperature (a heat pump only), and last the day's mean outdoor temperature. A connected room
+  // whose exchange depends on its door has three columns: door open, door shut, door not known.
+  const count = series.room_c.length, peers = series.peer_c.length, peerColumns = peers + 2 * (doors?.filter(Boolean).length ?? 0), p = 3 + peerColumns + (walls ? walls.length : 0) + (delayed ? 1 : 0) + (delayed && range ? 1 : 0) + (day ? 1 : 0);
   const x: number[] = [], y: number[] = [], at: number[] = [];
   for (let t = 0; t + 1 < count; t++) {
     const a = series.room_c[t], b = series.room_c[t + 1];
@@ -218,7 +235,11 @@ function buildSteps(series: HourlyRoomSeries, delayed: Float64Array | null, allo
     for (let j = 0; j < peers; j++) {
       const peer = (series.peer_c[j][t] + series.peer_c[j][t + 1]) / 2;
       if (Number.isNaN(peer)) { complete = false; break; }
-      x.push(peer - mid);
+      const door = doors?.[j];
+      if (!door) { x.push(peer - mid); continue; }
+      // Open only when open at both ends of the step. A step whose door is not known keeps a figure of its own.
+      const known = !Number.isNaN(door.state[t] + door.state[t + 1]), open = known && door.state[t] === 1 && door.state[t + 1] === 1;
+      x.push(known && open ? peer - mid : 0, known && !open ? peer - mid : 0, known ? 0 : peer - mid);
     }
     if (!complete) { x.length = from; continue; }
     x.push(fixedSink ? REST_REFERENCE_C - mid : 0);
@@ -353,7 +374,8 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
   }
   const rated = options.rated_kw && options.rated_kw > 0 ? options.rated_kw : largest > HEATED_KW ? largest : null;
   const walls = options.location && solarKnown(series) ? hourlyWallIrradiance(series, options.location) : null;
-  const peers = series.peer_c.length, sunColumn = 3 + peers, column = sunColumn + (walls ? walls.length : 0);
+  const peers = series.peer_c.length, doors = options.doors?.length ? doorColumns(series, options.doors) : null;
+  const peerColumns = peers + 2 * (doors?.filter(Boolean).length ?? 0), sunColumn = 3 + peerColumns, column = sunColumn + (walls ? walls.length : 0);
   const defaultGain = rated ? (options.default_rate_c_per_h ?? DEFAULT_HEATING_RATE_C_PER_H) / rated : 0;
   const fixedSink = options.fixed_sink !== false;
   const day = options.surroundings_follow_outdoor === false ? null : dayMeanOutdoor(series.outdoor_c);
@@ -373,7 +395,7 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
     // Every candidate is judged on the same heater-influenced hours.
     const ordered = [...lags].sort((a, b) => a - b), allowed = delayedHeaterKw(kw, ordered[ordered.length - 1]);
     const heatedError = (candidate: number): number => {
-      const candidateSteps = buildSteps(series, delayedHeaterKw(kw, candidate), allowed, walls, fixedSink, day, range);
+      const candidateSteps = buildSteps(series, delayedHeaterKw(kw, candidate), allowed, walls, fixedSink, day, range, doors);
       const solved = solveSteps(candidateSteps, prior, recency(candidateSteps), outdoorPrior);
       let error = 0, influenced = 0;
       for (let i = 0; i < solved.steps.n; i++) {
@@ -400,7 +422,7 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
     }
   }
 
-  const finalSteps = buildSteps(series, rated ? delayedHeaterKw(kw, lag) : null, null, walls, fixedSink, day, range), finalBase = recency(finalSteps);
+  const finalSteps = buildSteps(series, rated ? delayedHeaterKw(kw, lag) : null, null, walls, fixedSink, day, range, doors), finalBase = recency(finalSteps);
   const solved = solveSteps(finalSteps, prior, finalBase, outdoorPrior);
   const { steps, theta, weight, residual, A } = solved, { n, p } = steps;
   if (n < p + 2) return null;
@@ -429,14 +451,26 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
     const variance = solveFree(A, unit, p, free)[column] * squares / Math.max(1, weights - used);
     standardError = variance > 0 ? Math.sqrt(variance) : null;
   }
-  const peerRates = Array.from(theta.subarray(2, 2 + peers));
-  const unobserved = theta[2 + peers];
+  const peerRates: number[] = [], doorRates: RoomRestDoorRates[] = [];
+  for (let j = 0, at = 2; j < peers; j++) {
+    const door = doors?.[j];
+    if (!door) { peerRates.push(theta[at++]); continue; }
+    // Whether any step entered the fit with this door not known: only then is its own figure measured.
+    let unknown = false;
+    for (let i = 0; i < n && !unknown; i++) unknown = steps.x[i * p + at + 2] !== 0;
+    doorRates.push({ peer: series.peers[j], open_per_h: theta[at], shut_per_h: theta[at + 1] });
+    // Otherwise an hour whose door is not known is given the door's usual share of the two.
+    peerRates.push(unknown ? theta[at + 2] : door.open_share * theta[at] + (1 - door.open_share) * theta[at + 1]);
+    at += 3;
+  }
+  const unobserved = theta[2 + peerColumns];
   return {
     version: 2,
     peers: [...series.peers],
     constant_c_per_h: theta[0],
     outdoor_per_h: theta[1],
     peers_per_h: peerRates,
+    ...(doorRates.length ? { doors: doorRates } : {}),
     unobserved_per_h: unobserved,
     outdoor_day_per_h: day ? theta[dayColumn] : 0,
     outdoor_day_mean_c_per_h: day ? surroundings / weights : 0,

@@ -219,6 +219,27 @@ Deno.test("a connected room's forecast forms the temperature the room exchanges 
   assert(missing.message.includes("Library") && missing.consequence.includes("measured electricity"), missing.message);
   // The connected room with no share in the model is never needed, known or not.
   assert(!unknown.warnings.some(warning => warning.message.includes("Unheated store")));
+
+  // A room whose model uses the door to the connected room: 0.08 per hour with the door open, 0.01 shut, 0.04 when not known.
+  const doorModel: RoomRestModel = { ...model, doors: [{ peer: "library", open_per_h: 0.08, shut_per_h: 0.01 }] };
+  const door = { model: doorModel, connections: [{ peer: "library", split_c: -2, open_above: true, open_share: 0.8, shuts_per_h: 0.01, opens_per_h: 0.04 }] };
+  const doored = (humidity?: RoomRestCapture["humidity"]) => capture([{ ...storedFit(key, model, { library: reference, store: null }), door }],
+    { names: { library: "Library" }, ...(humidity ? { humidity } : {}) });
+  const hour = Math.floor(at / HOUR), exchange = (zone: { model?: { house_coupling_per_h?: number } | null }) => zone.model!.house_coupling_per_h! - 0.06;
+  // Both rooms at 19 and 21 °C with the same share of water in the air: the dew points are close, so the door is open.
+  const open = await run(doored(new Map([[key, { hour: hour - 1, pct: 50 }], ["library", { hour: hour - 1, pct: 46 }]])), reading(21));
+  assert(exchange(open.zone) > 0.06 && exchange(open.zone) < 0.08, `open now, drifting to its usual state over the day: ${exchange(open.zone)}`);
+  assertEquals(open.warnings.filter(warning => warning.code === "room_door_unknown"), []);
+  // The connected room's air much damper: the door is shut, and the plan counts on less from it.
+  const shut = await run(doored(new Map([[key, { hour: hour - 1, pct: 30 }], ["library", { hour: hour - 1, pct: 60 }]])), reading(21));
+  assert(exchange(shut.zone) > 0.01 && exchange(shut.zone) < 0.04, `shut now: ${exchange(shut.zone)}`);
+  // Humidity missing for either room, or not read at all: planned exactly as before humidity was used, with a note naming the room and the door.
+  for (const missingHumidity of [undefined, new Map([[key, { hour: hour - 1, pct: 50 }]])]) {
+    const before = await run(doored(missingHumidity), reading(21));
+    assertEquals(before.zone, followed.zone);
+    const [doorNote] = before.warnings.filter(warning => warning.code === "room_door_unknown");
+    assert(doorNote.message.startsWith(`${key}: `) && doorNote.message.includes("Library") && doorNote.consequence.includes("before humidity was used"), doorNote.message);
+  }
 });
 
 Deno.test("the room is given the sun on its walls and its surroundings' share of the last day outdoors, with the fitted mean where a forecast is missing", async () => {

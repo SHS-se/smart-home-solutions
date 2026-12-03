@@ -470,7 +470,7 @@ Deno.test("humidity that cannot be read leaves the history, the fit and the view
   assert("rest" in viewed && viewed.rest.model !== null);
 });
 
-Deno.test("until the model uses it, humidity changes nothing: the fit and the view with humidity equal those without", async () => {
+Deno.test("humidity that shows no door changes nothing: the fit and the view equal those without it, and the view says the door is not used", async () => {
   const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 60 }, START), now = START + 60 * DAY_MS + 3_600_000, home = household(rows, now);
   await syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, 90, now, home.read);
   const plain = await readRoomRestHistory(home.service, HOME, ROOM, PEERS);
@@ -481,7 +481,9 @@ Deno.test("until the model uses it, humidity changes nothing: the fit and the vi
   assert(humid.series.humidity_pct && humid.series.peer_humidity_pct?.[0]);
   const options = { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS };
   assertEquals(fitRoomRest(humid.series, options), fitRoomRest(plain.series, options));
-  assertEquals(roomRestViewFromSeries(humid.series, options), roomRestViewFromSeries(plain.series, options));
+  const { doors, ...view } = roomRestViewFromSeries(humid.series, options);
+  assertEquals(view, roomRestViewFromSeries(plain.series, options));
+  assertEquals(doors, [{ peer: "peer-a", used: false, reason: "no_gain" }]);
   // The hourly export carries it for the owner's own analysis, and reads back the same.
   const exported = await readRoomRestView({ rpc: () => Promise.resolve({ data: null, error: null }) }, home.service, HOME, ROOM, "rest-hours", now);
   assert("hours" in exported && exported.hours.humidity_pct?.length === humid.series.room_c.length && exported.hours.peer_humidity_pct?.[0]);

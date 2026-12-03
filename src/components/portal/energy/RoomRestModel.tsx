@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { Bar, CartesianGrid, ComposedChart, Line, ReferenceLine, XAxis, YAxis } from 'recharts';
+import { Area, Bar, CartesianGrid, ComposedChart, Line, ReferenceLine, XAxis, YAxis } from 'recharts';
 import { ChartContainer } from '@/components/ui/chart';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { supabase } from '@/integrations/supabase/client';
@@ -25,6 +25,7 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
   const { t, language } = useLanguage();
   const number = (value: number, digits = 1) => value.toLocaleString(language, { maximumFractionDigits: digits });
   const day = (ms: number) => new Date(ms).toLocaleDateString(language, { day: 'numeric', month: 'short' });
+  const percent = (share: number) => share.toLocaleString(language, { style: 'percent', maximumFractionDigits: 0 });
   const name = (key: string) => roomNames[key] ?? roomKeyLabel(key);
   const model = view.model, numbers = view.numbers, now = view.now, check = view.check;
   if (!model || !numbers || !now) return <p role="status" className="text-muted-foreground">
@@ -100,6 +101,28 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
       {view.peers.length > 0 && t(`Använder temperaturen i: ${view.peers.map(name).join(', ')}.`, `Uses the temperature in: ${view.peers.map(name).join(', ')}.`)}
       {omitted.length > 0 && <>{' '}{t(`Används inte: ${omitted.join(', ')}.`, `Not used: ${omitted.join(', ')}.`)}</>}
     </p>}
+    {(view.doors ?? []).map(door => <p key={door.peer} className="text-xs text-muted-foreground" data-testid="room-rest-door">
+      {door.used
+        ? <>{door.open_now === null || door.open_now === undefined
+            ? t(`Dörren till ${name(door.peer)}: okänd just nu, eftersom luftfuktigheten saknas.`, `Door to ${name(door.peer)}: not known right now, because the humidity is missing.`)
+            : door.open_now
+              ? t(`Dörren till ${name(door.peer)}: öppen just nu.`, `Door to ${name(door.peer)}: open right now.`)
+              : t(`Dörren till ${name(door.peer)}: stängd just nu.`, `Door to ${name(door.peer)}: shut right now.`)}{' '}
+          {t(`Uppskattning från de två rummens luftfuktighet. Siffrorna ovan gäller dörren som den är nu. Den har varit öppen ${percent(door.open_share ?? 0)} av den senaste tiden`,
+            `Estimate from the two rooms' humidity. The figures above are for the door as it is now. It has been open ${percent(door.open_share ?? 0)} of recent hours`)}
+          {door.plan_open_share === null || door.plan_open_share === undefined
+            ? t(', och utan luftfuktighet planeras rummet som innan dörren användes.', ', and without humidity the room is planned as before the door was used.')
+            : t(`, och en plan som görs nu räknar med att den är öppen ${percent(door.plan_open_share)} av det kommande dygnet.`,
+              `, and a plan made now takes it to be open ${percent(door.plan_open_share)} of the coming day.`)}</>
+        : door.reason === 'no_gain'
+          ? t(`Dörren till ${name(door.peer)} används inte: de två rummens luftfuktighet visar ingen dörr som ändrar hur rummet värms eller kyls.`,
+            `Door to ${name(door.peer)}: not used. The two rooms' humidity shows no door that changes how the room warms or cools.`)
+          : t(`Dörren till ${name(door.peer)} används inte än: de två rummens luftfuktighet är för kort för att visa den.`,
+            `Door to ${name(door.peer)}: not used yet. The two rooms' humidity is too short to show it.`)}
+    </p>)}
+    {view.humidity_unread && <p className="text-xs text-muted-foreground" data-testid="room-rest-humidity-unread">
+      {t('Rummets luftfuktighet kunde inte läsas. Modellen är den utan luftfuktighet.', 'The room\'s humidity could not be read. The model is the one without humidity.')}
+    </p>}
     {(view.hours.assumed_heating ?? 0) > 0 && <p className="text-xs text-muted-foreground" data-testid="room-rest-assumed-heating">
       {t(`${view.hours.assumed_heating} timmars el räknas som uppvärmning: värmepumpens läge var inte registrerat, och utanför sommarmånaderna antas den värma.`,
         `${view.hours.assumed_heating} hours of electricity are counted as heating: the heat pump's mode was not recorded, and outside the summer months it is taken to be heating.`)}
@@ -143,6 +166,27 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
             </ComposedChart>
           </ChartContainer>
           <Key items={[{ colour: MEASURED, label: t('Uppmätt', 'Measured'), marker: 'line' }, { colour: ACCENT, label: t('Modellens prognos', 'The model\'s forecast'), marker: 'line' }]} />
+          {(check.doors ?? []).map(door => {
+            const label = t(`Dörren till ${name(door.peer)} — uppskattning från luftfuktighet`, `Door to ${name(door.peer)} — estimate from humidity`);
+            // One point per hour and one more at the end, so that the last hour is drawn to its full width.
+            const strip = [...door.open, door.open[door.open.length - 1] ?? null].map((open, index) => ({ x: check.start_hour + index,
+              open: open === true ? 1 : null, shut: open === false ? 1 : null }));
+            return <div key={door.peer} className="space-y-1" data-testid="room-rest-door-strip">
+              <p className="text-xs font-medium">{label}</p>
+              <ChartContainer className="h-8 w-full min-w-0" config={{}} role="img" aria-label={label}>
+                <ComposedChart data={strip} margin={{ top: 0, right: 16, left: 0, bottom: 0 }}>
+                  <XAxis dataKey="x" type="number" domain={span} ticks={ticks} hide />
+                  <YAxis type="number" width={64} domain={[0, 1]} tick={false} axisLine={false} />
+                  <Area dataKey="open" type="stepAfter" stroke="none" fill={ACCENT} fillOpacity={0.85} isAnimationActive={false} connectNulls={false} />
+                  <Area dataKey="shut" type="stepAfter" stroke="none" fill={MEASURED} fillOpacity={0.25} isAnimationActive={false} connectNulls={false} />
+                </ComposedChart>
+              </ChartContainer>
+              <Key items={[{ colour: ACCENT, label: t('Modellen räknade med öppen dörr', 'The model took the door to be open'), marker: 'circle' },
+                { colour: 'hsl(var(--foreground) / 0.25)', label: t('Stängd', 'Shut'), marker: 'circle' }]} />
+              <p className="text-xs text-muted-foreground">{t('Tomt där luftfuktigheten saknas. Prognosen ovan använder dörren som den var, timme för timme.',
+                'Blank where the humidity is missing. The forecast above uses the door as it was, hour by hour.')}</p>
+            </div>;
+          })}
           <p className="text-xs text-muted-foreground">{t('Prognosen börjar om vart 24:e timme från den uppmätta temperaturen och använder den uppvärmning som faktiskt skedde.',
             'The forecast starts again every 24 hours from the measured temperature and uses the heating that actually happened.')}</p>
           <RoomHeatBreakdown check={check} peers={view.peers} roomNames={roomNames} span={span} ticks={ticks} />

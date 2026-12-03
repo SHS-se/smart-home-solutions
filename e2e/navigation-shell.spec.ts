@@ -566,8 +566,12 @@ test.describe('staff navigation shell', () => {
           fit: {from_hour: 0, to_hour: 2160, hours: 2090, downweighted_hours: 12, residual_c_per_h: .12, r2: .6}},
         numbers: {return_half_life_h: 8.66, heater_c_per_kwh: .61, steady_lift_c_per_kw: 7.63, full_power_lift_c: 11.4, sun_c_per_h: .42, sun_wall: 'east', rest_c_per_outdoor_c: .44},
         now: {at: '2026-05-29T23:00:00Z', room_c: 20.5, outdoor_c: 4, peer_c: [21, 17], sun_c_per_h: .15, rest_c: 16.4, heater_off_change_c_per_h: -.31, hold_kw: .51, hold_kwh_per_day: 12.2},
+        // One connected room whose door the model reads from humidity, and one whose humidity shows no door.
+        doors: [{peer: 'library', used: true, open_now: true, open_share: .86, plan_open_share: .9, open_per_h: .02, shut_per_h: 0},
+          {peer: 'unheated store', used: false, reason: 'no_gain'}],
         check: {days: 14, forecast_hours: 322, forecast_error_c: .31, unchanged_error_c: .92, metered_kwh: 58.2, model_kwh: 61.4,
           energy_days: 14, heated_days: 12, heater_ran_kwh: .1,
+          doors: [{peer: 'library', open: Array.from({length: 14 * 24}, (_, i) => i % 50 < 40 ? true : i % 50 < 48 ? false : null)}],
           // Two days the heater did not run, and one on which the room got colder than the model expects.
           daily: Array.from({length: 14}, (_, i) => ({hour: start + i * 24, metered_kwh: i === 3 || i === 8 ? .05 : 4 + i % 3,
             model_kwh: i === 3 || i === 8 ? null : i === 5 ? -1.2 : 4.2 + i % 3})), start_hour: start,
@@ -635,6 +639,15 @@ test.describe('staff navigation shell', () => {
     expect(await breakdown.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
     await breakdown.getByText('Visa dygnets värden och täckning').click();
     await breakdown.screenshot({path: testInfo.outputPath('room-heat-breakdown-mobile.png')});
+    // The door: said beside the connected rooms, and drawn under the temperature chart on the same days.
+    await expect(rest.getByTestId('room-rest-door')).toHaveCount(2);
+    await expect(rest.getByTestId('room-rest-door').first()).toContainText('Dörren till Library: öppen just nu.');
+    await expect(rest.getByTestId('room-rest-door').first()).toContainText('öppen 90 % av det kommande dygnet');
+    await expect(rest.getByTestId('room-rest-door').nth(1)).toContainText('Dörren till Unheated store används inte');
+    const doorStrip = rest.getByTestId('room-rest-door-strip');
+    await expect(doorStrip).toHaveCount(1);
+    await expect(doorStrip.getByRole('img', {name: 'Dörren till Library — uppskattning från luftfuktighet', exact: true})).toBeVisible();
+    await expect(doorStrip.locator('.recharts-area-area')).toHaveCount(2);
     await expect(rest.getByRole('button', {name: 'Ladda ner alla rums timhistorik'})).toBeVisible();
     await expect(rest.getByTestId('room-rest-history')).toHaveText('Bygger på rummets sparade timhistorik sedan 1 mars 2026. Nyare timmar väger tyngre.');
     expect(requests).toContainEqual({home_id: LINKED_HOME_ID, room_key: 'studio', view: 'rest'});

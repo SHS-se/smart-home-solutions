@@ -19,7 +19,7 @@ import { summerHeatingLockoutForStarts } from "./comfort-schedule.ts";
 import { classifyOutdoorSeries } from "./outdoor-forecast.ts";
 import { mergePlanningWarnings, planningWarning } from "./planner/planning-warnings.ts";
 import { plannerRoomModel } from "./room-rest-model/forecast.ts";
-import { roomRestPlanForcing, roomRestPlanWeather, type StoredRoomRest } from "./room-rest-model/planning.ts";
+import { roomRestDoorPlan, roomRestPlanForcing, roomRestPlanWeather, type RoomHumidityNow, type StoredRoomDoor, type StoredRoomRest } from "./room-rest-model/planning.ts";
 import { EMPTY_ROOM_REST_CAPTURE, type RoomRestCapture } from "./room-rest-model/capture.ts";
 import type { RoomRestModel } from "./room-rest-model/fit.ts";
 import type { SunLocation } from "./room-rest-model/sun.ts";
@@ -36,10 +36,12 @@ const RECENT_HEAT_QUARTERS = 24 * 4;
 
 /** A room and, when it has one, the stored fit of its resting-temperature model. */
 type CapturedRoom = PreparedRoom & {
-  rest?: { model: RoomRestModel; peer_references: StoredRoomRest["peer_references"] };
+  rest?: { model: RoomRestModel; peer_references: StoredRoomRest["peer_references"]; door?: StoredRoomDoor | null };
 };
 /** What the capture needs beside the rooms: connected rooms' names for notes, and where the home is for the sun. */
-export interface RoomRestContext { names: Record<string, string>; location: SunLocation | null }
+export interface RoomRestContext { names: Record<string, string>; location: SunLocation | null;
+  /** Each room's newest known humidity, when a planned room uses a door and it could be read. */
+  humidity?: Map<string, RoomHumidityNow> }
 
 interface RoomPlanningHistory {
   room_key: string;
@@ -244,10 +246,10 @@ export function prepareRoomModels(
       `${room.name} is planned on its measured electricity until its model is stored; its comfort instructions remain active.`)]);
     prepared.push({ key: room.key, name: room.name, device_keys: room.models.map(m => m.key),
       model: model ? plannerRoomModel(model).model : null, rated_power_w: ratedPowerW,
-      ...(model ? { rest: { model, peer_references: fit!.peer_references }, model_source: { kind: "general" as const, revision: fit!.fitted_at } } : {}),
+      ...(model ? { rest: { model, peer_references: fit!.peer_references, door: fit!.door ?? null }, model_source: { kind: "general" as const, revision: fit!.fitted_at } } : {}),
       maximum_power_w_by_slot: summerLockout.map((locked, i) => locked ? 0 : Math.max(baselineCapW, weather?.[i] ?? 0, startDraws?.[i] ?? 0)) });
   }
-  return { snapshot, rooms: prepared, rest: { names: stored.names, location: stored.location } };
+  return { snapshot, rooms: prepared, rest: { names: stored.names, location: stored.location, ...(stored.humidity ? { humidity: stored.humidity } : {}) } };
 }
 
 /**
@@ -387,7 +389,17 @@ export async function captureRoomPlanningState(
       const value = typeof reading === "number" && Number.isFinite(reading) ? reading : temperature.get(key);
       if (value !== undefined) now[key] = value;
     }
-    const forcing = roomRestPlanForcing(room.rest, weather, now);
+    // A room whose model uses a door is planned with the door as the two rooms' newest humidity shows
+    // it, as one figure for the coming day. Without that humidity it is planned exactly as before
+    // humidity was used, and the plan names the room and the door.
+    const door = roomRestDoorPlan(room.rest, { room_key: room.key, hour: clock.start_ms / 3_600_000, room_c: temperature.get(room.key), peer_c: now, humidity: rest.humidity });
+    if (door.unknown.length) {
+      const peers = door.unknown.map(roomName).join(", ");
+      historyWarnings.push(planningWarning("room_door_unknown", room.key,
+        `${room.name}: the humidity that shows whether the door to ${peers} is open is missing.`,
+        `${room.name} is planned as it was before humidity was used, with one figure for its exchange with ${peers}.`));
+    }
+    const forcing = roomRestPlanForcing({ model: door.model, peer_references: room.rest.peer_references }, weather, now);
     if (forcing.unknown_peers.length) {
       const peers = forcing.unknown_peers.map(roomName).join(", ");
       historyWarnings.push(planningWarning("room_connected_unknown", room.key,
@@ -414,7 +426,8 @@ export async function captureRoomPlanningState(
     meanSun ||= forcing.mean_sun; meanSurroundings ||= forcing.mean_surroundings;
     if (forcing.boundary_c) boundaries.set(room.key, forcing.boundary_c);
     given.set(room.key, forcing.given_c_per_h);
-    return room;
+    // The planner's form of the model the forcing was made with: the door model at its figure for this plan.
+    return room.rest.door && !door.unknown.length ? { ...room, model: forcing.model, rest: { ...room.rest, model: door.model } } : room;
   });
   if (meanSun) historyWarnings.push(planningWarning("room_sun_estimate", "rooms", "The irradiance forecast or the home's location is incomplete.",
     "Rooms warmed by the sun use their mean warming from the sun over their history for the quarters without a forecast."));

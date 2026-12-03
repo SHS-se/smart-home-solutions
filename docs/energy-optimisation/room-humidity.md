@@ -169,7 +169,9 @@ enough for readings that change no measured temperature.
 
 ## How the model uses it
 
-**Proposed, and not built until the owner has seen the backtest (E).**
+Points 1 to 5 were built on 3 December 2026, after the owner saw the backtest
+and said to proceed (`room-rest-model/door.ts`, `fit.ts`, `view.ts`). Point 6,
+the shower term, was tried in the backtest and not built.
 
 1. **Dew point.** For each hour, from the hour's mean relative humidity and
    the room's own stored temperature for that hour (the Magnus formula). The
@@ -203,7 +205,7 @@ enough for readings that change no measured temperature.
 
 A plan runs three days ahead and nobody can measure a door in the future.
 
-**Proposed, for the owner to decide with the backtest in front of him:** a
+**First proposal, replaced after the backtest below:** a
 door stays as it was last seen. The stored fit carries the pair's split; the
 plan reads each room's newest humidity hour with the newest temperatures it
 already reads (one indexed row per room) and holds that state for the whole
@@ -245,9 +247,55 @@ owner's private analysis. What it showed:
 - The shower mark improved no bathroom's held-out forecast or meter
   comparison. It is not added (E).
 
-For the owner to decide: the assumption above, and whether the held-out test
-of step 5 looks at the last 14 days, as a sparse connected room's does today,
-or at several weeks, which costs more fits per refit.
+The owner said to proceed on 3 December without choosing between the options
+put to him, so the recommended ones were built and are his to change: the
+drifting assumption, and the held-out test on the last 14 days, as a sparse
+connected room's is today. Several weeks would be steadier and cost more fits
+per refit.
+
+### As built (3 December 2026)
+
+- **The fit.** A connection that uses its door has three figures where it had
+  one: door open, door shut, and door not known for the hours with no
+  humidity. A step between two hours counts as open only when the door was
+  open at both. Every figure stays nonnegative and multiplies the temperature
+  difference between the rooms, so heat still only flows from warm to cold
+  (J). `roomRestAtDoor` gives the model for a door state as an ordinary model
+  with one figure per connection; every step, every figure of the Model tab
+  and every plan is computed from that.
+- **The held-out test (B, E).** One connection after another, the door is used
+  when the room's 14-day held-out forecast, made with the door as the
+  humidity showed it, is at least 5 % better than without it. That is the
+  rule a sparse connected room already passes, with the same figure. The
+  forecast uses the door as it was because it tests the model, in the same
+  way it uses the connected rooms' temperatures as they were; what a plan
+  can know is the next point.
+- **Two rules of ours, and what happens when they trip.** A pair needs 48
+  hours of both rooms' humidity before two levels are looked for, and the
+  5 % above. Neither can fail a fit or a plan: a connection that does not
+  pass keeps its one figure, exactly as today, and the tab says why (B).
+- **One door figure per plan.** The planner's room form has one exchange
+  figure per room for a whole plan, so a door cannot change inside a plan
+  without changing the planner. A plan therefore takes each door at one
+  figure: the share of the coming 24 hours it is expected to be open, from
+  the door as the newest humidity shows it, drifting to its usual state
+  (`doorPlanShare`). On the owner's history this was as good as the
+  hour-by-hour drift. The plan's temperatures still equal the model stepped
+  with the planned power; a test requires it.
+- **What a plan reads (H).** The stored fit, as before, which now carries the
+  door model beside the model without doors. Only for a home where a planned
+  room uses a door, one more small read: the humidity rows of today and
+  yesterday (`capture_energy_room_humidity`), from which each room's newest
+  known hour is taken. It is a read of its own so that humidity can never
+  cost a plan its stored fits. A door seen hours ago simply counts for less;
+  nothing is refused for its age.
+- **Stored.** `energy_room_rest_models.model` is the model without doors, as
+  before, with the door model and each door's split and change rates inside
+  it as `door`. A stored door model that is malformed is no door model.
+- **Cost.** A room with no humidity, or whose connected rooms have none, is
+  fitted with the same work as before. A room with a door to test costs one
+  held-out fit without the door, one with it, and the door fit: about three
+  more fits per refit of that room.
 
 ## Missing humidity or no sensor
 
@@ -258,7 +306,7 @@ One rule for every room (B, G):
 | The room, or the connected room, names no humidity sensor | As today | As today | Nothing: the tab only offers what the room has |
 | Both have a sensor, too little shared history to find or test a split | As today | As today | The Model tab says the door between the two named rooms is not used yet |
 | The split does not improve the held-out forecast | As today | As today | The Model tab says humidity does not show the door between the two named rooms |
-| The door is used, and the newest humidity is missing at planning time | Unchanged | From the fit without the door | A planning note naming the room and the connected room |
+| The door is used, and neither today's nor yesterday's humidity of one of the two rooms is known at planning time, or it could not be read | Unchanged | From the fit without the door, exactly as before humidity was used | A planning note naming the room and the connected room (`room_door_unknown`); the Model tab says the door is not known right now |
 | Humidity cannot be read at a refit | As today | As today | The Model tab says the humidity could not be read |
 
 Hours with no humidity inside the history only lose the door for those
@@ -267,11 +315,12 @@ discarded.
 
 ## What the room's chart shows
 
-To be built with the model change (F). In the room's "What warmed or cooled
-the room — estimate" section, under the temperature chart and on the same
-time axis: one strip per connection that uses the door, coloured for the
-hours the model took the door to be open and left blank where it did not
-know. Its legend names the connected room and marks it as an estimate from
+Built 3 December 2026 (F). Under the room's temperature chart and on the same
+days: one strip per connection that uses the door, coloured for the hours the
+model took the door to be open, paler for shut, and left blank where it did
+not know. Beside the connected rooms the tab says whether each door is open
+right now, how much of recent time it has been open and what a plan made now
+assumes, or why a door is not used. Its legend names the connected room and marks it as an estimate from
 humidity. The connected room keeps its single bar in the daily chart: the
 bar is the heat it gave over the day, door open or shut.
 
@@ -283,7 +332,11 @@ bar is the heat it gave over the day, door open or shut.
    humidity.
 3. The website stores it and hands it to the refit. Built 3 December 2026.
    The fit does not use it yet.
-4. The door in the model: backtested 3 December 2026 and shown to the owner.
-   Not built; waiting for his decision.
-5. Fallbacks and notes as in the table above. Not built.
-6. The door in the room's chart. Not built.
+4. The door in the model: backtested 3 December 2026, shown to the owner and
+   built the same day at his word. Planning uses it.
+5. Fallbacks and notes as in the table above. Built 3 December 2026.
+6. The door in the room's chart. Built 3 December 2026.
+
+Not done: the bench score and the hosted CPU of a refit with a door have not
+been read; the door has not yet been seen on the owner's own Model tab, which
+needs his rooms' humidity history to have arrived first.

@@ -33,6 +33,23 @@ function forcing(model: RoomRestModel, outdoorC: number, peerC: readonly number[
   return value;
 }
 
+/**
+ * The model for a known door: each connection whose exchange depends on its
+ * door is given the exchange for `openShare` of the time open (1 open, 0 shut,
+ * between for an expectation). A share that is unknown, or a connection not
+ * named, keeps the figure the model holds for a door that is not known. The
+ * result is an ordinary model with one figure per connection, which is what
+ * every step, figure and plan is computed from.
+ */
+export function roomRestAtDoor(model: RoomRestModel, openShare: Readonly<Record<string, number | null | undefined>>): RoomRestModel {
+  if (!model.doors?.length) return model;
+  const peers = model.peers_per_h.map((rate, j) => {
+    const door = model.doors!.find(entry => entry.peer === model.peers[j]), share = door ? openShare[door.peer] : null;
+    return door && typeof share === "number" && Number.isFinite(share) ? Math.min(1, Math.max(0, share)) * door.open_per_h + (1 - Math.min(1, Math.max(0, share))) * door.shut_per_h : rate;
+  });
+  return { ...model, peers_per_h: peers, return_per_h: model.outdoor_per_h + model.unobserved_per_h + peers.reduce((sum, rate) => sum + rate, 0) };
+}
+
 /** Whether the room shows any warming from the sun. */
 export const sunWarms = (model: RoomRestModel): boolean => model.sun !== null && model.sun.south + model.sun.east + model.sun.west > 0;
 

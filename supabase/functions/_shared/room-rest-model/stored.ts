@@ -12,6 +12,7 @@ import { readRoomRestHistory, SYNC_DAYS, syncRoomRestArchive, VIEW_SYNC_DAYS } f
 import { ROOM_REST_HALF_LIFE_DAYS } from "./fit.ts";
 import { connectedRoomReference, type ConnectedRoomReference } from "./connected.ts";
 import type { RoomRestModel } from "./fit.ts";
+import type { StoredRoomDoor } from "./planning.ts";
 import type { SunLocation } from "./sun.ts";
 import { fitRoomRestHistory, type RoomRestFit } from "./view.ts";
 
@@ -66,13 +67,17 @@ export async function roomHeatedByHeatPump(service: Database, homeId: string, ro
 
 /** What is stored from a fit: the model and a reference table for each connected room it reads,
  * made from that room's temperatures in this room's own history. */
-export function storedRoomRestFit(fit: RoomRestFit): { model: RoomRestModel | null; peer_references: Record<string, ConnectedRoomReference | null>; through_hour: number | null } {
-  const { series, model } = fit, references: Record<string, ConnectedRoomReference | null> = {};
+export function storedRoomRestFit(fit: RoomRestFit): { model: (RoomRestModel & { door?: StoredRoomDoor }) | null; peer_references: Record<string, ConnectedRoomReference | null>; through_hour: number | null } {
+  const { series } = fit, references: Record<string, ConnectedRoomReference | null> = {};
+  // The model without doors is always stored, and the door model beside it when a door is used: a plan
+  // takes the door model while the doors' humidity is known and the other when it is not (planning.ts).
+  const door: StoredRoomDoor | null = fit.door_model ? { model: fit.door_model, connections: fit.doors.map(entry => ({ peer: entry.peer, ...entry.split })) } : null;
+  const model = fit.model && door ? { ...fit.model, door } : fit.model;
   if (model) {
     model.peers.forEach((key, j) => {
-      const column = series.peers.indexOf(key);
-      // A connected room the fit gives no share changes nothing in a plan and needs no table.
-      references[key] = column < 0 || !(model.peers_per_h[j] > 0) ? null
+      const column = series.peers.indexOf(key), rates = door?.model.doors?.find(entry => entry.peer === key);
+      // A connected room the fit gives no share, with its door open or shut, changes nothing in a plan and needs no table.
+      references[key] = column < 0 || !(model.peers_per_h[j] > 0 || (rates && rates.open_per_h + rates.shut_per_h > 0)) ? null
         : connectedRoomReference({ start_hour: series.start_hour, room_c: series.peer_c[column], outdoor_c: series.outdoor_c });
     });
   }

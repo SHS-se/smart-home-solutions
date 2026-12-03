@@ -2,6 +2,7 @@ import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
 import { assertEquals, assertRejects } from "jsr:@std/assert@1";
 import { parseRoomHumidity } from "../supabase/functions/_shared/room-humidity.ts";
 import { humidityFromDays } from "../supabase/functions/_shared/room-rest-model/humidity.ts";
+import { newestRoomHumidity } from "../supabase/functions/_shared/room-rest-model/capture.ts";
 
 // Synthetic rooms and readings only; no household data.
 Deno.test("room humidity is stored by room and day, an arriving hour replacing the stored one and an unknown hour erasing nothing", async () => {
@@ -59,6 +60,51 @@ Deno.test("room humidity is stored by room and day, an arriving hour replacing t
       await assertRejects(() => db.query("SELECT count(*) FROM energy_room_humidity_days"), Error, "permission denied");
       await assertRejects(() => db.query("SELECT record_energy_room_humidity($1,$2,'[]'::jsonb)", [home, customer]), Error, "permission denied");
     }
+  } finally {
+    await db.close();
+  }
+});
+
+Deno.test("a plan is given a home's humidity of today and yesterday, from which each room's newest known hour is taken", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
+      CREATE TABLE public.homes(id uuid PRIMARY KEY, customer_id uuid);
+      CREATE FUNCTION public.energy_home_matches_customer(uuid, uuid) RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER
+        AS $$ SELECT EXISTS(SELECT FROM public.homes WHERE id = $1 AND customer_id = $2) $$;
+    `);
+    for (const migration of ["20261203120000_room_humidity_days.sql", "20261203150000_capture_room_humidity.sql"]) {
+      await db.exec(await Deno.readTextFile(new URL(`../supabase/migrations/${migration}`, import.meta.url)));
+    }
+    const home = "00000000-0000-4000-8000-000000000001", customer = "00000000-0000-4000-8000-000000000002";
+    const other = "00000000-0000-4000-8000-000000000003", otherCustomer = "00000000-0000-4000-8000-000000000004";
+    await db.query("INSERT INTO homes VALUES ($1,$2),($3,$4)", [home, customer, other, otherCustomer]);
+    // Days relative to the database's own clock, as the function reads them.
+    const day = async (ago: number) => (await db.query<{ day: string }>("SELECT ((statement_timestamp() AT TIME ZONE 'UTC')::date - $1::integer)::text AS day", [ago])).rows[0].day;
+    const today = await day(0), yesterday = await day(1), older = await day(2);
+    const hours = (known: Record<number, number>) => `ARRAY[${Array.from({ length: 24 }, (_, hour) => known[hour] ?? "NULL").join(",")}]::real[]`;
+    const blank = hours({});
+    await db.exec(`INSERT INTO energy_room_humidity_days(home_id, customer_id, room_key, day, mean_pct, max_pct) VALUES
+      ('${home}','${customer}','study','${today}',${hours({ 0: 41, 3: 44 })},${blank}),
+      ('${home}','${customer}','study','${yesterday}',${hours({ 23: 40 })},${blank}),
+      ('${home}','${customer}','study','${older}',${hours({ 12: 39 })},${blank}),
+      ('${home}','${customer}','bath','${yesterday}',${hours({ 7: 70 })},${blank}),
+      ('${home}','${customer}','attic','${older}',${hours({ 7: 55 })},${blank}),
+      ('${other}','${otherCustomer}','study','${today}',${hours({ 5: 90 })},${blank})`);
+    await db.exec("SET ROLE service_role");
+    const read = async (homeId: string, customerId: string) => (await db.query<{ rows: { room_key: string; day: string; mean_pct: (number | null)[] }[] }>(
+      "SELECT capture_energy_room_humidity($1,$2) AS rows", [homeId, customerId])).rows[0].rows;
+    const rows = await read(home, customer);
+    // Only the last two days, only this home, and unknown hours as null.
+    assertEquals(rows.map(row => [row.room_key, row.day]), [["bath", yesterday], ["study", yesterday], ["study", today]]);
+    assertEquals([rows[2].mean_pct.length, rows[2].mean_pct[0], rows[2].mean_pct[1], rows[2].mean_pct[3]], [24, 41, null, 44]);
+    const newest = newestRoomHumidity(rows), at = (iso: string, hour: number) => Math.round(Date.parse(`${iso}T00:00:00Z`) / 3_600_000) + hour;
+    assertEquals([newest.get("study"), newest.get("bath"), newest.get("attic")], [{ hour: at(today, 3), pct: 44 }, { hour: at(yesterday, 7), pct: 70 }, undefined]);
+    // A customer that is not the home's is given nothing, and only the service role may ask.
+    assertEquals(await read(home, otherCustomer), []);
+    await db.exec("SET ROLE authenticated");
+    await assertRejects(() => db.query("SELECT capture_energy_room_humidity($1,$2)", [home, customer]), Error, "permission denied");
   } finally {
     await db.close();
   }

@@ -42,7 +42,7 @@ export async function readRoomRestView(
     sync = { reduced_days: 0, pending_days: 0, failed: true, step: failure instanceof RoomRestSyncError ? failure.step : "read" };
   }
   if (request === "rest-sync") return { sync };
-  const { series, thermometers } = await readRoomRestHistory(service, homeId, roomKey, peers);
+  const { series, thermometers, humidity_unread: humidityUnread } = await readRoomRestHistory(service, homeId, roomKey, peers);
   // The hourly history itself, for the owner's own analysis of the same data.
   if (request === "rest-hours") return { hours: roomRestHoursFromSeries(series, thermometers), sync };
   // The sun's position needs the home's coordinates. Only the stored ones are
@@ -57,5 +57,5 @@ export async function readRoomRestView(
   } catch (failure) {
     console.error("[ROOM-REST] fit not stored", failure instanceof Error ? failure.message : String(failure));
   }
-  return { rest: { ...roomRestViewFromFit(fit, options), history: sync } };
+  return { rest: { ...roomRestViewFromFit(fit, options), history: sync, ...(humidityUnread ? { humidity_unread: true } : {}) } };
 }

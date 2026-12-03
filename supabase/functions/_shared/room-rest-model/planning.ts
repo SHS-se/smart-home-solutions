@@ -12,8 +12,9 @@
  * See docs/energy-optimisation/room-rest-model.md, "Switching planning to this model".
  */
 import { forecastConnectedRoom, type ConnectedRoomReference } from "./connected.ts";
+import { dewPointC, doorPlanShare, type DoorSplit } from "./door.ts";
 import type { RoomRestModel } from "./fit.ts";
-import { plannerRoomModel, sunWarmingCPerH, sunWarms, surroundingsFollow, surroundingsWarmingCPerH } from "./forecast.ts";
+import { plannerRoomModel, roomRestAtDoor, sunWarmingCPerH, sunWarms, surroundingsFollow, surroundingsWarmingCPerH } from "./forecast.ts";
 import { OUTDOOR_DAY_HOURS } from "./hourly.ts";
 import { type SunLocation, wallIrradianceAt } from "./sun.ts";
 
@@ -28,14 +29,40 @@ export interface StoredRoomRest {
   /** For each connected room in the model, its reference temperatures (connected.ts). */
   peer_references: Record<string, ConnectedRoomReference | null>;
   fitted_at: string | null;
+  /** The model whose exchange with some connected rooms depends on their doors, with what was learned
+   * of each door; null or absent when the room uses no door. `model` is always the model without
+   * doors: what the room is planned from when a door's humidity is missing. */
+  door?: StoredRoomDoor | null;
 }
+
+/** A room's door model as it is stored beside the model without doors (inside the stored model, as `door`). */
+export interface StoredRoomDoor { model: RoomRestModel; connections: (DoorSplit & { peer: string })[] }
 
 /** A stored row as planning may use it; anything malformed is treated as not fitted. */
 export function readStoredRoomRest(row: unknown): StoredRoomRest | null {
   const value = row as { room_key?: unknown; model?: unknown; peer_references?: unknown; fitted_at?: unknown } | null;
   if (!value || typeof value.room_key !== "string" || !value.room_key) return null;
-  const model = value.model as RoomRestModel | null | undefined;
-  const usable = !!model && typeof model === "object" && model.version === 2 && Array.isArray(model.peers) && Array.isArray(model.peers_per_h) &&
+  const model = value.model as (RoomRestModel & { door?: unknown }) | null | undefined, usable = usableModel(model);
+  const references = value.peer_references && typeof value.peer_references === "object" && !Array.isArray(value.peer_references)
+    ? value.peer_references as Record<string, ConnectedRoomReference | null> : {};
+  return { room_key: value.room_key, model: usable ? model! : null, peer_references: references,
+    fitted_at: typeof value.fitted_at === "string" ? value.fitted_at : null, door: usable ? readStoredDoor(model!.door) : null };
+}
+
+/** A malformed door model is no door model: the room is then planned from its model without doors. */
+function readStoredDoor(input: unknown): StoredRoomDoor | null {
+  const value = input as { model?: RoomRestModel; connections?: unknown } | null | undefined;
+  if (!value || typeof value !== "object" || !usableModel(value.model) || !Array.isArray(value.connections) || !value.connections.length) return null;
+  const model = value.model!, rates = model.doors;
+  if (!Array.isArray(rates) || !rates.every(door => !!door && model.peers.includes(door.peer) && finite(door.open_per_h) && door.open_per_h >= 0 && finite(door.shut_per_h) && door.shut_per_h >= 0)) return null;
+  const connections = value.connections as (DoorSplit & { peer: string })[];
+  if (!connections.every(door => !!door && typeof door.peer === "string" && rates.some(rate => rate.peer === door.peer) && finite(door.split_c) && typeof door.open_above === "boolean" &&
+    [door.open_share, door.shuts_per_h, door.opens_per_h].every(share => finite(share) && share >= 0 && share <= 1))) return null;
+  return { model, connections };
+}
+
+function usableModel(model: RoomRestModel | null | undefined): boolean {
+  return !!model && typeof model === "object" && model.version === 2 && Array.isArray(model.peers) && Array.isArray(model.peers_per_h) &&
     model.peers.length === model.peers_per_h.length && model.peers.every(key => typeof key === "string") &&
     [model.constant_c_per_h, model.outdoor_per_h, model.unobserved_per_h, model.return_per_h, ...model.peers_per_h].every(number => finite(number) && number >= 0) &&
     (model.outdoor_day_per_h === undefined || finite(model.outdoor_day_per_h) && model.outdoor_day_per_h >= 0) &&
@@ -44,10 +71,34 @@ export function readStoredRoomRest(row: unknown): StoredRoomRest | null {
       (model.heater.outdoor === undefined || !!model.heater.outdoor && [model.heater.outdoor.from_c, model.heater.outdoor.to_c, model.heater.outdoor.c_per_kwh_per_c].every(finite) &&
         model.heater.outdoor.to_c > model.heater.outdoor.from_c && model.heater.outdoor.c_per_kwh_per_c >= 0)) &&
     !!model.fit && [model.fit.hours, model.fit.r2, model.fit.residual_c_per_h].every(finite);
-  const references = value.peer_references && typeof value.peer_references === "object" && !Array.isArray(value.peer_references)
-    ? value.peer_references as Record<string, ConnectedRoomReference | null> : {};
-  return { room_key: value.room_key, model: usable ? model! : null, peer_references: references,
-    fitted_at: typeof value.fitted_at === "string" ? value.fitted_at : null };
+}
+
+/** A room's newest known humidity: the hour (hours since the Unix epoch) and its mean, %. */
+export interface RoomHumidityNow { hour: number; pct: number }
+
+/**
+ * The model a plan made now is given for a room. A room that uses no door is planned from its model.
+ * A room that uses doors is planned from its door model with each door at one figure for the coming
+ * day: as the newest humidity of the two rooms shows it, drifting to its usual state (door.ts,
+ * `doorPlanShare`). When that humidity or either temperature is missing for any of its doors, the
+ * room is planned from its model without doors, exactly as before humidity was used, and the doors
+ * are named in `unknown` for the plan's note. Never throws.
+ */
+export function roomRestDoorPlan(stored: { model: RoomRestModel; door?: StoredRoomDoor | null }, now: {
+  room_key: string; hour: number; room_c: number | null | undefined; peer_c: Readonly<Record<string, number | null | undefined>>;
+  humidity: ReadonlyMap<string, RoomHumidityNow> | null | undefined;
+}): { model: RoomRestModel; unknown: string[]; open_share: Record<string, number> } {
+  const door = stored.door;
+  if (!door) return { model: stored.model, unknown: [], open_share: {} };
+  const shares: Record<string, number> = {}, unknown: string[] = [], own = now.humidity?.get(now.room_key);
+  for (const connection of door.connections) {
+    const other = now.humidity?.get(connection.peer);
+    const difference = own && other ? dewPointC(now.room_c ?? NaN, own.pct) - dewPointC(now.peer_c[connection.peer] ?? NaN, other.pct) : NaN;
+    if (Number.isNaN(difference)) { unknown.push(connection.peer); continue; }
+    const seen = (difference > connection.split_c) === connection.open_above ? 1 : 0;
+    shares[connection.peer] = doorPlanShare(connection, seen, now.hour - Math.min(own!.hour, other!.hour));
+  }
+  return unknown.length ? { model: stored.model, unknown, open_share: {} } : { model: roomRestAtDoor(door.model, shares), unknown: [], open_share: shares };
 }
 
 /** The weather a plan's rooms share, worked out once for the home. */

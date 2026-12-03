@@ -7,7 +7,8 @@
  */
 import { bridgePeerGaps, hourlyRoomSeries, selectPeers, UNMOVING_HOURS, withDefaultHeatingDirection, withoutUnmovingReadings, type HourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
 import { fitRoomRest, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
-import { heaterCPerKwh, heaterOffChangeCPerH, holdingPowerKw, hourlyGivenWarming, hourlySunWarming, restTemperature, returnHalfLifeH, steadyLiftCPerKw, sunWarms } from "./forecast.ts";
+import { heaterCPerKwh, heaterOffChangeCPerH, holdingPowerKw, hourlyGivenWarming, hourlySunWarming, restTemperature, returnHalfLifeH, roomRestAtDoor, steadyLiftCPerKw, sunWarms } from "./forecast.ts";
+import { doorCandidates, doorPlanShare, roomDoors, type DoorSplit, type RoomDoor } from "./door.ts";
 import { SUN_WALLS, type SunWall } from "./sun.ts";
 import { heldOutRoomRestCheck, type RoomRestCheck } from "./evidence.ts";
 import type { ThermometerChange } from "./thermometers.ts";
@@ -75,11 +76,35 @@ export interface RoomRestView {
     hold_kwh_per_day: number | null;
   };
   check: RoomRestCheck | null;
+  /** Each connected room whose door could be read from the two rooms' humidity, and whether the model uses it.
+   * Absent when the room or all its connected rooms have no humidity. Every other figure of the view is the
+   * model with each used door as it is now (`open_now`). */
+  doors?: RoomRestDoorView[];
+  /** True when the room's stored humidity could not be read: the room is then modelled as one with no humidity sensor. */
+  humidity_unread?: boolean;
   /** How current the stored history behind this view is; absent when the view was built from rows directly. */
   history?: RoomRestSync;
   /** Each exchange of the room's thermometer in the history, oldest first, and the
    * shift applied to earlier readings for it; absent when there was none. */
   thermometers?: { at: string; offset_c: number | null; settling_hours?: number }[];
+}
+
+/** What the Model tab says about the door between the room and one connected room. */
+export interface RoomRestDoorView {
+  peer: string;
+  used: boolean;
+  /** Why the door is not used: `too_little` shared humidity to find or test two levels, or `no_gain`:
+   * using the two levels did not make the held-out forecast better. Absent when it is used. */
+  reason?: "too_little" | "no_gain";
+  /** The door in the newest hour both rooms' humidity is known: true open, false shut, null not known. */
+  open_now?: boolean | null;
+  /** Share of recent hours with the door open, 0 to 1. */
+  open_share?: number;
+  /** The share of the coming day a plan made now takes the door to be open, 0 to 1; null when the door is not known now. */
+  plan_open_share?: number | null;
+  /** The connection's exchange with the door open and with it shut, per hour. */
+  open_per_h?: number;
+  shut_per_h?: number;
 }
 
 /** Compact hourly history, for analysis outside the model. */
@@ -112,6 +137,9 @@ export const SUN_REFERENCE_W_M2 = 500;
 const PEER_SHARE = 0.8;
 /** A sparser connected room is added only when it improves the held-out forecast by this factor. */
 const PEER_IMPROVEMENT = 0.95;
+/** A door is used only when it improves the held-out forecast by the same factor: two levels can be
+ * found in any series of humidity, so the split alone is no evidence of a door. */
+const DOOR_IMPROVEMENT = PEER_IMPROVEMENT;
 const round = (value: number, digits = 3) => { const scale = 10 ** digits; return Math.round(value * scale) / scale; };
 const optional = (value: number | null, digits = 3) => value === null || !Number.isFinite(value) ? null : round(value, digits);
 const at = (hour: number) => new Date(hour * HOUR_MS).toISOString();
@@ -168,6 +196,45 @@ export interface RoomRestFit {
   assumed_heating: number;
   /** Null when the history has fewer usable hours than the model has numbers. */
   model: RoomRestModel | null;
+  /** The doors the model uses, with each hour's state, and what was decided about every door that could be read. */
+  doors: RoomDoor[];
+  door_notes: { peer: string; used: boolean; reason?: "too_little" | "no_gain" }[];
+  /** The model with each used door's exchange in two figures; null when no door is used. `model` is always
+   * the model without doors, which is what a plan falls back to when a door's humidity is missing. */
+  door_model: RoomRestModel | null;
+}
+
+/**
+ * Which connected rooms' doors the model uses. A door can be read when both rooms have humidity and
+ * their dew-point difference shows two levels; it is used when that makes the room's held-out forecast
+ * better, one connection after another. The rule is the same for every room and never fails a fit:
+ * with no humidity, too little of it, or no gain, the room is fitted as before.
+ */
+function chooseDoors(series: HourlyRoomSeries, options: RoomRestOptions): Pick<RoomRestFit, "doors" | "door_notes" | "door_model"> {
+  const candidates = doorCandidates(series), none = { doors: [], door_notes: [], door_model: null };
+  if (!candidates.length) return none;
+  const halfLifeH = options.recency_half_life_days ? options.recency_half_life_days * 24 : null, heldOut = series.room_c.length - 14 * 24;
+  const error = (peers: string[]) => { const check = heldOutRoomRestCheck(series, options, 14, peers); return check && check.forecast_hours >= 48 ? check.forecast_error_c : null; };
+  let best = error([]);
+  const chosen: string[] = [], notes: RoomRestFit["door_notes"] = [];
+  for (const peer of candidates) {
+    // Two levels have to be found in the hours the held-out check learns from, not only in the whole history.
+    if (best === null || !roomDoors(series, [peer], heldOut, halfLifeH).length) { notes.push({ peer, used: false, reason: "too_little" }); continue; }
+    const trial = error([...chosen, peer]);
+    if (trial !== null && trial < DOOR_IMPROVEMENT * best) { chosen.push(peer); best = trial; notes.push({ peer, used: true }); }
+    else notes.push({ peer, used: false, reason: "no_gain" });
+  }
+  if (!chosen.length) return { ...none, door_notes: notes };
+  const doors = roomDoors(series, chosen, series.room_c.length, halfLifeH);
+  const model = fitRoomRest(series, { ...options, doors: doors.map(door => ({ peer: door.peer, state: door.state, open_share: door.split.open_share })) });
+  return model?.doors?.length ? { doors, door_notes: notes, door_model: model }
+    : { ...none, door_notes: notes.map(note => note.used ? { peer: note.peer, used: false, reason: "too_little" as const } : note) };
+}
+
+/** The newest hour in which a door's state is known, and that state; null when it never is. */
+export function doorLastSeen(door: RoomDoor): { at: number; open: boolean } | null {
+  for (let t = door.state.length - 1; t >= 0; t--) if (!Number.isNaN(door.state[t])) return { at: t, open: door.state[t] === 1 };
+  return null;
 }
 
 export function fitRoomRestHistory(recorded: HourlyRoomSeries, options: RoomRestViewOptions = {}): RoomRestFit {
@@ -177,14 +244,26 @@ export function fitRoomRestHistory(recorded: HourlyRoomSeries, options: RoomRest
   // The shares shown are of measured readings; the model also uses short bridged gaps.
   const present = peerShares(measured), all = bridgePeerGaps(measured);
   const { peers } = choosePeers(all, options), series = selectPeers(all, peers);
-  return { series, all, peers, present, unmoving: removed, assumed_heating: directed.assumed, model: fitRoomRest(series, options) };
+  const model = fitRoomRest(series, options);
+  return { series, all, peers, present, unmoving: removed, assumed_heating: directed.assumed, model, ...(model ? chooseDoors(series, options) : { doors: [], door_notes: [], door_model: null }) };
 }
 
 export const roomRestViewFromSeries = (recorded: HourlyRoomSeries, options: RoomRestViewOptions = {}): RoomRestView =>
   roomRestViewFromFit(fitRoomRestHistory(recorded, options), options);
 
 export function roomRestViewFromFit(fit: RoomRestFit, options: RoomRestViewOptions = {}): RoomRestView {
-  const { series, all, peers, model } = fit, count = series.room_c.length;
+  const { series, all, peers } = fit, count = series.room_c.length;
+  // Every figure below is the model with each used door as it is now; without doors it is the model itself.
+  const seen = fit.doors.map(door => ({ door, last: doorLastSeen(door) }));
+  const model = fit.door_model ? roomRestAtDoor(fit.door_model, Object.fromEntries(seen.map(({ door, last }) => [door.peer, last ? Number(last.open) : null]))) : fit.model;
+  const doorViews: RoomRestDoorView[] = fit.door_notes.map(note => {
+    const known = seen.find(entry => entry.door.peer === note.peer), rates = fit.door_model?.doors?.find(entry => entry.peer === note.peer);
+    if (!note.used || !known || !rates) return { peer: note.peer, used: false, reason: note.reason ?? "too_little" };
+    const split: DoorSplit = known.door.split, last = known.last;
+    return { peer: note.peer, used: true, open_now: last ? last.open : null, open_share: round(split.open_share, 2),
+      plan_open_share: last ? round(doorPlanShare(split, Number(last.open), count - 1 - last.at), 2) : null,
+      open_per_h: round(rates.open_per_h, 4), shut_per_h: round(rates.shut_per_h, 4) };
+  });
   const coverage = all.peers.map((key, j) => ({ key, share: fit.present[j] }));
   let usable = 0;
   const complete = (t: number) => !Number.isNaN(series.room_c[t] + series.outdoor_c[t]) && series.peer_c.every(values => !Number.isNaN(values[t]));
@@ -193,6 +272,7 @@ export function roomRestViewFromFit(fit: RoomRestFit, options: RoomRestViewOptio
     to_at: count ? at(series.start_hour + count) : null, hours: { total: count, usable, unmoving: fit.unmoving, assumed_heating: fit.assumed_heating }, peers,
     omitted_peers: all.peers.filter(key => !peers.includes(key)),
     peer_coverage: coverage.map(peer => ({ key: peer.key, share: round(peer.share, 2) })), model: null, numbers: null, now: null, check: null,
+    ...(doorViews.length ? { doors: doorViews } : {}),
     ...(options.thermometers?.length ? { thermometers: options.thermometers.map(change => ({ at: at(change.hour), offset_c: change.offset_c,
       ...(change.settling_hours ? { settling_hours: change.settling_hours } : {}) })) } : {}) };
   if (!model) return view;
@@ -221,7 +301,7 @@ export function roomRestViewFromFit(fit: RoomRestFit, options: RoomRestViewOptio
       rest_c: optional(restTemperature(model, outdoor, peerC, given[last]), 2), heater_off_change_c_per_h: round(heaterOffChangeCPerH(model, room, outdoor, peerC, given[last])),
       hold_kw: optional(hold), hold_kwh_per_day: optional(hold === null ? null : hold * 24, 1) };
   }
-  const check = heldOutRoomRestCheck(series, options);
+  const check = heldOutRoomRestCheck(series, options, 14, fit.doors.map(door => door.peer));
   const series2 = (values: (number | null)[]) => values.map(value => optional(value, 2));
   view.check = check && { ...check, forecast_error_c: optional(check.forecast_error_c, 2), unchanged_error_c: optional(check.unchanged_error_c, 2),
     metered_kwh: optional(check.metered_kwh, 1), model_kwh: optional(check.model_kwh, 1),
