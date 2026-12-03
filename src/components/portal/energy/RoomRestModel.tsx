@@ -53,6 +53,10 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
   const ticks = midnightTicks(span[0], span[1]);
   // Absent from a reply written before the comparison was limited to days the heater ran.
   const heated = typeof check?.heated_days === 'number' ? check.heated_days : null;
+  // How closely the two lines of the temperature chart agree, always with two decimals. A view
+  // computed before this figure existed carries only the error it is made from.
+  const matched = check && typeof check.forecast_error_c === 'number' ? check.forecast_match ?? Math.max(0, 1 - check.forecast_error_c) : null;
+  const match = matched === null ? '' : matched.toLocaleString(language, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   const compared = typeof check?.energy_days === 'number' ? check.energy_days : null;
   const below = days.some(row => row.model !== null && row.model < 0);
   return <>
@@ -145,16 +149,14 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
     })}
     <div className="space-y-2">
       <h4 className="font-medium">{t('Stämmer modellen med vad som hände?', 'Does the model match what happened?')}</h4>
-      {!check || check.forecast_error_c === null || check.unchanged_error_c === null
+      {!check || check.forecast_error_c === null
         ? <p className="text-xs text-muted-foreground">{t('För lite historik för att kontrollera ännu.', 'Too little history to check yet.')}</p>
         : <>
           <p className="text-xs text-muted-foreground">{t(`Kontrollerat mot de senaste ${check.days} dygnen, som modellen inte fick lära sig av.`, `Checked against the last ${check.days} days, which the model was not allowed to learn from.`)}</p>
           <p data-testid="room-rest-check">
-            <span className="font-medium">{t('Temperatur.', 'Temperature.')}</span>{' '}
-            {t(`Ett dygn framåt hade modellen i genomsnitt ${number(check.forecast_error_c, 2)} °C fel. Att anta att temperaturen inte ändras alls hade gett ${number(check.unchanged_error_c, 2)} °C fel.`,
-              `Forecasting a day ahead, the model was ${number(check.forecast_error_c, 2)} °C off on average. Assuming the temperature would not change at all would have been ${number(check.unchanged_error_c, 2)} °C off.`)}{' '}
-            {check.forecast_error_c < check.unchanged_error_c ? t('Modellen var närmare.', 'The model was closer.')
-              : t('Modellen var inte bättre än att anta ingen ändring.', 'The model was no better than assuming no change.')}
+            <span className="font-medium">{t(`Överensstämmelse: ${match}.`, `Match: ${match}.`)}</span>{' '}
+            {t('1,00 betyder att prognoslinjen och den uppmätta linjen är identiska. Varje 0,01 lägre är 0,01 °C mellan dem i genomsnitt, och 0,00 är 1 °C eller mer.',
+              '1.00 means the forecast line and the measured line are identical. Every 0.01 less is 0.01 °C between them on average, and 0.00 is 1 °C or more.')}
           </p>
           <ChartContainer className="h-64 w-full min-w-0" config={{}} role="img" aria-label={t('Uppmätt temperatur och modellens prognos', 'Measured temperature and the model\'s forecast')}>
             <ComposedChart data={hours} margin={{ top: 10, right: 16, left: 0, bottom: 4 }}>
@@ -188,7 +190,9 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
             </div>;
           })}
           <p className="text-xs text-muted-foreground">{t('Prognosen börjar om vart 24:e timme från den uppmätta temperaturen och använder den uppvärmning som faktiskt skedde.',
-            'The forecast starts again every 24 hours from the measured temperature and uses the heating that actually happened.')}</p>
+            'The forecast starts again every 24 hours from the measured temperature and uses the heating that actually happened.')}
+            {check.connected === 'forecast' && <> {t('De anslutna rummens temperaturer tas inte från vad som uppmättes: de prognostiseras från rummens egen historik, som i en plan.',
+              'The connected rooms\' temperatures are not taken from what was measured: they are forecast from the rooms\' own history, as in a plan.')}</>}</p>
           <RoomHeatBreakdown check={check} peers={view.peers} roomNames={roomNames} span={span} ticks={ticks} />
           {heated === 0 && <p data-testid="room-rest-electricity">
             <span className="font-medium">{t('El till uppvärmning.', 'Electricity for heating.')}</span>{' '}
@@ -218,8 +222,8 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
             </ChartContainer>
             <Key items={[{ colour: MUTED, label: t('Uppmätt, kWh per dygn', 'Measured, kWh per day'), marker: 'circle' }, { colour: ACCENT, label: t('Modellen, kWh per dygn', 'The model, kWh per day'), marker: 'circle' }]} />
             {heated !== null && compared !== null && heated < compared && <p className="text-xs text-muted-foreground" data-testid="room-rest-heater-off">
-              {t(`Dygn utan stapel för modellen: värmaren använde mindre än ${number(check.heater_ran_kwh)} kWh, och då jämförs inte elen.`,
-                `Days with no bar for the model: the heater used less than ${number(check.heater_ran_kwh)} kWh, and electricity is not compared then.`)}
+              {t(`Dygn utan stapel för modellen: värmaren värmde för mindre än ${number(check.heater_ran_kwh)} kWh, och då jämförs inte elen. Förbrukning i viloläge räknas inte som uppvärmning.`,
+                `Days with no bar for the model: the heater heated for less than ${number(check.heater_ran_kwh)} kWh, and electricity is not compared then. Standby draw does not count as heating.`)}
             </p>}
             {below && <p className="text-xs text-muted-foreground" data-testid="room-rest-below-zero">
               {t('En stapel under noll: det dygnet blev rummet kallare än modellen väntar sig med värmaren av.',

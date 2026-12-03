@@ -255,6 +255,48 @@ Deno.test("electricity is compared only over the days the heater ran, and a room
   }
 });
 
+Deno.test("a heater idling on standby has not run, however its day adds up", () => {
+  const room = SYNTHETIC_ROOM, { series } = fit(room), count = series.room_c.length, split = count - 14 * 24, options = { rated_kw: room.rated_kw };
+  // Eight watts all day is 0.19 kWh: more than the day's threshold, and no hour of it is heating.
+  const idle = { ...series, heater_kw: Float64Array.from(series.heater_kw) };
+  idle.heater_kw.fill(0.008, split);
+  const standby = heldOutRoomRestCheck(idle, options)!;
+  assertEquals([standby.energy_days, standby.heated_days, standby.metered_kwh, standby.model_kwh], [14, 0, null, null]);
+  assert(standby.daily.every(day => day.metered_kwh! > HEATER_RAN_KWH && day.model_kwh === null), "the meter's figure is shown, and nothing is priced against it");
+  // One day on which it also heated for an hour is compared; the standby days around it are not.
+  idle.heater_kw[split + 5 * 24 + 6] = room.rated_kw;
+  const once = heldOutRoomRestCheck(idle, options)!;
+  assertEquals([once.heated_days, once.daily.map(day => day.model_kwh !== null).indexOf(true), once.daily.filter(day => day.model_kwh !== null).length], [1, 5, 1]);
+});
+
+Deno.test("as a plan would have them, the check's forecast is not given the connected rooms' temperatures inside a period", () => {
+  const room = SYNTHETIC_ROOM, { series } = fit(room), count = series.room_c.length, split = count - 14 * 24, options = { rated_kw: room.rated_kw };
+  const starts = (t: number) => t >= split && (t - split) % 24 === 0;
+  // The same history, with the connected room 5 °C warmer in every held-out hour but each period's first.
+  const warmer = { ...series, peer_c: series.peer_c.map(values => Float64Array.from(values, (value, t) => t >= split && !starts(t) ? value + 5 : value)) };
+  const plan = heldOutRoomRestCheck(series, options, 14, [], "forecast")!, planWarmer = heldOutRoomRestCheck(warmer, options, 14, [], "forecast")!;
+  assertEquals([plan.connected, plan.forecast_hours], ["forecast", 14 * 23]);
+  // Nothing measured after a forecast starts reaches it: the forecast is the same to the last digit.
+  assertEquals(planWarmer.model_c, plan.model_c);
+  assertEquals(planWarmer.forecast_error_c, plan.forecast_error_c);
+  // Given them as measured, the same change moves the forecast: that is the answer being handed over.
+  const told = heldOutRoomRestCheck(series, options)!, toldWarmer = heldOutRoomRestCheck(warmer, options)!;
+  assertEquals(told.connected, "measured");
+  assert(Math.abs(toldWarmer.forecast_error_c! - told.forecast_error_c!) > 0.2, `${toldWarmer.forecast_error_c} against ${told.forecast_error_c}`);
+  // The connected room here follows the clock, so its forecast is close and the room's own is still far better than no change.
+  assert(plan.forecast_error_c! < 0.6 * plan.unchanged_error_c!, JSON.stringify([plan.forecast_error_c, plan.unchanged_error_c]));
+  // One number for how closely the two lines agree: 1 less the mean distance between them in °C, never below 0.
+  assertAlmostEquals(plan.forecast_match!, 1 - plan.forecast_error_c!, 1e-12);
+  const far = heldOutRoomRestCheck({ ...series, room_c: Float64Array.from(series.room_c, (value, t) => t >= split && !starts(t) ? value + 9 : value) }, options, 14, [], "forecast")!;
+  assertEquals(far.forecast_match, 0);
+  // A connected room with no reading when a forecast starts does not stop it: its history stands in.
+  const silent = { ...series, peer_c: series.peer_c.map(values => Float64Array.from(values, (value, t) => t >= split + 3 * 24 && t < split + 4 * 24 ? NaN : value)) };
+  assertEquals(heldOutRoomRestCheck(silent, options, 14, [], "forecast")!.forecast_hours, plan.forecast_hours);
+  assert(heldOutRoomRestCheck(silent, options)!.forecast_hours < told.forecast_hours);
+  // The electricity is worked out from the measured temperatures either way.
+  assertEquals([plan.metered_kwh, plan.model_kwh, plan.heated_days], [told.metered_kwh, told.model_kwh, told.heated_days]);
+});
+
 Deno.test("a connected room that skips single hours is bridged, and a sparse one is used only when it improves held-out forecasts", () => {
   const rows = syntheticRoomRows(SYNTHETIC_ROOM), options = { rated_kw: 1.5 };
   // Two hours in every five are missing: short gaps are estimated between their neighbours.

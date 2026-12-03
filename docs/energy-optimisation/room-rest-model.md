@@ -329,12 +329,58 @@ of time their thermometer is present.
 last 14 days and then, for each of those 24-hour periods:
 
 - forecasts the temperature from the period's first reading, using the
-  electricity and surroundings that occurred, never the temperatures inside
-  the period. The tab draws measured and forecast temperature over time and
-  states the average error beside the error of assuming no change, including
-  when the model is no better;
+  electricity and weather that occurred, never the temperatures inside the
+  period. Since 3 December 2026 the connected rooms' temperatures are forecast
+  too, as a plan forecasts them, and the tab states one figure from 0.00 to
+  1.00 for how closely the two lines agree; see "The check after 3 December
+  2026" below;
 - works out the electricity the measured temperatures needed and compares it
   with the meter, in total and per day. The model never sees that meter data.
+  A day counts only when the heater heated; standby draw is not heating.
+
+### The check after 3 December 2026
+
+Owner, 3 December 2026: fix the two flaws found in the check that day, and
+replace the sentence about the average error with "a number between 0.00-1.00
+where 1.00 is exactly the same model and measured temperature lines so that I
+have a simple number across all graphs. The number should only measure the
+data being displayed."
+
+**Connected rooms are forecast, not measured** (`heldOutRoomRestCheck`,
+`connected: "forecast"`, which the view asks for). The check used to give each
+forecast the connected rooms' measured temperatures for the day ahead. Nothing
+knows those in advance, and a room that follows a connected room was handed
+most of its own answer: on the synthetic room of the tests the day-ahead error
+is 0.04 °C given them and 0.18 °C without. Each connected room is now forecast
+with `forecastConnectedRoom` (`connected.ts`), exactly as planning does it: a
+reference table from the room's own hours before the 14 days, its reading in
+the hour the forecast starts, and the measured outdoor temperature standing in
+for the weather forecast. A connected room with no reading at that hour is
+forecast from its table and no longer ends the day's forecast. The heater's
+electricity inside a period is still the recorded one, and the door of a
+connection is still read from the humidity hour by hour.
+
+Not changed, and to be revisited: the two choices made with this check, which
+connected rooms a model uses (`choosePeers`) and which doors (`chooseDoors`),
+still give it the connected rooms as measured (`connected: "measured"`, the
+default). Changing what they are judged on changes which models are fitted,
+and that needs its own measurement first.
+
+**Standby is not heating** (`HEATER_RAN_KWH`). A day's electricity was compared
+whenever the meter read 0.1 kWh or more. A heat pump idling at a few watts
+passes that every day without heating for an hour, and the check then priced
+temperature noise against it. A day now counts when the electricity in its
+heated hours, those above the power at which the fit counts an hour as heated
+(`HEATED_KW`), reaches 0.1 kWh. The meter's bar is still drawn for every
+observed day.
+
+**One figure for the temperature chart** (`forecast_match`). 1 less the mean
+distance between the forecast line and the measured line in °C, over the hours
+in which both are drawn, and never below 0: 1.00 is the same line, each 0.01
+less is 0.01 °C between them on average, and 0.00 is 1 °C or more. The scale is
+fixed, so the figure means the same in every room. It is made only from the two
+lines of the chart. It does not say whether the model beats assuming no change;
+`unchanged_error_c` is still computed and tested, and no longer shown.
 
 The earlier day, return and run scatter points remain in `evidence.ts` with
 their tests but are no longer shown.

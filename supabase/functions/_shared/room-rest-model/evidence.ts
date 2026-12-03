@@ -10,6 +10,7 @@ import { delayedHeaterKw, fitRoomRest, HEATED_KW, type RoomRestModel, type RoomR
 import { heaterCPerKwh, heaterOffChangeCPerH, hourlyGivenWarming, hourlySunWarming, restTemperature, roomRestAtDoor, stepRoomRest, steadyLiftCPerKw } from "./forecast.ts";
 import { doorStepShare, roomDoors } from "./door.ts";
 import { stepRoomRestBreakdown, type RoomRestDayBreakdown } from "./breakdown.ts";
+import { connectedRoomReference, forecastConnectedRoom } from "./connected.ts";
 import type { SunLocation } from "./sun.ts";
 
 const peersAt = (series: HourlyRoomSeries, t: number) => series.peer_c.map(values => values[t]);
@@ -167,8 +168,21 @@ export interface RoomRestCheck {
   forecast_hours: number;
   /** Mean absolute error over every forecast hour, °C. */
   forecast_error_c: number | null;
+  /**
+   * How closely the forecast line follows the measured line, from 0 to 1, over the hours in which
+   * both are drawn: 1 is the same line, each 0.01 less is 0.01 °C between them on average, and 0
+   * is 1 °C or more. It is `forecast_error_c` on a fixed scale, so one number reads the same for
+   * every room. Null when no hour has both.
+   */
+  forecast_match: number | null;
   /** The same for "the temperature stays where the period began". */
   unchanged_error_c: number | null;
+  /**
+   * Where each forecast took the connected rooms' temperatures from. "forecast": from each
+   * connected room's own history before the periods and its reading when the forecast starts, as
+   * a plan takes them (connected.ts). "measured": as they turned out, which no plan can know.
+   */
+  connected: "measured" | "forecast";
   /**
    * Heating electricity over the periods in which the heater ran: metered, and
    * what the model says the measured temperatures needed. Null when it ran in none.
@@ -203,15 +217,47 @@ export interface RoomRestCheck {
  * the measured temperatures would have needed. The model sees neither the
  * temperatures inside a forecast nor the metered electricity it is compared with.
  *
+ * `connected` says where a forecast takes the connected rooms' temperatures from.
+ * As measured, a room that follows a connected room is handed most of its own
+ * answer: the connected room's temperature for the next day, which nothing knows
+ * in advance. As forecast, each connected room is forecast the way a plan
+ * forecasts it (connected.ts), from its own hours before the periods and its
+ * reading when the forecast starts, with the measured outdoor temperature
+ * standing in for the weather forecast. The Model tab shows the second. The
+ * first remains for the choices made with it (which connected rooms and doors a
+ * model uses, view.ts), which are unchanged. The electricity in (b) is worked
+ * out from measured temperatures either way: that is what it is the price of.
+ *
  * Electricity is compared only over periods in which the heater ran. With the
  * heater off, whatever warmed the room (a door, a neighbour's heat pump, people)
  * would be priced as heater electricity against a meter that read nothing; those
  * periods are judged by the forecast, in degrees.
  */
-/** A heater that used less than this in a 24-hour period did not run: standby draw is not heating. */
+/** A heater that used less than this in a 24-hour period, in the hours it was heating, did not run.
+ * Standby draw is not heating: an hour counts only above the power at which the fit counts an hour
+ * as heated (HEATED_KW), so a heat pump idling all day at a few watts has not run however the day adds up. */
 export const HEATER_RAN_KWH = 0.1;
 
-export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRestOptions = {}, days = 14, doorPeers: readonly string[] = []): RoomRestCheck | null {
+/** Each connected room's temperature as a plan starting at each period's first hour would take it:
+ * from the room's own hours before `split` and its reading at that hour (connected.ts). NaN where
+ * nothing is known of the room at all. */
+function forecastConnectedRooms(series: HourlyRoomSeries, split: number): Float64Array[] {
+  const count = series.room_c.length, present = (value: number) => Number.isNaN(value) ? null : value;
+  return series.peer_c.map(room => {
+    const reference = connectedRoomReference({ start_hour: series.start_hour, room_c: room.subarray(0, split), outdoor_c: series.outdoor_c.subarray(0, split) });
+    const out = new Float64Array(count).fill(NaN);
+    for (let from = split; from + 24 <= count; from += 24) {
+      // An hourly mean describes the middle of its hour. The first hour is the reading itself.
+      const ahead = Array.from({ length: 24 }, (_, i) => ({ hour: series.start_hour + from + i + 0.5, outdoor_c: present(series.outdoor_c[from + i]) }));
+      const forecast = forecastConnectedRoom(reference, { hour: series.start_hour + from + 0.5, room_c: present(room[from]), outdoor_c: present(series.outdoor_c[from]) }, ahead);
+      forecast.temperature_c.forEach((value, i) => { out[from + i] = value ?? NaN; });
+    }
+    return out;
+  });
+}
+
+export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRestOptions = {}, days = 14, doorPeers: readonly string[] = [],
+  connected: "measured" | "forecast" = "measured"): RoomRestCheck | null {
   const count = series.room_c.length, split = count - days * 24;
   if (split < 48) return null;
   // A door is learned, like everything else, only from the hours before the periods: where the two
@@ -226,7 +272,7 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
   const kw = series.heater_kw;
   const delayed = delayedHeaterKw(kw, model.heater?.lag_h ?? 0);
   const present = (value: number) => Number.isNaN(value) ? null : value;
-  const check: RoomRestCheck = { days, forecast_hours: 0, forecast_error_c: null, unchanged_error_c: null, metered_kwh: null, model_kwh: null,
+  const check: RoomRestCheck = { days, forecast_hours: 0, forecast_error_c: null, forecast_match: null, unchanged_error_c: null, connected, metered_kwh: null, model_kwh: null,
     energy_days: 0, heated_days: 0, heater_ran_kwh: HEATER_RAN_KWH, daily: [], breakdown: [],
     ...(doors.length ? { doors: doors.map(door => ({ peer: door.peer, open: Array.from(door.state.subarray(split), value => Number.isNaN(value) ? null : value === 1) })) } : {}),
     start_hour: series.start_hour + split, measured_c: Array.from(series.room_c.subarray(split), present),
@@ -234,10 +280,12 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
   const sun = hourlyGivenWarming(series, model, options.location);
   const solar = hourlySunWarming(series, model, options.location);
   const between = (t: number) => betweenHours(series, sun, t), complete = (t: number) => completeAt(series, sun, t);
-  const surroundings = (t: number) => surroundingsAt(series, sun, t);
+  // What a forecast is given of the connected rooms: their measured temperatures, or their forecasts.
+  const given = connected === "forecast" ? { ...series, peer_c: forecastConnectedRooms(series, split) } : series;
+  const surroundings = (t: number) => surroundingsAt(given, sun, t);
   let error = 0, unchanged = 0, metered = 0, needed = 0;
   for (let from = split; from + 24 <= count; from += 24) {
-    if (complete(from) && !Number.isNaN(delayed[from])) {
+    if (!Number.isNaN(series.room_c[from]) && surroundings(from) && !Number.isNaN(delayed[from])) {
       let state = { temperature_c: series.room_c[from], delayed_kw: delayed[from] };
       const balance: RoomRestDayBreakdown = { hour: series.start_hour + from, hours: 0, heater_c: 0, outdoor_c: 0,
         solar_c: 0, background_c: 0, peers_c: model.peers.map(() => 0), measured_c: 0, modeled_c: 0 };
@@ -246,7 +294,7 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
       for (let t = from; t + 1 < from + 24; t++) {
         // A forecast ends at the first hour whose surroundings or electricity are unknown.
         if (!surroundings(t + 1) || Number.isNaN(kw[t] + kw[t + 1])) break;
-        const step = stepRoomRestBreakdown(during(t), state, { ...between(t), heater_kw: (kw[t] + kw[t + 1]) / 2 }, (solar[t] + solar[t + 1]) / 2, 1);
+        const step = stepRoomRestBreakdown(during(t), state, { ...betweenHours(given, sun, t), heater_kw: (kw[t] + kw[t + 1]) / 2 }, (solar[t] + solar[t + 1]) / 2, 1);
         state = step.state;
         balance.hours++;
         balance.heater_c += step.contributions.heater_c;
@@ -264,7 +312,7 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
       }
       if (observed) check.breakdown.push(observed);
     }
-    let dayMetered = 0, dayNeeded = 0, steps = 0;
+    let dayMetered = 0, dayHeating = 0, dayNeeded = 0, steps = 0;
     for (let t = from; t + 1 < from + 24 && model.heater; t++) {
       if (!complete(t) || !complete(t + 1) || Number.isNaN(kw[t] + kw[t + 1])) continue;
       const conditions = between(t), mid = (series.room_c[t] + series.room_c[t + 1]) / 2, at = during(t), gain = heaterCPerKwh(at, conditions.outdoor_c);
@@ -272,17 +320,22 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
       if (!(gain > 0)) continue;
       dayNeeded += (series.room_c[t + 1] - series.room_c[t] - heaterOffChangeCPerH(at, mid, conditions.outdoor_c, conditions.peer_c, conditions.sun_c_per_h)) / gain;
       dayMetered += (kw[t] + kw[t + 1]) / 2;
+      if (Math.max(kw[t], kw[t + 1]) > HEATED_KW) dayHeating += (kw[t] + kw[t + 1]) / 2;
       steps++;
     }
     // A period counts toward the electricity comparison when most of it was observed.
-    const counted = steps >= 20, ran = counted && dayMetered >= HEATER_RAN_KWH;
+    const counted = steps >= 20, ran = counted && dayHeating >= HEATER_RAN_KWH;
     // A day's figure keeps its sign, so the days add up to the total: flooring
     // each day would count a room's unexplained warm days and discard its cold ones.
     check.daily.push({ hour: series.start_hour + from, metered_kwh: counted ? dayMetered : null, model_kwh: ran ? dayNeeded : null });
     if (counted) check.energy_days++;
     if (ran) { metered += dayMetered; needed += dayNeeded; check.heated_days++; }
   }
-  if (check.forecast_hours) { check.forecast_error_c = error / check.forecast_hours; check.unchanged_error_c = unchanged / check.forecast_hours; }
+  if (check.forecast_hours) {
+    check.forecast_error_c = error / check.forecast_hours;
+    check.forecast_match = Math.max(0, 1 - check.forecast_error_c);
+    check.unchanged_error_c = unchanged / check.forecast_hours;
+  }
   if (check.heated_days) { check.metered_kwh = metered; check.model_kwh = Math.max(0, needed); }
   return check;
 }
