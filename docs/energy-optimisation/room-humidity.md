@@ -221,6 +221,34 @@ door, which is today's model, with a note naming the room and the connected
 room (B, C, K). The stored fit therefore always carries today's model beside
 the door figures. Planning still reads stored results only (H).
 
+### Backtested on 3 December 2026
+
+Run on the owner's home with the repository's own fitter over 22 rolling
+held-out weeks, each fit from earlier hours only; the figures are with the
+owner's private analysis. What it showed:
+
+- The split was learned at nearly the same value in every week for the one
+  connection where a door matters, and the room's day-ahead forecast was
+  better than today's model in all but one week when the door was known.
+- **Held as last seen is not safe.** In the weeks where the door changed
+  inside a day it was worse than today's model. The door at its usual share
+  was worse in more weeks, and badly in one.
+- **Proposed instead:** as last seen, drifting to the door's usual state at
+  the pace its own changes show. Both figures, how often an open door shuts
+  and a shut one opens, are counted from the pair's own hours with the same
+  recency weighting; nothing is hard-coded (D). It kept about half of what
+  knowing the door gives and was not meaningfully worse than today's model
+  in any week.
+- A second connection whose rooms both measure humidity showed two levels
+  that change every few hours and carry the same exchange. The held-out
+  test keeps it as today, as designed.
+- The shower mark improved no bathroom's held-out forecast or meter
+  comparison. It is not added (E).
+
+For the owner to decide: the assumption above, and whether the held-out test
+of step 5 looks at the last 14 days, as a sparse connected room's does today,
+or at several weeks, which costs more fits per refit.
+
 ## Missing humidity or no sensor
 
 One rule for every room (B, G):
@@ -255,6 +283,7 @@ bar is the heat it gave over the day, door open or shut.
    humidity.
 3. The website stores it and hands it to the refit. Built 3 December 2026.
    The fit does not use it yet.
-4. The door in the model: backtest shown to the owner first. Not built.
+4. The door in the model: backtested 3 December 2026 and shown to the owner.
+   Not built; waiting for his decision.
 5. Fallbacks and notes as in the table above. Not built.
 6. The door in the room's chart. Not built.
