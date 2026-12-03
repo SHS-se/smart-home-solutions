@@ -43,6 +43,10 @@ confirmed 30 November). What replaced it:
 
 ### Humidity sensor
 
+Superseded on 3 December 2026 by [room humidity](room-humidity.md), which is
+the design that was built: the wire, the storage and how the model may use
+humidity. The numbered points below are the requirement as first stated.
+
 1. An optional humidity sensor per room in the SHS app, added through "Add a
    setting", with helper text under the field.
 2. It should be added only where heat and moisture arrive together, such as a
@@ -51,8 +55,11 @@ confirmed 30 November). What replaced it:
 
 ### Model use (website repository)
 
-- Hours in which a room's humidity jumps are left out of learning and of the
-  held-out check, and the Model tab says how many were left out.
+- Superseded on 3 December 2026 ([room humidity](room-humidity.md)): a
+  bathroom's humidity jumps are used only if that improves held-out results.
+  As first written: hours in which a room's humidity jumps are left out of
+  learning and of the held-out check, and the Model tab says how many were
+  left out.
 - An exchanged thermometer is a known discontinuity: the step across it is
   not evidence about the room (built, see "An exchanged thermometer"). A
   switch inside a room's group is resolved by the app and is not visible to
@@ -596,10 +603,11 @@ source recorded is rebuilt. Only that stretch is to be sent again (owner, 30
 November: only what changed is sent again). How the group's members enter the
 timeline comparison of "A moved or replaced thermometer" is not designed yet.
 
-Humidity, when it is built: `room_humidity_pct`, the interval's mean relative
-humidity, absent when the room has no humidity sensor. The website's parser
-ignores fields it does not know, so the app can send it before the website
-stores it.
+Humidity was built on 3 December 2026 as its own hourly list beside the
+heating history, not as a field of the room's row: see
+[room humidity](room-humidity.md). As first proposed here:
+`room_humidity_pct`, the interval's mean relative humidity, absent when the
+room has no humidity sensor.
 
 ### The group of sources: what is settled and what is not
 
@@ -974,6 +982,10 @@ offset near +0.3 °C.
 
 ### What counts as a humidity jump
 
+Not built. Since 3 December 2026 a shower term is added only if it improves
+held-out results ([room humidity](room-humidity.md)); the rule below is the
+candidate that the backtest tries.
+
 Checked against ten days of a heated bathroom's humidity: showers show as a
 rise of 10 to 20 percentage points in the hourly mean within the hour, falling
 back over two to three hours; ordinary drift stayed under 3 points an hour and
@@ -1003,7 +1015,8 @@ humid is not excluded wholesale.
 2. Resolve the group in the heating history capture. Done on 30 November.
 3. Resolve the group in the live room temperature. Not designed; see "The
    group as built".
-4. The humidity sensor setting, with helper text. Not built.
+4. The humidity sensor setting, with helper text. Done on 3 December, and
+   its hourly readings are sent ([room humidity](room-humidity.md)).
 5. Each change bumps the manifest and, when the core changes, the app
    version.
 

@@ -1,4 +1,5 @@
 import { ingestHeatingHistory } from "../_shared/heating-history-ingest.ts";
+import { ingestRoomHumidity } from "../_shared/room-humidity.ts";
 import { classifyPlanningFailure, PlanningError } from "../_shared/planning-errors.ts";
 import { recordPlanningActivity } from '../_shared/planning-log.ts';
 import { readPlannerLocation, withPlannerLocation } from "../_shared/home-planning-location.ts";
@@ -378,6 +379,7 @@ Deno.serve(withTrafficMetrics("energy-optimisation-ingest", async (req, traffic)
     let thermals: IncomingThermalSlot[] = [];
     let nativeHeating: unknown;
     let heatingProbeObservations: unknown;
+    let roomHumidity: unknown;
     let pools: IncomingPoolSlot[] = [];
     let snapshot: OptimisationSnapshot | null = null;
     let deviceInventoryComplete = false;
@@ -479,6 +481,7 @@ Deno.serve(withTrafficMetrics("energy-optimisation-ingest", async (req, traffic)
       thermals = body.thermal_slots ?? [];
       nativeHeating = body.heating_observations;
       heatingProbeObservations = body.heating_probe_observations;
+      roomHumidity = body.room_humidity;
       pools = body.pool_slots ?? [];
       snapshot = body.snapshot ?? null;
       deviceInventoryComplete = body.device_inventory_complete ?? false;
@@ -997,6 +1000,16 @@ Deno.serve(withTrafficMetrics("energy-optimisation-ingest", async (req, traffic)
     for (const [reason, count] of Object.entries(heatingHistory.ignored)) {
       for (let i = 0; i < count; i++) ignoreUpload(reason);
     }
+    // Each room's hourly humidity, for the rooms that name a humidity sensor in the app.
+    // It cannot fail the upload: an unstored hour is reported unconfirmed and sent again.
+    const roomHumidityHistory = await ingestRoomHumidity(supabase, {
+      homeId: auth.homeId, customerId: auth.customerId,
+      fromMs: Math.floor((latestCompleteStart + SLOT_MS) / 3_600_000) * 3_600_000 - 401 * 86_400_000,
+      toMs: latestCompleteStart + SLOT_MS + 3_600_000, humidity: roomHumidity,
+    });
+    for (const [reason, count] of Object.entries(roomHumidityHistory.ignored)) {
+      for (let i = 0; i < count; i++) ignoreUpload(reason);
+    }
 
     // Pool water temperature: the state the pool is scheduled against, and the
     // training series for its loss coefficient and its heat pump's COP (§8.3).
@@ -1335,6 +1348,7 @@ Deno.serve(withTrafficMetrics("energy-optimisation-ingest", async (req, traffic)
               actuals_accepted_until: uploadedActuals.accepted_until,
               thermal_slots_accepted: thermalRows.length,
               ...heatingHistory.exchange,
+              ...roomHumidityHistory.exchange,
               thermal_slots_accepted_until: thermalAcceptedUntil,
               price_slots_accepted: priceRows.length,
               home_configuration: { battery: { included: homePlanning.battery_included, choice_at: homePlanning.battery_choice_at } },
@@ -1391,6 +1405,7 @@ Deno.serve(withTrafficMetrics("energy-optimisation-ingest", async (req, traffic)
       actuals_accepted_until: uploadedActuals.accepted_until,
       thermal_slots_accepted: thermalRows.length,
               ...heatingHistory.exchange,
+              ...roomHumidityHistory.exchange,
       thermal_slots_accepted_until: thermalAcceptedUntil,
       price_slots_accepted: priceRows.length,
       plan_id: null,

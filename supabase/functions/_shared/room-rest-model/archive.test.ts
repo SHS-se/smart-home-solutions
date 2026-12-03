@@ -4,11 +4,12 @@ import { alignThermometers, shiftForThermometerChanges } from "./thermometers.ts
 import { ARCHIVE_CONTEXT_DAYS, ARCHIVE_REDUCTION, archiveDays, daySources, nextArchiveRuns, readRoomRestArchive, readRoomRestHistory, RoomRestSyncError, seriesFromArchiveDays, syncRoomRestArchive, thermometerChangeHours, type RoomRestDay } from "./archive.ts";
 import { ROOM_REST_HALF_LIFE_DAYS, fitRoomRest } from "./fit.ts";
 import { hourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
+import type { RoomHumidityDayRow } from "./humidity.ts";
 import { readRoomRestView } from "./read.ts";
 import { captureStoredRoomRest } from "./capture.ts";
 import { refreshStoredRoomRest, ROOM_REST_REFIT_HOURS, type RoomRestRefitClaim } from "./stored.ts";
 import { readStoredRoomRest, roomRestPlanForcing, roomRestPlanWeather } from "./planning.ts";
-import { roomRestViewFromSeries } from "./view.ts";
+import { hourlySeriesFromHours, roomRestViewFromSeries } from "./view.ts";
 import { SYNTHETIC_ROOM, syntheticRoomRows } from "./synthetic-room.fixture.ts";
 
 const PEERS = ["peer-a"], DAY_MS = 86_400_000, START = Date.UTC(2025, 10, 1), HOME = "home", CUSTOMER = "customer", ROOM = "studio";
@@ -24,9 +25,20 @@ function household(rows: RoomRestRow[], nowMs: number, native = true) {
   // Each raw row carries the tick at which it last changed, as learning_updated_at does.
   const changed = new Map<number, number>(rows.map(row => [row.start_ms, ++clock]));
   const reads: [from: string, to: string][] = [];
+  // Stored humidity by room, beside the stored hours; "fails" is a table that cannot be read.
+  let humidity: Map<string, RoomHumidityDayRow[]> | "fails" = new Map();
+  const humidityReads: string[] = [];
   // One second per tick, ending shortly before `nowMs`, so the listing's clock falls on the current day.
   const stamp = (tick: number) => new Date(nowMs - 4 * 3_600_000 + tick * 1000).toISOString();
   const table = (name: string) => {
+    if (name === "energy_room_humidity_days") {
+      let key = "", from = "", to = "9999";
+      const stored = { select: () => stored, eq: (column: string, value: string) => { if (column === "room_key") key = value; return stored; },
+        gte: (_column: string, value: string) => { from = value; return stored; }, lte: (_column: string, value: string) => { to = value; return stored; }, order: () => stored,
+        range: (first: number, last: number) => { humidityReads.push(key); return Promise.resolve(humidity === "fails" ? { data: null, error: { message: "synthetic failure" } }
+          : { data: (humidity.get(key) ?? []).filter(row => row.day >= from && row.day <= to).slice(first, last + 1), error: null }); } };
+      return stored;
+    }
     // Only this room's days are stored here; a connected room has none.
     let room = ROOM;
     const query = {
@@ -69,7 +81,9 @@ function household(rows: RoomRestRow[], nowMs: number, native = true) {
       start_ms: row.start_ms, duration_s: 900 as const, room_c: row.room_c, outdoor_c: row.outdoor_c, house_c: null, peer_c: row.peer_c,
       solar_w_per_m2: row.solar_w_m2 ?? null, heat_w: row.heat_w, cooling: false, ...(row.source ? { source_key: row.source } : {}) })));
   };
-  return { service, read, reads, days, models, state: () => state,
+  return { service, read, reads, days, models, state: () => state, humidityReads,
+    /** What is stored of each room's humidity; "fails" makes the table unreadable. */
+    storeHumidity: (stored: Record<string, RoomHumidityDayRow[]> | "fails") => { humidity = stored === "fails" ? stored : new Map(Object.entries(stored)); },
     /** A correction or a late arrival: the row changes and its clock advances by an hour. */
     change: (at: number, patch: Partial<RoomRestRow>) => { Object.assign(rows[at], patch); clock += 302; changed.set(rows[at].start_ms, clock); },
     /** The home's reviewed meter and thermometer assignments change. */
@@ -415,4 +429,63 @@ Deno.test("planning reads the stored fits in one statement and a failed read is 
   assertEquals(calls.length, 1);
   const failed = await captureStoredRoomRest({ rpc: () => Promise.resolve({ data: null, error: { message: "synthetic outage" } }) }, HOME, CUSTOMER, [ROOM]);
   assertEquals([failed.rooms.size, failed.unavailable, failed.due], [0, true, false]);
+});
+
+Deno.test("a room's humidity is read beside its stored hours, and a connected room's only when the room has its own", async () => {
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 5 }, START), now = START + 5 * DAY_MS + 3_600_000, home = household(rows, now);
+  await syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, 90, now, home.read);
+  // A room that names no humidity sensor: one read that finds nothing, and the history is as it always was.
+  const plain = await readRoomRestHistory(home.service, HOME, ROOM, PEERS);
+  assertEquals([plain.humidity_unread, plain.series.humidity_pct, plain.series.peer_humidity_pct, home.humidityReads], [false, undefined, undefined, [ROOM]]);
+
+  const iso = (day: number) => new Date(START + day * DAY_MS).toISOString().slice(0, 10);
+  const hours = (value: number) => Array.from({ length: 24 }, (_, hour) => hour === 5 ? null : value + hour);
+  home.storeHumidity({ [ROOM]: [{ day: iso(1), mean_pct: hours(40), max_pct: hours(45) }, { day: iso(3), mean_pct: hours(50), max_pct: null }],
+    "peer-a": [{ day: iso(1), mean_pct: hours(60), max_pct: hours(61) }] });
+  home.humidityReads.length = 0;
+  const read = await readRoomRestHistory(home.service, HOME, ROOM, PEERS), series = read.series, at = (day: number, hour: number) => day * 24 + hour;
+  assertEquals([read.humidity_unread, home.humidityReads], [false, [ROOM, "peer-a"]]);
+  assertEquals(series.humidity_pct!.length, series.room_c.length);
+  assertEquals([series.humidity_pct![at(1, 0)], series.humidity_max_pct![at(1, 0)], series.humidity_pct![at(3, 23)], series.peer_humidity_pct![0]![at(1, 7)]], [40, 45, 73, 67]);
+  // An unknown hour, a day with nothing stored and a day whose highest readings are missing are all just unknown.
+  assert([series.humidity_pct![at(1, 5)], series.humidity_pct![at(0, 0)], series.humidity_pct![at(2, 12)], series.humidity_max_pct![at(3, 0)], series.peer_humidity_pct![0]![at(3, 0)]].every(Number.isNaN));
+  // The temperatures and electricity are the same hours either way.
+  for (const key of ["room_c", "outdoor_c", "heater_kw", "solar_w_m2"] as const) assertEquals(Array.from(series[key]), Array.from(plain.series[key]));
+
+  // A connected room with nothing stored has none, and is not an error.
+  home.storeHumidity({ [ROOM]: [{ day: iso(1), mean_pct: hours(40), max_pct: hours(45) }] });
+  assertEquals((await readRoomRestHistory(home.service, HOME, ROOM, PEERS)).series.peer_humidity_pct, [null]);
+});
+
+Deno.test("humidity that cannot be read leaves the history, the fit and the view exactly as for a room without a humidity sensor", async () => {
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 60 }, START), now = START + 60 * DAY_MS + 3_600_000, home = household(rows, now);
+  await syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, 90, now, home.read);
+  const plain = await readRoomRestHistory(home.service, HOME, ROOM, PEERS);
+  home.storeHumidity("fails");
+  const unread = await readRoomRestHistory(home.service, HOME, ROOM, PEERS);
+  assertEquals([unread.humidity_unread, unread.series.humidity_pct, unread.series.peer_humidity_pct], [true, undefined, undefined]);
+  assertEquals(roomRestViewFromSeries(unread.series, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS }), roomRestViewFromSeries(plain.series, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS }));
+  // The room's Model tab and its refit both still answer.
+  const viewed = await readRoomRestView({ rpc: () => Promise.resolve({ data: null, error: null }) }, home.service, HOME, ROOM, "rest", now);
+  assert("rest" in viewed && viewed.rest.model !== null);
+});
+
+Deno.test("until the model uses it, humidity changes nothing: the fit and the view with humidity equal those without", async () => {
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 60 }, START), now = START + 60 * DAY_MS + 3_600_000, home = household(rows, now);
+  await syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, 90, now, home.read);
+  const plain = await readRoomRestHistory(home.service, HOME, ROOM, PEERS);
+  const iso = (day: number) => new Date(START + day * DAY_MS).toISOString().slice(0, 10);
+  const day = (index: number, base: number) => ({ day: iso(index), mean_pct: Array.from({ length: 24 }, (_, hour) => base + (index * 7 + hour * 3) % 20), max_pct: null });
+  home.storeHumidity({ [ROOM]: Array.from({ length: 60 }, (_, index) => day(index, 40)), "peer-a": Array.from({ length: 60 }, (_, index) => day(index, 55)) });
+  const humid = await readRoomRestHistory(home.service, HOME, ROOM, PEERS);
+  assert(humid.series.humidity_pct && humid.series.peer_humidity_pct?.[0]);
+  const options = { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS };
+  assertEquals(fitRoomRest(humid.series, options), fitRoomRest(plain.series, options));
+  assertEquals(roomRestViewFromSeries(humid.series, options), roomRestViewFromSeries(plain.series, options));
+  // The hourly export carries it for the owner's own analysis, and reads back the same.
+  const exported = await readRoomRestView({ rpc: () => Promise.resolve({ data: null, error: null }) }, home.service, HOME, ROOM, "rest-hours", now);
+  assert("hours" in exported && exported.hours.humidity_pct?.length === humid.series.room_c.length && exported.hours.peer_humidity_pct?.[0]);
+  const back = hourlySeriesFromHours([exported.hours]);
+  assertEquals(Array.from(back.humidity_pct!), Array.from(humid.series.humidity_pct));
+  assertEquals(Array.from(back.peer_humidity_pct![0]!), Array.from(humid.series.peer_humidity_pct[0]));
 });

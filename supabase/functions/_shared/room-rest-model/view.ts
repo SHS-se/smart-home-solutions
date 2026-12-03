@@ -95,6 +95,12 @@ export interface RoomRestHours {
   /** Mean global irradiance on the horizontal, W/m². */
   solar_w_m2: (number | null)[];
   peer_c: (number | null)[][];
+  /** Mean relative humidity, %, from the room's humidity sensor. Absent when the room has none stored. */
+  humidity_pct?: (number | null)[];
+  /** The hour's highest relative humidity reading, %. */
+  humidity_max_pct?: (number | null)[];
+  /** Each connected room's mean relative humidity, in `peers` order; null for one with none stored. */
+  peer_humidity_pct?: ((number | null)[] | null)[];
   /** Exchanges of the room's thermometer; `room_c` already carries their shifts. Absent when there was none. */
   thermometers?: ThermometerChange[];
 }
@@ -234,7 +240,11 @@ export function roomRestHoursFromSeries(series: HourlyRoomSeries, thermometers: 
   const compact = (values: Float64Array, digits: number) => Array.from(values, value => Number.isNaN(value) ? null : round(value, digits));
   return { kind: "room_rest_hours_v2", start_hour: series.start_hour, peers: series.peers, room_c: compact(series.room_c, 2),
     outdoor_c: compact(series.outdoor_c, 2), heater_kw: compact(series.heater_kw, 3), undirected_kw: compact(series.undirected_kw, 3), solar_w_m2: compact(series.solar_w_m2, 0),
-    peer_c: series.peer_c.map(values => compact(values, 2)), ...(thermometers.length ? { thermometers: [...thermometers] } : {}) };
+    peer_c: series.peer_c.map(values => compact(values, 2)),
+    ...(series.humidity_pct ? { humidity_pct: compact(series.humidity_pct, 1) } : {}),
+    ...(series.humidity_max_pct ? { humidity_max_pct: compact(series.humidity_max_pct, 1) } : {}),
+    ...(series.peer_humidity_pct ? { peer_humidity_pct: series.peer_humidity_pct.map(values => values ? compact(values, 1) : null) } : {}),
+    ...(thermometers.length ? { thermometers: [...thermometers] } : {}) };
 }
 
 /** One series from an export's pieces of a room's hours: the inverse of `roomRestHoursFromSeries`.
@@ -255,6 +265,13 @@ export function hourlySeriesFromHours(pieces: readonly RoomRestHours[]): HourlyR
     // Exports made before the heat pump direction default carry only recorded heating.
     out.undirected_kw.set(values(part.undirected_kw ?? part.heater_kw), at);
     peers.forEach((key, j) => { const from = part.peers.indexOf(key); if (from >= 0) out.peer_c[j].set(values(part.peer_c[from]), at); });
+    // Humidity is in an export only for a room that has some stored.
+    if (part.humidity_pct) (out.humidity_pct ??= blank()).set(values(part.humidity_pct), at);
+    if (part.humidity_max_pct) (out.humidity_max_pct ??= blank()).set(values(part.humidity_max_pct), at);
+    if (part.peer_humidity_pct) peers.forEach((key, j) => {
+      const from = part.peers.indexOf(key), stored = from >= 0 ? part.peer_humidity_pct![from] : null;
+      if (stored) ((out.peer_humidity_pct ??= peers.map(() => null))[j] ??= blank()).set(values(stored), at);
+    });
   }
   return out;
 }

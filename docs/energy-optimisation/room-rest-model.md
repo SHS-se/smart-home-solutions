@@ -1603,6 +1603,16 @@ What it means now:
 - The migration runs wherever `dev` is promoted, so promoting it to `main`
   switches the old learner off on production as well.
 
+## Room humidity (3 December 2026)
+
+The owner asked for the model to use room humidity, starting with the door
+between two connected rooms. The design, with the requirement behind each
+rule, is [room humidity](room-humidity.md). Built so far: the app sends each
+room's hourly humidity, the website stores it beside the stored hours
+(`energy_room_humidity_days`) and a refit reads it with them. The fit does
+not use it yet: a test requires a fit with humidity present to equal the fit
+without it. The door in the model waits for a backtest the owner sees first.
+
 ## Handover, 2 December 2026
 
 State: built in a working copy on top of `dev`; see the session's own report

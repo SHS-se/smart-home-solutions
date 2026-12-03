@@ -60,9 +60,8 @@ read from the two rooms' humidity where both are measured.
 
 ## How readings travel
 
-Designed 3 December 2026; not built yet. The app's part is
-`shs_core/room_humidity.py` in `shs-ha-integration`, the website's
-`_shared/room-humidity.ts`.
+Built 3 December 2026: the app's part is `shs_core/room_humidity.py` in
+`shs-ha-integration`, the website's `_shared/room-humidity.ts`.
 
 **Which sensor.** The one the room names in the app
 (`rooms[room].humidity_entity_id`; app docs, `docs/room-humidity.md`). The
@@ -95,26 +94,34 @@ is `null`. A room with no humidity sensor has no entry.
   too long), the upload goes without it and the next upload reads the same
   hours again. Heating history, planning and execution do not wait for it and
   cannot fail because of it; the read has its own short time limit.
-- The newest hours are read again on every upload until the website confirms
-  them, at most the last 48 hours, so an hourly statistic that Home Assistant
-  writes late is picked up without any special case.
+- A room's newest hours are read from the last hour the website confirmed,
+  on every upload, so an hourly statistic that Home Assistant writes late is
+  picked up without any special case, and so are hours recorded while SHS
+  itself was not running. A sensor that has stopped reporting costs one
+  small empty read per upload, of at most 30 days.
+- A reading the website will never store (not a relative humidity, or older
+  than the history it keeps) is confirmed like any other, so the app does not
+  send it again for ever. Only a failed write leaves hours unconfirmed.
 
 **Older history, and only what changed (I).** The app keeps, per room, which
-sensor it sent and how far. After the newest hours it sends older ones, 30
-days of a room per upload, back to 400 days, the same reach as the heating
-history. A room whose humidity sensor is changed or removed starts again for
+sensor it sent and how far. A room's first upload carries its last 48 hours.
+With each upload it also sends older hours, 30 days of a room at a time,
+back to 400 days, the same reach as the heating history. A room whose humidity sensor is changed or removed starts again for
 that room only; other rooms are not sent again. At one upload every quarter
 of an hour, a new room's 400 days arrive in about three and a half hours.
 
 **An older website.** The website's reply carries
 `room_humidity_supported: true`. Until the app has seen it, it reads and sends
 no humidity, so an older website is never sent hours it would drop. The reply
-also carries `room_humidity_accepted`, the number of hours stored; the app
-moves a room's mark forward only when that matches what it sent.
+also carries `room_humidity_accepted`, the number of hours with a reading
+that the website took in, or `null` when they could not be stored; the app
+moves a room's mark forward only when that matches what it sent. Humidity is
+not read on an upload that answers a replan request, which stays as light as
+it was.
 
 ## Where it is stored
 
-Designed 3 December 2026; not built yet (`20261203120000_room_humidity_days.sql`).
+Built 3 December 2026 (`20261203120000_room_humidity_days.sql`).
 
 `energy_room_humidity_days`: one row per room and UTC day with two arrays of
 24 values, the hours' means and highest readings, `NULL` for an unknown hour.
@@ -140,13 +147,16 @@ reason: a few bytes per room-hour and whole days per row.
 
 ## How the refit gets it
 
-Designed 3 December 2026; not built yet.
+Built 3 December 2026 (`room-rest-model/humidity.ts`, `archive.ts`).
 
 `readRoomRestHistory` returns the room's stored hours as before and, beside
 them, the humidity of the room and of each connected room for the same hours
 (`humidity_pct`, `humidity_max_pct` and `peer_humidity_pct` on the hourly
 series; a connected room with no sensor has none). The Model tab's view and
-`energy-room-rest-refit` both go through it, so they see the same thing.
+`energy-room-rest-refit` both go through it, so they see the same thing. A
+connected room's humidity is read only when the room has its own: a door
+needs both, and a room with no sensor costs one read that finds nothing. The
+"Download every room's hourly history" export carries the same arrays.
 
 If the humidity cannot be read, the history is returned without it and the
 room is fitted as today (B). Until the model change below is accepted, the
@@ -240,8 +250,11 @@ bar is the heat it gave over the day, door open or shut.
 ## Stages
 
 1. Design: this page. Done 3 December 2026.
-2. The app sends hourly humidity. Not built.
-3. The website stores it and hands it to the refit. Not built.
+2. The app sends hourly humidity. Built 3 December 2026; it sends once the
+   owner has deployed the app and the website has answered that it stores
+   humidity.
+3. The website stores it and hands it to the refit. Built 3 December 2026.
+   The fit does not use it yet.
 4. The door in the model: backtest shown to the owner first. Not built.
 5. Fallbacks and notes as in the table above. Not built.
 6. The door in the room's chart. Not built.

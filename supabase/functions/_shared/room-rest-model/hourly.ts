@@ -42,6 +42,21 @@ export interface HourlyRoomSeries {
   /** Mean global irradiance on the horizontal over the hour, W/m². */
   solar_w_m2: Float64Array;
   peer_c: Float64Array[];
+  /** Mean relative humidity over the hour, %, from the humidity sensor the room names in the app.
+   * Absent when the room names none or nothing is stored for it. It is not part of the native
+   * reduction: it is stored and read beside the hours (humidity.ts). */
+  humidity_pct?: Float64Array;
+  /** The hour's highest relative humidity reading, %. */
+  humidity_max_pct?: Float64Array;
+  /** Each connected room's mean relative humidity, in `peers` order; null for one with none stored. */
+  peer_humidity_pct?: (Float64Array | null)[];
+}
+
+/** The series' humidity with `change` applied to each array; nothing when the series carries none. */
+function humidityOf(series: HourlyRoomSeries, change: (values: Float64Array) => Float64Array): Partial<HourlyRoomSeries> {
+  return { ...(series.humidity_pct ? { humidity_pct: change(series.humidity_pct) } : {}),
+    ...(series.humidity_max_pct ? { humidity_max_pct: change(series.humidity_max_pct) } : {}),
+    ...(series.peer_humidity_pct ? { peer_humidity_pct: series.peer_humidity_pct.map(values => values ? change(values) : null) } : {}) };
 }
 
 const HOUR_MS = 3_600_000;
@@ -103,7 +118,8 @@ export function hourlyRoomSeries(rows: readonly RoomRestRow[], peers: readonly s
 
 /** Replace the hours covered by `update` and extend the range as needed.
  * New or corrected quarters therefore cost only their own hours. `update`
- * must be built from every native row of each hour it covers. */
+ * must be built from every native row of each hour it covers. Humidity is not
+ * in native rows and is not carried: it is read beside the merged hours. */
 export function mergeHourlySeries(base: HourlyRoomSeries, update: HourlyRoomSeries): HourlyRoomSeries {
   if (!update.room_c.length) return base;
   if (!base.room_c.length) return update;
@@ -125,7 +141,8 @@ export function mergeHourlySeries(base: HourlyRoomSeries, update: HourlyRoomSeri
 export function sliceHourly(series: HourlyRoomSeries, from: number, to: number = series.room_c.length): HourlyRoomSeries {
   const cut = (values: Float64Array) => values.subarray(from, to);
   return { start_hour: series.start_hour + Math.max(0, from), peers: [...series.peers], room_c: cut(series.room_c), outdoor_c: cut(series.outdoor_c),
-    heater_kw: cut(series.heater_kw), undirected_kw: cut(series.undirected_kw), solar_w_m2: cut(series.solar_w_m2), peer_c: series.peer_c.map(cut) };
+    heater_kw: cut(series.heater_kw), undirected_kw: cut(series.undirected_kw), solar_w_m2: cut(series.solar_w_m2), peer_c: series.peer_c.map(cut),
+    ...humidityOf(series, cut) };
 }
 
 /** June to August north of the equator, December to February south of it. */
@@ -221,7 +238,8 @@ export function selectPeers(series: HourlyRoomSeries, peers: readonly string[]):
     if (at < 0) throw new Error(`Hourly room series has no connected room ${key}`);
     return at;
   });
-  return { ...series, peers: [...peers], peer_c: index.map(at => series.peer_c[at]) };
+  return { ...series, peers: [...peers], peer_c: index.map(at => series.peer_c[at]),
+    ...(series.peer_humidity_pct ? { peer_humidity_pct: index.map(at => series.peer_humidity_pct![at] ?? null) } : {}) };
 }
 
 /** A room thermometer whose hourly reading repeats exactly for this many hours is not measuring. */

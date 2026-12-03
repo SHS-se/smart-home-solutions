@@ -10,6 +10,7 @@
 import { readConnectedRoomSourceRows } from "../device-model-learning/room.ts";
 import { roomHeatingDirectionKnown } from "../planner/models/room/observation.ts";
 import { emptyHourlySeries, hourlyRoomSeries, type HourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
+import { readRoomHumidity } from "./humidity.ts";
 import { alignThermometers, shiftForThermometerChanges, type ThermometerChange } from "./thermometers.ts";
 import type { RoomRestSync } from "./view.ts";
 
@@ -222,12 +223,40 @@ async function connectedRoomThermometers(service: any, homeId: string, roomKey: 
 export async function readRoomRestHistory(
   // deno-lint-ignore no-explicit-any
   service: any, homeId: string, roomKey: string, peers: readonly string[],
-): Promise<{ series: HourlyRoomSeries; thermometers: ThermometerChange[] }> {
+): Promise<{ series: HourlyRoomSeries; thermometers: ThermometerChange[]; humidity_unread: boolean }> {
   const days = await storedDays(service, homeId, roomKey, "day,room_c,outdoor_c,heater_kw,undirected_kw,solar_w_m2,peer_c,source,source_hour");
   const own = alignThermometers(seriesFromArchiveDays(days, peers), thermometerChangeHours(days));
   const peer_c = await Promise.all(peers.map(async (peer, j) =>
     shiftForThermometerChanges(own.series.peer_c[j], own.series.start_hour, await connectedRoomThermometers(service, homeId, peer))));
-  return { series: { ...own.series, peer_c }, thermometers: own.thermometers };
+  const humidity = await roomHumidityFields(service, homeId, roomKey, peers, own.series.start_hour, own.series.room_c.length);
+  return { series: { ...own.series, peer_c, ...humidity.fields }, thermometers: own.thermometers, humidity_unread: humidity.unread };
+}
+
+/**
+ * The humidity of the room and of its connected rooms for the same hours, read
+ * beside the stored history (docs/energy-optimisation/room-humidity.md). One
+ * small read per room, by primary key range. A connected room is read only
+ * when this room has humidity of its own: a door needs both, and a room with
+ * no sensor costs one read that finds nothing. Humidity that cannot be read is
+ * never a failure of the history: the room is then fitted as one with no
+ * humidity sensor, and the caller is told.
+ */
+async function roomHumidityFields(
+  // deno-lint-ignore no-explicit-any
+  service: any, homeId: string, roomKey: string, peers: readonly string[], startHour: number, hours: number,
+): Promise<{ fields: Pick<HourlyRoomSeries, "humidity_pct" | "humidity_max_pct" | "peer_humidity_pct">; unread: boolean }> {
+  if (!(hours > 0)) return { fields: {}, unread: false };
+  try {
+    const own = await readRoomHumidity(service, homeId, roomKey, startHour, hours);
+    if (!own) return { fields: {}, unread: false };
+    const connected: (Float64Array | null)[] = [];
+    // One room per statement, one after another: the Micro instance is not asked for several at once.
+    for (const peer of peers) connected.push((await readRoomHumidity(service, homeId, peer, startHour, hours))?.mean_pct ?? null);
+    return { fields: { humidity_pct: own.mean_pct, humidity_max_pct: own.max_pct, peer_humidity_pct: connected }, unread: false };
+  } catch (failure) {
+    console.error("[ROOM-REST] humidity not read", failure instanceof Error ? failure.message : String(failure));
+    return { fields: {}, unread: true };
+  }
 }
 
 /**
