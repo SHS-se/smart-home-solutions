@@ -1,0 +1,247 @@
+# Room humidity and the door between connected rooms
+
+Started 3 December 2026 at the owner's instruction: make the room
+resting-temperature model use room humidity, starting with the door state
+between connected rooms, without regressions, and keep it explainable in the
+room's "What warmed or cooled the room — estimate" chart.
+
+This is the design. It was written before any code, and each section says
+what is built. It extends [the room resting-temperature model](room-rest-model.md)
+and replaces the humidity parts of
+[room sensor inputs](room-sensor-inputs.md) ("Humidity sensor", "What counts
+as a humidity jump" and the humidity lines of "Model use").
+
+Measured figures, room names and sensor names are not in this repository
+([public repository privacy](../../AGENTS.md#public-repository-privacy)). The
+evidence behind each decision is kept with the owner's private analysis.
+
+## Why
+
+A thermometer cannot see two things that humidity can:
+
+- **A door.** When a room is connected to a warmer, damper room, an open door
+  lets that air in and a shut door keeps it out. The dew point of the two
+  rooms' air then tells the door's state: close together while the door is
+  open, apart while it is shut. The room model today has one exchange figure
+  per connection, an average over both states, so it is too cold-blooded with
+  the door open and too warm-blooded with it shut.
+- **A shower.** It warms a bathroom and wets its air at the same time. The
+  model sees warmth with no source.
+
+The owner's analysis of 3 December found the first effect clearly in one
+connection of his home and not in another, and has not tested the second.
+So nothing below is assumed to help a room: every use of humidity has to earn
+its place on that room's own held-out history.
+
+## Requirements
+
+Each rule further down names the requirement it implements by these letters.
+
+| | Requirement | Source |
+|---|---|---|
+| A | The room model uses room humidity, starting with the door state between connected rooms | Owner, 3 December 2026 |
+| B | No regressions: a room with no humidity sensor, or whose humidity is missing, is fitted and planned exactly as today, with a note naming the room. No room is dropped and no plan fails because of humidity | Owner, 3 December 2026; `AGENTS.md`, "A rule of ours never fails a plan" |
+| C | Late or missing humidity is normal input, never an error | Owner, 3 December 2026; `AGENTS.md`, "Late and missing data" |
+| D | The split between door open and door shut is learned from each pair's own data. No threshold is hard-coded | Owner, 3 December 2026 |
+| E | A model change is accepted on out-of-sample results per room, against measured temperatures and the electricity meters, compared with today's model, on several rolling held-out weeks; the owner sees them before the model changes. A bathroom (shower) term is added only if it improves held-out results | Owner, 1 and 3 December 2026 |
+| F | What the model does is visible in the room's chart: the owner can see when the model thought the door was open | Owner, 21 November to 3 December 2026 ([requirement 1](room-rest-model.md#requirements-owner-2129-november-2026)) |
+| G | The app owns which sensor belongs to a room; the website only receives readings. The same rule for every room, no per-room exceptions | Owner, 29 and 30 November 2026 |
+| H | Fast and efficient on the Micro instance: every read designed for a cold cache, a refit one bounded piece of work, planning reads stored results only | Owner, 1 December 2026; `AGENTS.md`, "Database instance limits" and "Room models" |
+| I | Only what changed is sent again | Owner, 30 November and 1 December 2026 |
+| J | Heat moves only from the warmer room to the colder one, and is not counted twice | Owner, 3 December 2026 |
+| K | A planning note names the room it is about and any room it blames | `AGENTS.md`, "Interface copy" |
+| L | No measured data, room names or sensor names in this repository | Owner, 1 December 2026; `AGENTS.md`, "Public repository privacy" |
+
+Requirement 4 of the room model ("learn connected rooms from recent
+behaviour, including changes when doors open and close, without tracking door
+states") still stands in what it asked for: nobody enters a door's state and
+no door sensor is needed. Since 3 December the owner allows the state to be
+read from the two rooms' humidity where both are measured.
+
+## How readings travel
+
+Designed 3 December 2026; not built yet. The app's part is
+`shs_core/room_humidity.py` in `shs-ha-integration`, the website's
+`_shared/room-humidity.ts`.
+
+**Which sensor.** The one the room names in the app
+(`rooms[room].humidity_entity_id`; app docs, `docs/room-humidity.md`). The
+website never chooses or names a sensor (G).
+
+**What is read.** Home Assistant's hourly statistics for that sensor: the
+hour's mean and its highest reading, in % relative humidity. Hourly, because
+the model learns from hourly means and Home Assistant keeps hourly statistics
+for good, where its five-minute ones last about ten days. The highest reading
+is sent so that a short shower late in an hour is not averaged away; whether
+the model uses it is decided under E.
+
+**What is sent.** With the upload that already carries the rooms' heating
+history, one more optional list, `room_humidity`. Each entry is one room's run
+of consecutive hours:
+
+```json
+{"room_key": "study", "start": "2026-12-03T00:00:00+00:00",
+ "mean_pct": [41.2, null, 40.7], "max_pct": [43.0, null, 41.1]}
+```
+
+`start` is a whole hour in UTC. An hour Home Assistant has no statistic for
+is `null`. A room with no humidity sensor has no entry.
+
+**Late and missing readings (C).**
+
+- An hour without a statistic is sent as `null` and stays unknown on the
+  website. It is never filled in, and nothing is raised for it.
+- If the humidity cannot be read at all (the recorder is busy, the read takes
+  too long), the upload goes without it and the next upload reads the same
+  hours again. Heating history, planning and execution do not wait for it and
+  cannot fail because of it; the read has its own short time limit.
+- The newest hours are read again on every upload until the website confirms
+  them, at most the last 48 hours, so an hourly statistic that Home Assistant
+  writes late is picked up without any special case.
+
+**Older history, and only what changed (I).** The app keeps, per room, which
+sensor it sent and how far. After the newest hours it sends older ones, 30
+days of a room per upload, back to 400 days, the same reach as the heating
+history. A room whose humidity sensor is changed or removed starts again for
+that room only; other rooms are not sent again. At one upload every quarter
+of an hour, a new room's 400 days arrive in about three and a half hours.
+
+**An older website.** The website's reply carries
+`room_humidity_supported: true`. Until the app has seen it, it reads and sends
+no humidity, so an older website is never sent hours it would drop. The reply
+also carries `room_humidity_accepted`, the number of hours stored; the app
+moves a room's mark forward only when that matches what it sent.
+
+## Where it is stored
+
+Designed 3 December 2026; not built yet (`20261203120000_room_humidity_days.sql`).
+
+`energy_room_humidity_days`: one row per room and UTC day with two arrays of
+24 values, the hours' means and highest readings, `NULL` for an unknown hour.
+The same shape as the room model's stored hourly history, and for the same
+reason: a few bytes per room-hour and whole days per row.
+
+- **Written** by `record_energy_room_humidity`, one statement per upload. An
+  hour that arrives replaces the stored hour; a `null` never erases a stored
+  reading, so a partly known day sent twice loses nothing (C).
+- **Kept apart from the temperature history.** Humidity is not added to the
+  raw observation tables or to `energy_room_rest_days`. Adding it there would
+  mark every stored day of every room as changed and have the whole history
+  reduced again, which is the work the Micro instance cannot afford (H). A
+  refit reads humidity beside the stored hours instead.
+- **Size.** About 250 bytes per room-day: under 100 kB per room-year.
+- **Cold cache (H).** A refit reads the room's rows and those of its connected
+  rooms by primary key range, one room per statement: about 400 rows and 15
+  to 30 pages for a room-year, so under 150 pages for a room with three
+  connected rooms that all measure humidity. At 4 ms a page that is 0.6 s
+  with nothing cached, inside one request.
+- **Kept** as long as the stored hourly history, and deleted with the home.
+- **Read** by the service role only, like the stored hourly history.
+
+## How the refit gets it
+
+Designed 3 December 2026; not built yet.
+
+`readRoomRestHistory` returns the room's stored hours as before and, beside
+them, the humidity of the room and of each connected room for the same hours
+(`humidity_pct`, `humidity_max_pct` and `peer_humidity_pct` on the hourly
+series; a connected room with no sensor has none). The Model tab's view and
+`energy-room-rest-refit` both go through it, so they see the same thing.
+
+If the humidity cannot be read, the history is returned without it and the
+room is fitted as today (B). Until the model change below is accepted, the
+fit does not look at humidity at all: a test requires the fit with humidity
+present to equal the fit without it.
+
+Humidity arriving for old days does not wake a refit by itself. A room is
+refitted daily anyway and whenever its Model tab is opened, which is soon
+enough for readings that change no measured temperature.
+
+## How the model uses it
+
+**Proposed, and not built until the owner has seen the backtest (E).**
+
+1. **Dew point.** For each hour, from the hour's mean relative humidity and
+   the room's own stored temperature for that hour (the Magnus formula). The
+   dew point says how much water the air holds whatever its temperature, so
+   two rooms at different temperatures can be compared.
+2. **The pair's difference.** For a connection whose two rooms both measure
+   humidity: this room's dew point less the connected room's, hour by hour.
+3. **The split is learned (D).** The pair's own hours are divided into two
+   groups by the one value that leaves the least spread inside each group
+   (the least-squares split of one series into two levels), with the same
+   45-day recency weighting as the fit. The group whose dew points are closer
+   together is "door open": shared air evens out the water in it. No figure
+   about the difference is written into the code, and the split moves with
+   the seasons as the pair's hours do.
+4. **The connection's exchange depends on it (A, J).** The connection's one
+   exchange figure becomes two, one for hours with the door open and one for
+   hours with it shut, both nonnegative and both multiplied by the
+   temperature difference between the rooms as today. Heat therefore still
+   only flows from the warmer room to the colder one, and still slows as the
+   two approach each other. Nothing else in the room's equation changes.
+5. **It has to earn its place (B, E).** A connection gets the two figures
+   only when that improves the room's own held-out forecast, by the same
+   rule a sparsely measured connected room already has to pass. Two levels
+   can be found in any series, so the split alone proves nothing; the
+   held-out forecast is the test. A pair that fails it keeps one figure, as
+   today, and the tab says so.
+6. **A shower term (E).** Tried in the backtest as hours marked by a jump in
+   a bathroom's humidity. It is added only if the held-out results improve.
+
+## What planning assumes about the door
+
+A plan runs three days ahead and nobody can measure a door in the future.
+
+**Proposed, for the owner to decide with the backtest in front of him:** a
+door stays as it was last seen. The stored fit carries the pair's split; the
+plan reads each room's newest humidity hour with the newest temperatures it
+already reads (one indexed row per room) and holds that state for the whole
+plan. Doors in a home mostly stay put for many hours at a time, and a state
+that is hours old is still the best single guess.
+
+The backtest reports the day-ahead error three ways so that the cost of the
+assumption is visible: the door known hour by hour (not available to a plan;
+the limit of what the term can give), the door held as last seen, and the
+door at its usual share of open and shut hours.
+
+When the door's present state is not known, because the newest humidity of
+either room is missing or old, the room is planned from its fit without the
+door, which is today's model, with a note naming the room and the connected
+room (B, C, K). The stored fit therefore always carries today's model beside
+the door figures. Planning still reads stored results only (H).
+
+## Missing humidity or no sensor
+
+One rule for every room (B, G):
+
+| Situation | Fit | Plan | Shown |
+|---|---|---|---|
+| The room, or the connected room, names no humidity sensor | As today | As today | Nothing: the tab only offers what the room has |
+| Both have a sensor, too little shared history to find or test a split | As today | As today | The Model tab says the door between the two named rooms is not used yet |
+| The split does not improve the held-out forecast | As today | As today | The Model tab says humidity does not show the door between the two named rooms |
+| The door is used, and the newest humidity is missing at planning time | Unchanged | From the fit without the door | A planning note naming the room and the connected room |
+| Humidity cannot be read at a refit | As today | As today | The Model tab says the humidity could not be read |
+
+Hours with no humidity inside the history only lose the door for those
+hours: they are fitted with the connection's single figure and never
+discarded.
+
+## What the room's chart shows
+
+To be built with the model change (F). In the room's "What warmed or cooled
+the room — estimate" section, under the temperature chart and on the same
+time axis: one strip per connection that uses the door, coloured for the
+hours the model took the door to be open and left blank where it did not
+know. Its legend names the connected room and marks it as an estimate from
+humidity. The connected room keeps its single bar in the daily chart: the
+bar is the heat it gave over the day, door open or shut.
+
+## Stages
+
+1. Design: this page. Done 3 December 2026.
+2. The app sends hourly humidity. Not built.
+3. The website stores it and hands it to the refit. Not built.
+4. The door in the model: backtest shown to the owner first. Not built.
+5. Fallbacks and notes as in the table above. Not built.
+6. The door in the room's chart. Not built.
