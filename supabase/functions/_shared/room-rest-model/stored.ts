@@ -11,6 +11,7 @@
 import { readRoomRestHistory, SYNC_DAYS, syncRoomRestArchive, VIEW_SYNC_DAYS } from "./archive.ts";
 import { ROOM_REST_HALF_LIFE_DAYS } from "./fit.ts";
 import { connectedRoomReference, type ConnectedRoomReference } from "./connected.ts";
+import { readRoomHeaters } from "./heaters.ts";
 import type { RoomRestModel } from "./fit.ts";
 import type { StoredRoomDoor } from "./planning.ts";
 import type { SunLocation } from "./sun.ts";
@@ -53,12 +54,7 @@ export async function storedHomeLocation(service: Database, homeId: string): Pro
  */
 export async function roomHeatedByHeatPump(service: Database, homeId: string, roomKey: string): Promise<boolean> {
   try {
-    const { data, error } = await service.from("energy_optimisation_devices")
-      .select("load_type_override,suggested_load_type,mapping_summary,retired_at")
-      .eq("home_id", homeId).eq("category", "heating").order("device_key").range(0, 499);
-    if (error) throw new Error(error.message);
-    const heaters = (Array.isArray(data) ? data : []).filter(row => row && !row.retired_at && row.mapping_summary?.room_key === roomKey);
-    return heaters.length > 0 && heaters.every(row => (row.load_type_override ?? row.suggested_load_type) === "inverter");
+    return (await readRoomHeaters(service, homeId)).get(roomKey)?.heat_pump === true;
   } catch (failure) {
     console.error("[ROOM-REST] heaters not read", failure instanceof Error ? failure.message : String(failure));
     return false;

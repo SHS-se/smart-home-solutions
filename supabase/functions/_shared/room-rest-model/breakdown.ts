@@ -19,8 +19,10 @@ export interface RoomRestDayBreakdown extends RoomRestContributions {
   modeled_c: number;
 }
 
+/** `connectedCPerH`: what each connected room's heater gives this room directly, in the model's peer
+ * order. It is credited to that connected room, beside the exchange with its air. */
 export function stepRoomRestBreakdown(model: RoomRestModel, state: RoomRestState, conditions: RoomRestConditions,
-  solarCPerH: number, hours: number): { state: RoomRestState; contributions: RoomRestContributions } {
+  solarCPerH: number, hours: number, connectedCPerH: readonly number[] = []): { state: RoomRestState; contributions: RoomRestContributions } {
   const next = stepRoomRest(model, state, conditions, hours);
   const gain = heaterCPerKwh(model, conditions.outdoor_c), lag = model.heater?.lag_h ?? 0;
   const heater = gain * (conditions.heater_kw * hours + (lag > 0
@@ -32,7 +34,7 @@ export function stepRoomRestBreakdown(model: RoomRestModel, state: RoomRestState
   const integral = model.return_per_h === 0 ? 0
     : (heaterOffChangeCPerH(model, 0, conditions.outdoor_c, conditions.peer_c, conditions.sun_c_per_h) * hours + heater - change) / model.return_per_h;
   const outdoor = model.outdoor_per_h * (conditions.outdoor_c * hours - integral);
-  const peers = model.peers_per_h.map((rate, j) => rate * (conditions.peer_c[j] * hours - integral));
+  const peers = model.peers_per_h.map((rate, j) => rate * (conditions.peer_c[j] * hours - integral) + (connectedCPerH[j] ?? 0) * hours);
   const solar = solarCPerH * hours;
   // The remainder is the fitted constant and unmeasured surroundings, including
   // their slow weather response. Keep it separate from direct outdoor exchange.

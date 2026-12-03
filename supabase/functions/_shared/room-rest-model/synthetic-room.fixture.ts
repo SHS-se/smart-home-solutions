@@ -37,6 +37,23 @@ export interface SyntheticRoom {
   /** Warming through one sunlit wall per W/m² on it, °C per hour. The irradiance
    * is always generated and reported; a room without this gains nothing from it. */
   sun?: { wall: SunWall; c_per_h_per_wm2: number };
+  /** A heater in a connected room that warms this room directly while it runs, by `c_per_h`, drawing
+   * `kw`. It is off between `off_from_h` and `off_to_h` each day (the range may pass midnight) and
+   * all of every `rest_every_days`th day, so that its running does not simply follow the clock. */
+  connected_heater?: { peer: string; c_per_h: number; kw: number; off_from_h: number; off_to_h: number; rest_every_days: number };
+}
+
+/** Whether the synthetic room's connected heater runs in the hour of the simulation that contains `hour`. */
+export function syntheticConnectedHeaterRuns(room: SyntheticRoom, hour: number): boolean {
+  const heater = room.connected_heater;
+  if (!heater) return false;
+  const clock = Math.floor(hour) % 24, off = heater.off_from_h <= heater.off_to_h ? clock >= heater.off_from_h && clock < heater.off_to_h : clock >= heater.off_from_h || clock < heater.off_to_h;
+  return !off && Math.floor(hour / 24) % heater.rest_every_days !== heater.rest_every_days - 1;
+}
+
+/** The connected heater's mean kW in each hour of the synthetic room's history. */
+export function syntheticConnectedHeaterKw(room: SyntheticRoom): Float64Array {
+  return Float64Array.from({ length: room.days * 24 }, (_, hour) => syntheticConnectedHeaterRuns(room, hour) ? room.connected_heater!.kw : 0);
 }
 
 export const SYNTHETIC_ROOM: SyntheticRoom = {
@@ -121,6 +138,7 @@ export function syntheticRoomRows(room: SyntheticRoom, startMs = Date.UTC(2025, 
       let rate = room.outdoor_per_h * (outdoor - temperature) + room.unobserved_per_h * (place - temperature) +
         syntheticHeaterCPerKwh(room, outdoor) * delayed + (sunGain ? sunGain * wallIrradianceAt(now, sun, SYNTHETIC_LOCATION)[sunWall] : 0);
       room.peers.forEach((peer, j) => rate += peer.per_h * (peers[j] - temperature));
+      if (syntheticConnectedHeaterRuns(room, hour)) rate += room.connected_heater!.c_per_h;
       if (room.sporadic && Math.floor(day) % room.sporadic.every_days === 2 && clock >= 18 && clock < 18 + room.sporadic.hours) {
         rate += room.sporadic.c_per_h;
       }

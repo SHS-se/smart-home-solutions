@@ -6,7 +6,7 @@
  * the fit and the plan.
  */
 import type { DynamicThermalZoneModel } from "../planner/models/room/thermal.ts";
-import { REST_REFERENCE_C, type RoomRestModel } from "./fit.ts";
+import { connectedHeaterAt, REST_REFERENCE_C, type RoomRestModel } from "./fit.ts";
 import { dayMeanOutdoor, type HourlyRoomSeries } from "./hourly.ts";
 import { hourlyWallIrradiance, type SunLocation } from "./sun.ts";
 
@@ -63,14 +63,37 @@ export const surroundingsFollow = (model: RoomRestModel): boolean => (model.outd
 /** Warming from the unmeasured surroundings at a mean outdoor temperature over the last day, °C per hour. */
 export const surroundingsWarmingCPerH = (model: RoomRestModel, outdoorDayC: number): number => (model.outdoor_day_per_h ?? 0) * outdoorDayC;
 
+/**
+ * Each hour's warming from each connected heater the model uses, °C per hour, in the model's order.
+ * NaN where that heater's electricity is unknown: an unknown hour is not an hour off. With
+ * `carry`, an unknown hour takes the newest known hour before it, for a figure about "right now"
+ * when a connected room's history has not caught up. Empty for a model that uses none.
+ */
+export function hourlyConnectedHeaterWarming(series: HourlyRoomSeries, model: RoomRestModel, carry = false): Float64Array[] {
+  return (model.connected_heaters ?? []).map(rate => {
+    const kw = series.peer_heater_kw?.[series.peers.indexOf(rate.peer)], out = new Float64Array(series.room_c.length).fill(NaN);
+    if (!kw) return out;
+    let last = NaN;
+    for (let t = 0; t < out.length; t++) {
+      const drive = connectedHeaterAt(kw, rate.form, t);
+      if (!Number.isNaN(drive)) last = drive * (rate.form === "runs" ? rate.c_per_h_running ?? 0 : rate.c_per_kwh ?? 0);
+      out[t] = Number.isNaN(drive) ? carry ? last : NaN : last;
+    }
+    return out;
+  });
+}
+
 /** Each hour's warming that does not depend on the room's own temperature: the
- * sun's and the surroundings'. NaN where the model needs a reading that is
- * unknown: irradiance, or three quarters of the last day's outdoor temperature. */
-export function hourlyGivenWarming(series: HourlyRoomSeries, model: RoomRestModel, location: SunLocation | null | undefined): Float64Array {
+ * sun's, the surroundings' and that of the connected heaters the model uses. NaN
+ * where the model needs a reading that is unknown: irradiance, three quarters of
+ * the last day's outdoor temperature, or a connected heater's electricity. */
+export function hourlyGivenWarming(series: HourlyRoomSeries, model: RoomRestModel, location: SunLocation | null | undefined, carryConnected = false): Float64Array {
   const out = hourlySunWarming(series, model, location);
-  if (!surroundingsFollow(model)) return out;
-  const day = dayMeanOutdoor(series.outdoor_c);
-  for (let t = 0; t < out.length; t++) out[t] += surroundingsWarmingCPerH(model, day[t]);
+  if (surroundingsFollow(model)) {
+    const day = dayMeanOutdoor(series.outdoor_c);
+    for (let t = 0; t < out.length; t++) out[t] += surroundingsWarmingCPerH(model, day[t]);
+  }
+  for (const warming of hourlyConnectedHeaterWarming(series, model, carryConnected)) for (let t = 0; t < out.length; t++) out[t] += warming[t];
   return out;
 }
 

@@ -569,6 +569,9 @@ test.describe('staff navigation shell', () => {
         // One connected room whose door the model reads from humidity, and one whose humidity shows no door.
         doors: [{peer: 'library', used: true, open_now: true, open_share: .86, plan_open_share: .9, open_per_h: .02, shut_per_h: 0},
           {peer: 'unheated store', used: false, reason: 'no_gain'}],
+        // One connected room whose heat pump the model is given, and one whose heater is not tried.
+        connected_heaters: [{peer: 'library', heat_pump: true, used: true, c_per_h_running: .49},
+          {peer: 'unheated store', heat_pump: false, used: false, reason: 'colder'}],
         check: {days: 14, forecast_hours: 322, forecast_error_c: .3, forecast_match: .7, unchanged_error_c: .92, connected: 'forecast', metered_kwh: 58.2, model_kwh: 61.4,
           energy_days: 14, heated_days: 12, heater_ran_kwh: .1,
           doors: [{peer: 'library', open: Array.from({length: 14 * 24}, (_, i) => i % 50 < 40 ? true : i % 50 < 48 ? false : null)}],
@@ -602,6 +605,9 @@ test.describe('staff navigation shell', () => {
     await expect(rest.getByTestId('room-rest-thermometer')).toContainText('Den nya visar 0,9 °C lägre än den gamla');
     await expect(rest.getByTestId('room-rest-assumed-heating')).toContainText('412 timmars el räknas som uppvärmning');
     await expect(rest).toContainText('Används inte: Attic store (termometern finns 12 % av tiden).');
+    await expect(rest.getByTestId('room-rest-connected-heater')).toContainText('0,49 °C per timme medan den går');
+    await expect(rest.getByTestId('room-rest-connected-planning')).toContainText('Planeringen använder det inte än');
+    await expect(rest.getByTestId('room-rest-connected-unused')).toContainText('det rummet är kallare än det här medan värmaren går');
     await expect(rest.getByTestId('room-rest-check')).toContainText('Överensstämmelse: 0,70.');
     await expect(rest.getByTestId('room-rest-check')).toContainText('0,00 är 1 °C eller mer');
     await expect(rest).toContainText('De anslutna rummens temperaturer tas inte från vad som uppmättes');

@@ -10,6 +10,7 @@
 import { readConnectedRoomSourceRows } from "../device-model-learning/room.ts";
 import { roomHeatingDirectionKnown } from "../planner/models/room/observation.ts";
 import { emptyHourlySeries, hourlyRoomSeries, type HourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
+import { readRoomHeaters } from "./heaters.ts";
 import { readRoomHumidity } from "./humidity.ts";
 import { alignThermometers, shiftForThermometerChanges, type ThermometerChange } from "./thermometers.ts";
 import type { RoomRestSync } from "./view.ts";
@@ -222,14 +223,56 @@ async function connectedRoomThermometers(service: any, homeId: string, roomKey: 
  */
 export async function readRoomRestHistory(
   // deno-lint-ignore no-explicit-any
-  service: any, homeId: string, roomKey: string, peers: readonly string[],
+  service: any, homeId: string, roomKey: string, peers: readonly string[], options: { connected_heaters?: boolean } = {},
 ): Promise<{ series: HourlyRoomSeries; thermometers: ThermometerChange[]; humidity_unread: boolean }> {
   const days = await storedDays(service, homeId, roomKey, "day,room_c,outdoor_c,heater_kw,undirected_kw,solar_w_m2,peer_c,source,source_hour");
   const own = alignThermometers(seriesFromArchiveDays(days, peers), thermometerChangeHours(days));
   const peer_c = await Promise.all(peers.map(async (peer, j) =>
     shiftForThermometerChanges(own.series.peer_c[j], own.series.start_hour, await connectedRoomThermometers(service, homeId, peer))));
   const humidity = await roomHumidityFields(service, homeId, roomKey, peers, own.series.start_hour, own.series.room_c.length);
-  return { series: { ...own.series, peer_c, ...humidity.fields }, thermometers: own.thermometers, humidity_unread: humidity.unread };
+  const heaters = options.connected_heaters ? await connectedHeaterFields(service, homeId, peers, own.series.start_hour, own.series.room_c.length) : {};
+  return { series: { ...own.series, peer_c, ...humidity.fields, ...heaters }, thermometers: own.thermometers, humidity_unread: humidity.unread };
+}
+
+/**
+ * The heater electricity of the room's connected rooms for the same hours, from
+ * each connected room's own stored days. Read only for the Model tab's view,
+ * which tries them as inputs to the room (connected-heaters.ts): one read of
+ * the home's heating devices, then one small read per connected room that has
+ * a heater, by primary key, one after another. A connected room's days are as
+ * current as that room's own history, which can be a day behind this one's.
+ * Electricity that cannot be read is never a failure of the history: the room
+ * is then fitted with no connected heater.
+ */
+async function connectedHeaterFields(
+  // deno-lint-ignore no-explicit-any
+  service: any, homeId: string, peers: readonly string[], startHour: number, hours: number,
+): Promise<Pick<HourlyRoomSeries, "peer_heater_kw" | "peer_undirected_kw" | "peer_heat_pump">> {
+  if (!(hours > 0) || !peers.length) return {};
+  try {
+    const rooms = await readRoomHeaters(service, homeId);
+    if (!peers.some(peer => rooms.has(peer))) return {};
+    const heater: (Float64Array | null)[] = [], undirected: (Float64Array | null)[] = [];
+    for (const peer of peers) {
+      if (!rooms.has(peer)) { heater.push(null); undirected.push(null); continue; }
+      const kw = new Float64Array(hours).fill(NaN), other = new Float64Array(hours).fill(NaN);
+      let known = false;
+      for (const day of await storedDays(service, homeId, peer, "day,heater_kw,undirected_kw")) {
+        for (let hour = 0; hour < 24; hour++) {
+          const at = day.day * 24 + hour - startHour, heating = day.heater_kw?.[hour], drawn = day.undirected_kw?.[hour];
+          if (at < 0 || at >= hours) continue;
+          if (typeof heating === "number" && Number.isFinite(heating)) { kw[at] = heating; known = true; }
+          if (typeof drawn === "number" && Number.isFinite(drawn)) { other[at] = drawn; known = true; }
+        }
+      }
+      heater.push(known ? kw : null);
+      undirected.push(known ? other : null);
+    }
+    return heater.some(Boolean) ? { peer_heater_kw: heater, peer_undirected_kw: undirected, peer_heat_pump: peers.map(peer => rooms.get(peer)?.heat_pump === true) } : {};
+  } catch (failure) {
+    console.error("[ROOM-REST] connected heaters not read", failure instanceof Error ? failure.message : String(failure));
+    return {};
+  }
 }
 
 /**

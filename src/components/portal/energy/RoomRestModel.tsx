@@ -52,6 +52,7 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
   const span: [number, number] = check ? [check.start_hour, check.start_hour + check.measured_c.length] : [0, 0];
   const ticks = midnightTicks(span[0], span[1]);
   // Absent from a reply written before the comparison was limited to days the heater ran.
+  const usedHeaters = (view.connected_heaters ?? []).filter(heater => heater.used), unusedHeaters = (view.connected_heaters ?? []).filter(heater => !heater.used);
   const heated = typeof check?.heated_days === 'number' ? check.heated_days : null;
   // How closely the two lines of the temperature chart agree, always with two decimals. A view
   // computed before this figure existed carries only the error it is made from.
@@ -124,6 +125,23 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
           : t(`Dörren till ${name(door.peer)} används inte än: de två rummens luftfuktighet är för kort för att visa den.`,
             `Door to ${name(door.peer)}: not used yet. The two rooms' humidity is too short to show it.`)}
     </p>)}
+    {usedHeaters.map(heater => <p key={heater.peer} className="text-xs text-muted-foreground" data-testid="room-rest-connected-heater">
+      {heater.heat_pump
+        ? t(`Värms också av värmepumpen i ${name(heater.peer)}: ${number(heater.c_per_h_running ?? 0, 2)} °C per timme medan den går.`,
+          `Also warmed by the heat pump in ${name(heater.peer)}: ${number(heater.c_per_h_running ?? 0, 2)} °C per hour while it runs.`)
+        : t(`Värms också av värmaren i ${name(heater.peer)}: ${number(heater.c_per_kwh ?? 0, 2)} °C per kWh den använder.`,
+          `Also warmed by the heater in ${name(heater.peer)}: ${number(heater.c_per_kwh ?? 0, 2)} °C per kWh it uses.`)}
+    </p>)}
+    {usedHeaters.length > 0 && <p className="text-xs text-muted-foreground" data-testid="room-rest-connected-planning">
+      {t('Siffrorna och diagrammen här gäller modellen med detta. Planeringen använder det inte än: rummet planeras utan de anslutna rummens värmare.',
+        'The figures and charts here are for the model with this. Planning does not use it yet: the room is planned without its connected rooms\' heaters.')}
+    </p>}
+    {unusedHeaters.length > 0 && <p className="text-xs text-muted-foreground" data-testid="room-rest-connected-unused">
+      {t(`Anslutna rums värmare som inte används: ${unusedHeaters.map(heater => `${name(heater.peer)} (${heater.reason === 'colder' ? 'det rummet är kallare än det här medan värmaren går'
+        : heater.reason === 'no_gain' ? 'gjorde inte modellen bättre' : 'för lite historik än'})`).join(', ')}.`,
+        `Connected rooms' heaters not used: ${unusedHeaters.map(heater => `${name(heater.peer)} (${heater.reason === 'colder' ? 'that room is colder than this one while its heater runs'
+          : heater.reason === 'no_gain' ? 'it did not make the model better' : 'too little history yet'})`).join(', ')}.`)}
+    </p>}
     {view.humidity_unread && <p className="text-xs text-muted-foreground" data-testid="room-rest-humidity-unread">
       {t('Rummets luftfuktighet kunde inte läsas. Modellen är den utan luftfuktighet.', 'The room\'s humidity could not be read. The model is the one without humidity.')}
     </p>}

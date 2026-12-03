@@ -58,6 +58,7 @@ One equation per room, in °C per hour:
           + surroundings · T_day           since 1 December 2026; see "The surroundings follow the weather"
           + Σ sun_w · G_w                  one term per wall: south, east, west
           + heater · S                     for a heat pump, heater is a line in T_outdoor; see the heat pump note
+          + Σ heaters_j · H_j              since 3 December 2026, on the Model tab only; see "Connected rooms' heaters"
 
 `S` is the heater's electrical kW, optionally passed through one first-order
 delay (a floor slab). `T_day` is the outdoor temperature averaged over the
@@ -1649,6 +1650,98 @@ What it means now:
 - The migration runs wherever `dev` is promoted, so promoting it to `main`
   switches the old learner off on production as well.
 
+## Connected rooms' heaters (3 December 2026)
+
+Owner, 3 December 2026: a room whose warmth comes mostly from the heat pump in
+the connected room was fitted as hardly cooling at all, with no loss to
+outdoors and no credit to that room. "Propose a way that the learner should
+learn that it needs to add the connected room heater as an input to the model.
+It's fine if it trials and does experiments like that to see what fits best. I
+think that is part of the job of the learner to figure out how to best fit the
+empirical data." And, the same day, on the proposal below: "Lets build it now
+and investigate after."
+
+**The fault.** A connected room reaches a room's model only through the
+difference between the two thermometers. A heat pump blows air far warmer
+than either reading, so what it gives the next room shows in neither. Such a
+room holds steady while the heat pump runs and falls when it stops, at the
+same temperature and the same difference to the connected room. With nothing
+to tell those hours apart the fit averages them and concludes that the room
+hardly loses heat. The synthetic room of `connected-heaters.test.ts` shows it:
+a true return rate of 0.150 per hour is fitted as 0.013 without the input and
+0.173 with it.
+
+**The input** (`fit.ts`, `connected_heaters`). One more term per connected
+heater given to the fit, with a nonnegative figure like every other:
+
+- a heat pump warms the room **while it runs**, the same whatever it draws
+  (`"runs"`: an hour counts as running above `HEATED_KW`);
+- any other heater warms it **per kWh** (`"kwh"`), since its kWh is heat.
+
+An hour in which a given heater's electricity is unknown is left out of the
+fit; it is never read as an hour off. The warming is part of what the room is
+given whatever its own temperature (`forecast.ts`, `hourlyGivenWarming`), so a
+forecast ends where that electricity is unknown.
+
+**How the learner decides** (`connected-heaters.ts`, `chooseConnectedHeaters`).
+Nothing is set up in the app. For each connected room the model uses whose
+heater has run, in turn:
+
+1. *Heat does not go from a colder room to a warmer one* (owner, 3 December
+   2026). A heater whose room was colder than this one, on average over the
+   hours it ran, is not tried.
+2. The room is fitted with and without the heater from the hours before the
+   newest 28 days, and both fits are judged on those 28 days by their error
+   **one hour ahead**, each hour from its own measured reading, over the hours
+   in which every tried heater's electricity is known.
+3. The heater is kept when that error is at least 5 % lower
+   (`CONNECTED_HEATER_IMPROVEMENT`, the margin a sparse connected room and a
+   door also have to earn), and the next one is tried on top of it.
+
+One hour ahead is what the fit itself minimises, and a month of hours decides
+it. On the owner's home, in private runs outside this repository, that
+separated the rooms beside a running heat pump from every other room by a wide
+margin and gave the same answer week after week through the cold months. The
+day-ahead forecast, tried as the judge in several forms, switched the same
+input on and off from week to week. Letting the trial also choose a heat
+pump's form picked warming per kWh, which then failed in colder weather than
+it was fitted in; the form is therefore fixed by the kind of heater.
+
+The trial's fits keep the delay of the room's own heater as already fitted,
+so each is a single solve.
+
+**Where the electricity comes from** (`archive.ts`, `connectedHeaterFields`).
+Only the Model tab's view reads it: one read of the home's heating devices,
+then each connected room's own stored days, one room per statement. A
+connected room's days are as current as that room's own history, which can be
+a day behind; for the figures about "right now" a connected heater is then
+taken as it was when last known. Electricity that cannot be read is not a
+failure: the room is fitted without connected heaters. Electricity whose
+direction was not recorded counts as heating outside the summer months, as the
+room's own does, and as none in summer.
+
+**What is shown.** The tab's figures, the check and the chart are the model
+with the heaters that earned their place. It names each one with its figure,
+lists the ones not used with the reason, and says that planning does not use
+this yet. In "What warmed or cooled the room" a connected heater's warming is
+in that connected room's own bar, beside the exchange with its air (owner,
+2 December 2026: credit the connected room, not a separate bar).
+
+**Planning is unchanged.** `fitRoomRestHistory` returns the model with
+connected heaters as `connected_model`, beside `model` and `door_model`, which
+are exactly what they are without it; a test requires that what is stored for
+planning is identical. A plan made from a model with these inputs would need
+each connected heater's running over the plan, which planning does not have
+yet. Until it does, the tab and the plan differ for the rooms concerned, and
+the tab says so. The daily refit does not read the connected heaters and does
+none of this work.
+
+**Not resolved.** In mild weather the kept input made one room's day-ahead
+forecast worse in some fortnights and better in the cold ones; the owner chose
+to build first and investigate after. The choice is made on the newest 28
+days, which include the 14 the check holds back, as the choices of connected
+rooms and doors also are.
+
 ## Room humidity (3 December 2026)
 
 The owner asked for the model to use room humidity, starting with the door
@@ -1661,6 +1754,23 @@ figures, door open and door shut, when that makes the room's held-out
 forecast better; planning then takes the door at one figure for the coming
 day. A room without humidity, or whose humidity shows no door, is fitted and
 planned exactly as before, and tests require it.
+
+## Handover, 3 December 2026
+
+State: on `dev`. Where this differs from the handovers below, this one stands.
+
+- **The Model tab's check** forecasts connected rooms as planning does, counts
+  a day as heated only on electricity drawn while heating, and states one
+  figure from 0.00 to 1.00 for the temperature chart ("The check after
+  3 December 2026").
+- **Connected rooms' heaters** can be inputs to a room's model, chosen by the
+  learner's own trial and shown on the Model tab only ("Connected rooms'
+  heaters"). Planning still reads the model without them.
+- **Open:** planning with a connected heater's running; why the input makes a
+  room's day-ahead forecast worse in mild weather; the choices of connected
+  rooms and doors, which are still judged with connected rooms' measured
+  temperatures; the tab's opening line, which still says the model is not used
+  for planning.
 
 ## Handover, 2 December 2026
 

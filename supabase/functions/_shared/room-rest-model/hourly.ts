@@ -50,13 +50,26 @@ export interface HourlyRoomSeries {
   humidity_max_pct?: Float64Array;
   /** Each connected room's mean relative humidity, in `peers` order; null for one with none stored. */
   peer_humidity_pct?: (Float64Array | null)[];
+  /**
+   * Each connected room's heater electricity, in `peers` order, as `heater_kw` and `undirected_kw`
+   * are the room's own; null for a connected room with no heater or none stored. Read beside the
+   * stored hours for the Model tab's view (archive.ts) and absent everywhere else. In a history made
+   * ready for the fit, `peer_heater_kw` is the electricity that counts as heating (connected-heaters.ts).
+   */
+  peer_heater_kw?: (Float64Array | null)[];
+  peer_undirected_kw?: (Float64Array | null)[];
+  /** Whether each connected room's heater is a heat pump, in `peers` order. */
+  peer_heat_pump?: boolean[];
 }
 
-/** The series' humidity with `change` applied to each array; nothing when the series carries none. */
+/** What was read beside the series' hours, its humidity and its connected rooms' heaters, with `change` applied to each array; nothing when it carries none. */
 function humidityOf(series: HourlyRoomSeries, change: (values: Float64Array) => Float64Array): Partial<HourlyRoomSeries> {
   return { ...(series.humidity_pct ? { humidity_pct: change(series.humidity_pct) } : {}),
     ...(series.humidity_max_pct ? { humidity_max_pct: change(series.humidity_max_pct) } : {}),
-    ...(series.peer_humidity_pct ? { peer_humidity_pct: series.peer_humidity_pct.map(values => values ? change(values) : null) } : {}) };
+    ...(series.peer_humidity_pct ? { peer_humidity_pct: series.peer_humidity_pct.map(values => values ? change(values) : null) } : {}),
+    ...(series.peer_heater_kw ? { peer_heater_kw: series.peer_heater_kw.map(values => values ? change(values) : null) } : {}),
+    ...(series.peer_undirected_kw ? { peer_undirected_kw: series.peer_undirected_kw.map(values => values ? change(values) : null) } : {}),
+    ...(series.peer_heat_pump ? { peer_heat_pump: [...series.peer_heat_pump] } : {}) };
 }
 
 const HOUR_MS = 3_600_000;
@@ -239,7 +252,10 @@ export function selectPeers(series: HourlyRoomSeries, peers: readonly string[]):
     return at;
   });
   return { ...series, peers: [...peers], peer_c: index.map(at => series.peer_c[at]),
-    ...(series.peer_humidity_pct ? { peer_humidity_pct: index.map(at => series.peer_humidity_pct![at] ?? null) } : {}) };
+    ...(series.peer_humidity_pct ? { peer_humidity_pct: index.map(at => series.peer_humidity_pct![at] ?? null) } : {}),
+    ...(series.peer_heater_kw ? { peer_heater_kw: index.map(at => series.peer_heater_kw![at] ?? null) } : {}),
+    ...(series.peer_undirected_kw ? { peer_undirected_kw: index.map(at => series.peer_undirected_kw![at] ?? null) } : {}),
+    ...(series.peer_heat_pump ? { peer_heat_pump: index.map(at => series.peer_heat_pump![at] === true) } : {}) };
 }
 
 /** A room thermometer whose hourly reading repeats exactly for this many hours is not measuring. */

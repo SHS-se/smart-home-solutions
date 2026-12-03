@@ -7,8 +7,9 @@
  */
 import { bridgePeerGaps, hourlyRoomSeries, selectPeers, UNMOVING_HOURS, withDefaultHeatingDirection, withoutUnmovingReadings, type HourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
 import { fitRoomRest, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
-import { heaterCPerKwh, heaterOffChangeCPerH, holdingPowerKw, hourlyGivenWarming, hourlySunWarming, restTemperature, returnHalfLifeH, roomRestAtDoor, steadyLiftCPerKw, sunWarms } from "./forecast.ts";
+import { heaterCPerKwh, heaterOffChangeCPerH, holdingPowerKw, hourlyConnectedHeaterWarming, hourlyGivenWarming, hourlySunWarming, restTemperature, returnHalfLifeH, roomRestAtDoor, steadyLiftCPerKw, sunWarms } from "./forecast.ts";
 import { doorCandidates, doorPlanShare, roomDoors, type DoorSplit, type RoomDoor } from "./door.ts";
+import { chooseConnectedHeaters, withConnectedHeating, type ConnectedHeaterNote } from "./connected-heaters.ts";
 import { SUN_WALLS, type SunWall } from "./sun.ts";
 import { heldOutRoomRestCheck, type RoomRestCheck } from "./evidence.ts";
 import type { ThermometerChange } from "./thermometers.ts";
@@ -80,6 +81,10 @@ export interface RoomRestView {
    * Absent when the room or all its connected rooms have no humidity. Every other figure of the view is the
    * model with each used door as it is now (`open_now`). */
   doors?: RoomRestDoorView[];
+  /** Each connected room's heater that was looked at as an input to this room, and whether the model uses it.
+   * Absent when no connected room has a heater that has run. Every figure of the view is the model with
+   * the ones it uses. Planning does not read that model: it plans the room without them. */
+  connected_heaters?: RoomRestConnectedHeaterView[];
   /** True when the room's stored humidity could not be read: the room is then modelled as one with no humidity sensor. */
   humidity_unread?: boolean;
   /** How current the stored history behind this view is; absent when the view was built from rows directly. */
@@ -87,6 +92,13 @@ export interface RoomRestView {
   /** Each exchange of the room's thermometer in the history, oldest first, and the
    * shift applied to earlier readings for it; absent when there was none. */
   thermometers?: { at: string; offset_c: number | null; settling_hours?: number }[];
+}
+
+/** What the Model tab says about one connected room's heater as an input to the room. */
+export interface RoomRestConnectedHeaterView extends ConnectedHeaterNote {
+  /** What it gives the room: °C per hour while it runs (a heat pump), or °C per kWh it uses. Present when used. */
+  c_per_h_running?: number;
+  c_per_kwh?: number;
 }
 
 /** What the Model tab says about the door between the room and one connected room. */
@@ -202,6 +214,12 @@ export interface RoomRestFit {
   /** The model with each used door's exchange in two figures; null when no door is used. `model` is always
    * the model without doors, which is what a plan falls back to when a door's humidity is missing. */
   door_model: RoomRestModel | null;
+  /** Every connected room's heater that was looked at as an input, and what was decided about it. */
+  connected_heaters: ConnectedHeaterNote[];
+  /** The model given the connected heaters that earned their place, with the doors in use; null when
+   * none did. It is what the Model tab shows. Planning does not read it: `model` and `door_model`
+   * are exactly what they are without it. */
+  connected_model: RoomRestModel | null;
 }
 
 /**
@@ -231,6 +249,20 @@ function chooseDoors(series: HourlyRoomSeries, options: RoomRestOptions): Pick<R
     : { ...none, door_notes: notes.map(note => note.used ? { peer: note.peer, used: false, reason: "too_little" as const } : note) };
 }
 
+/**
+ * Which connected rooms' heaters the room's model is given, and the model with them
+ * (connected-heaters.ts). Their electricity is in the history only when it was read beside it,
+ * which the Model tab's view does; without it nothing is tried and nothing changes.
+ */
+function chooseConnected(series: HourlyRoomSeries, options: RoomRestOptions, model: RoomRestModel, doors: readonly RoomDoor[]): Pick<RoomRestFit, "connected_heaters" | "connected_model"> {
+  const lagH = model.heater?.lag_h ?? 0, { inputs, notes } = chooseConnectedHeaters(series, options, lagH);
+  if (!inputs.length) return { connected_heaters: notes, connected_model: null };
+  const fitted = fitRoomRest(series, { ...options, lags_h: [lagH], connected_heaters: inputs,
+    doors: doors.length ? doors.map(door => ({ peer: door.peer, state: door.state, open_share: door.split.open_share })) : null });
+  return fitted?.connected_heaters?.length ? { connected_heaters: notes, connected_model: fitted }
+    : { connected_heaters: notes.map(note => note.used ? { peer: note.peer, heat_pump: note.heat_pump, used: false, reason: "too_little" as const } : note), connected_model: null };
+}
+
 /** The newest hour in which a door's state is known, and that state; null when it never is. */
 export function doorLastSeen(door: RoomDoor): { at: number; open: boolean } | null {
   for (let t = door.state.length - 1; t >= 0; t--) if (!Number.isNaN(door.state[t])) return { at: t, open: door.state[t] === 1 };
@@ -242,10 +274,12 @@ export function fitRoomRestHistory(recorded: HourlyRoomSeries, options: RoomRest
   const directed = options.default_heating === false ? { series: recorded, assumed: 0 } : withDefaultHeatingDirection(recorded, options.location?.latitude);
   const { series: measured, removed } = withoutUnmovingReadings(directed.series, options.unmoving_hours ?? UNMOVING_HOURS);
   // The shares shown are of measured readings; the model also uses short bridged gaps.
-  const present = peerShares(measured), all = bridgePeerGaps(measured);
+  const present = peerShares(measured), all = withConnectedHeating(bridgePeerGaps(measured), options.location?.latitude);
   const { peers } = choosePeers(all, options), series = selectPeers(all, peers);
   const model = fitRoomRest(series, options);
-  return { series, all, peers, present, unmoving: removed, assumed_heating: directed.assumed, model, ...(model ? chooseDoors(series, options) : { doors: [], door_notes: [], door_model: null }) };
+  const doors = model ? chooseDoors(series, options) : { doors: [], door_notes: [], door_model: null };
+  return { series, all, peers, present, unmoving: removed, assumed_heating: directed.assumed, model, ...doors,
+    ...(model ? chooseConnected(series, options, model, doors.doors) : { connected_heaters: [], connected_model: null }) };
 }
 
 export const roomRestViewFromSeries = (recorded: HourlyRoomSeries, options: RoomRestViewOptions = {}): RoomRestView =>
@@ -255,9 +289,12 @@ export function roomRestViewFromFit(fit: RoomRestFit, options: RoomRestViewOptio
   const { series, all, peers } = fit, count = series.room_c.length;
   // Every figure below is the model with each used door as it is now; without doors it is the model itself.
   const seen = fit.doors.map(door => ({ door, last: doorLastSeen(door) }));
-  const model = fit.door_model ? roomRestAtDoor(fit.door_model, Object.fromEntries(seen.map(({ door, last }) => [door.peer, last ? Number(last.open) : null]))) : fit.model;
+  // With connected heaters in use it is the model given them, which carries the doors in use as well.
+  const fitted = fit.connected_model ?? fit.door_model;
+  const model = fitted ? roomRestAtDoor(fitted, Object.fromEntries(seen.map(({ door, last }) => [door.peer, last ? Number(last.open) : null]))) : fit.model;
+  const connected = (fit.connected_model?.connected_heaters ?? []).map(({ peer, form }) => ({ peer, form }));
   const doorViews: RoomRestDoorView[] = fit.door_notes.map(note => {
-    const known = seen.find(entry => entry.door.peer === note.peer), rates = fit.door_model?.doors?.find(entry => entry.peer === note.peer);
+    const known = seen.find(entry => entry.door.peer === note.peer), rates = (fit.connected_model?.doors ?? fit.door_model?.doors)?.find(entry => entry.peer === note.peer);
     if (!note.used || !known || !rates) return { peer: note.peer, used: false, reason: note.reason ?? "too_little" };
     const split: DoorSplit = known.door.split, last = known.last;
     return { peer: note.peer, used: true, open_now: last ? last.open : null, open_share: round(split.open_share, 2),
@@ -273,12 +310,18 @@ export function roomRestViewFromFit(fit: RoomRestFit, options: RoomRestViewOptio
     omitted_peers: all.peers.filter(key => !peers.includes(key)),
     peer_coverage: coverage.map(peer => ({ key: peer.key, share: round(peer.share, 2) })), model: null, numbers: null, now: null, check: null,
     ...(doorViews.length ? { doors: doorViews } : {}),
+    ...(fit.connected_heaters.length ? { connected_heaters: fit.connected_heaters.map((note): RoomRestConnectedHeaterView => {
+      const rate = note.used ? fit.connected_model?.connected_heaters?.find(entry => entry.peer === note.peer) : undefined;
+      return { ...note, ...(rate?.form === "runs" ? { c_per_h_running: round(rate.c_per_h_running ?? 0, 2) } : rate ? { c_per_kwh: round(rate.c_per_kwh ?? 0, 2) } : {}) };
+    }) } : {}),
     ...(options.thermometers?.length ? { thermometers: options.thermometers.map(change => ({ at: at(change.hour), offset_c: change.offset_c,
       ...(change.settling_hours ? { settling_hours: change.settling_hours } : {}) })) } : {}) };
   if (!model) return view;
   const lift = steadyLiftCPerKw(model), sunny = sunWarms(model), sun = hourlySunWarming(series, model, options.location);
-  // What the room is given whatever its own temperature: the sun, and surroundings that follow the last day outdoors.
-  const given = hourlyGivenWarming(series, model, options.location);
+  // What the room is given whatever its own temperature: the sun, surroundings that follow the last day outdoors,
+  // and the connected heaters the model uses. A connected room's history can be a day behind this room's, so
+  // for the newest hour a connected heater is taken as it was when last known.
+  const given = hourlyGivenWarming(series, model, options.location, true);
   const wall = model.sun ? SUN_WALLS.reduce((best, key) => model.sun![key] > model.sun![best] ? key : best) : null;
   const line = model.heater?.outdoor;
   view.model = model;
@@ -292,10 +335,16 @@ export function roomRestViewFromFit(fit: RoomRestFit, options: RoomRestViewOptio
   while (last >= 0 && !(complete(last) && !Number.isNaN(given[last]))) last--;
   if (last >= 0) {
     const room = series.room_c[last], outdoor = series.outdoor_c[last], peerC = series.peer_c.map(values => values[last]);
-    // A day's electricity depends on the day's sun, not on this hour's.
-    let daySun = 0, sunHours = 0;
-    for (let t = Math.max(0, last - 23); t <= last; t++) if (!Number.isNaN(sun[t])) { daySun += sun[t]; sunHours++; }
-    const hold = holdingPowerKw(model, room, outdoor, peerC, (sunHours ? daySun / sunHours : 0) + given[last] - sun[last]);
+    // A day's electricity depends on the day's sun, not on this hour's; and likewise on how much of
+    // the day the connected heaters ran, not on whether one is running in this hour.
+    let daySun = 0, sunHours = 0, dayHeaters = 0, heaterHours = 0;
+    const heaters = hourlyConnectedHeaterWarming(series, model, true), heatersAt = (t: number) => heaters.reduce((sum, values) => sum + values[t], 0);
+    for (let t = Math.max(0, last - 23); t <= last; t++) {
+      if (!Number.isNaN(sun[t])) { daySun += sun[t]; sunHours++; }
+      if (heaters.length && !Number.isNaN(heatersAt(t))) { dayHeaters += heatersAt(t); heaterHours++; }
+    }
+    const hold = holdingPowerKw(model, room, outdoor, peerC, (sunHours ? daySun / sunHours : 0) + given[last] - sun[last] +
+      (heaters.length ? (heaterHours ? dayHeaters / heaterHours : 0) - heatersAt(last) : 0));
     view.now = { at: at(series.start_hour + last), room_c: round(room, 2), outdoor_c: round(outdoor, 2), peer_c: peerC.map(value => round(value, 2)),
       sun_c_per_h: model.sun ? round(sun[last]) : null,
       rest_c: optional(restTemperature(model, outdoor, peerC, given[last]), 2), heater_off_change_c_per_h: round(heaterOffChangeCPerH(model, room, outdoor, peerC, given[last])),
@@ -303,7 +352,7 @@ export function roomRestViewFromFit(fit: RoomRestFit, options: RoomRestViewOptio
   }
   // What the tab shows forecasts each connected room as a plan does. The choices above (which
   // connected rooms and doors the model uses) are still made with them as measured.
-  const check = heldOutRoomRestCheck(series, options, 14, fit.doors.map(door => door.peer), "forecast");
+  const check = heldOutRoomRestCheck(series, connected.length ? { ...options, connected_heaters: connected } : options, 14, fit.doors.map(door => door.peer), "forecast");
   const series2 = (values: (number | null)[]) => values.map(value => optional(value, 2));
   view.check = check && { ...check, forecast_error_c: optional(check.forecast_error_c, 2), forecast_match: optional(check.forecast_match, 2),
     unchanged_error_c: optional(check.unchanged_error_c, 2), metered_kwh: optional(check.metered_kwh, 1), model_kwh: optional(check.model_kwh, 1),

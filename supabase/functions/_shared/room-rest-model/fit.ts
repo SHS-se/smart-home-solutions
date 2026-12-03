@@ -6,6 +6,9 @@
  *   dT/dt = constant + outdoor·(T_out − T) + Σ peer_j·(T_j − T)
  *           + unobserved·(REFERENCE − T) + surroundings·T_day + sun·G + heater·S
  *
+ * A connected room's heater can be one more input, heaters_j·H_j: what it gives this room
+ * directly, which the two rooms' thermometers do not show (connected-heaters.ts).
+ *
  * For a heat pump the heater's warming per kWh also follows the outdoor
  * temperature, heater = a + b·(T_out − T_cold), because its heat per kWh falls
  * in the cold (docs/energy-optimisation/room-heat-pump-model.md).
@@ -91,7 +94,25 @@ export interface RoomRestOptions {
    * unknown) and the share of hours it is open (door.ts). Absent or empty fits the model as it
    * was before doors: one exchange figure per connection. */
   doors?: readonly { peer: string; state: Float64Array; open_share: number }[] | null;
+  /** Connected rooms' heaters given to the fit as inputs, each read from the series' `peer_heater_kw`.
+   * One that names no connected room of the series, or one with no electricity there, is left out.
+   * Absent or empty fits the model as it was before them. */
+  connected_heaters?: readonly ConnectedHeaterInput[] | null;
 }
+
+/**
+ * A connected room's heater as an input to this room. "runs": it warms this room while it runs,
+ * the same whatever it draws, which is how a heat pump's blown air behaves. "kwh": it warms this
+ * room in proportion to its electricity, which is heat for any other heater.
+ */
+export interface ConnectedHeaterInput { peer: string; form: "runs" | "kwh" }
+/** What the fit found for one: °C per hour while it runs, or °C per kWh. */
+export interface ConnectedHeaterRate extends ConnectedHeaterInput { c_per_h_running?: number; c_per_kwh?: number }
+
+/** A connected heater's input in one hour: 1 while it runs and 0 while it does not ("runs"), or its
+ * mean kW ("kwh"). NaN when its electricity is not known: an unknown hour is not an hour off. */
+export const connectedHeaterAt = (kw: Float64Array, form: ConnectedHeaterInput["form"], t: number): number =>
+  Number.isNaN(kw[t]) ? NaN : form === "runs" ? (kw[t] > HEATED_KW ? 1 : 0) : kw[t];
 
 /** A connection whose exchange depends on its door: the two figures that replace its one. */
 export interface RoomRestDoorRates { peer: string; open_per_h: number; shut_per_h: number }
@@ -146,6 +167,9 @@ export interface RoomRestModel {
    * known, and `return_per_h` is made with it; `roomRestAtDoor` (forecast.ts) gives the model for
    * a known door. Absent in a model fitted without doors. */
   doors?: RoomRestDoorRates[];
+  /** What each connected heater given to the fit gives this room. Absent in a model fitted without any:
+   * such a model is all that planning reads. */
+  connected_heaters?: ConnectedHeaterRate[];
   /** Sum of the exchange rates: the fraction of the gap to rest closed per hour. */
   return_per_h: number;
   heater: RoomRestHeater | null;
@@ -214,11 +238,13 @@ export function heatedOutdoorRange(series: HourlyRoomSeries): { from_c: number; 
 /** One equation per pair of adjacent hours, written at their midpoint so
  * thermometer noise does not bias the return rate. */
 function buildSteps(series: HourlyRoomSeries, delayed: Float64Array | null, allowed: Float64Array | null, walls: readonly Float64Array[] | null, fixedSink = true, day: Float64Array | null = null,
-  range: { from_c: number; to_c: number } | null = null, doors: readonly ({ state: Float64Array } | null)[] | null = null): Steps {
+  range: { from_c: number; to_c: number } | null = null, doors: readonly ({ state: Float64Array } | null)[] | null = null,
+  heaters: readonly { kw: Float64Array; form: ConnectedHeaterInput["form"] }[] = []): Steps {
   // Columns: constant, outdoor, connected rooms, fixed place, walls, heater, the heater by outdoor
-  // temperature (a heat pump only), and last the day's mean outdoor temperature. A connected room
-  // whose exchange depends on its door has three columns: door open, door shut, door not known.
-  const count = series.room_c.length, peers = series.peer_c.length, peerColumns = peers + 2 * (doors?.filter(Boolean).length ?? 0), p = 3 + peerColumns + (walls ? walls.length : 0) + (delayed ? 1 : 0) + (delayed && range ? 1 : 0) + (day ? 1 : 0);
+  // temperature (a heat pump only), the day's mean outdoor temperature, and last one for each connected
+  // heater given as an input. A connected room whose exchange depends on its door has three columns:
+  // door open, door shut, door not known.
+  const count = series.room_c.length, peers = series.peer_c.length, peerColumns = peers + 2 * (doors?.filter(Boolean).length ?? 0), p = 3 + peerColumns + (walls ? walls.length : 0) + (delayed ? 1 : 0) + (delayed && range ? 1 : 0) + (day ? 1 : 0) + heaters.length;
   const x: number[] = [], y: number[] = [], at: number[] = [];
   for (let t = 0; t + 1 < count; t++) {
     const a = series.room_c[t], b = series.room_c[t + 1];
@@ -229,6 +255,8 @@ function buildSteps(series: HourlyRoomSeries, delayed: Float64Array | null, allo
     // An hour whose last day outdoors is unknown is left out, as one of unknown irradiance is.
     const slow = day ? (day[t] + day[t + 1]) / 2 : 0;
     if (Number.isNaN(a + b + outdoor + heat + sun + slow) || (allowed && Number.isNaN(allowed[t] + allowed[t + 1]))) continue;
+    // An hour in which a connected heater's electricity is not known is left out, as one of the room's own would be.
+    if (heaters.some(heater => Number.isNaN(heater.kw[t] + heater.kw[t + 1]))) continue;
     const mid = (a + b) / 2, from = x.length;
     x.push(1, outdoor - mid);
     let complete = true;
@@ -247,6 +275,7 @@ function buildSteps(series: HourlyRoomSeries, delayed: Float64Array | null, allo
     if (delayed) x.push(heat);
     if (delayed && range) x.push(heat * (Math.min(range.to_c, Math.max(range.from_c, outdoor)) - range.from_c));
     if (day) x.push(slow);
+    for (const heater of heaters) x.push((connectedHeaterAt(heater.kw, heater.form, t) + connectedHeaterAt(heater.kw, heater.form, t + 1)) / 2);
     y.push(b - a);
     at.push(t);
   }
@@ -386,6 +415,11 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
   const outdoorPrior: Prior | null = range && rated ? { column: column + 1, value: 0,
     information: (options.default_outdoor_weight_h ?? DEFAULT_OUTDOOR_WEIGHT_H) * rated * rated * (range.to_c - range.from_c) ** 2 } : null;
 
+  // Connected rooms' heaters given as inputs, with their electricity from the series.
+  const heaters = (options.connected_heaters ?? []).flatMap(input => {
+    const values = series.peer_heater_kw?.[series.peers.indexOf(input.peer)];
+    return values ? [{ peer: input.peer, form: input.form, kw: values }] : [];
+  });
   // Recent behaviour counts for more; old hours still pin down what recent ones cannot.
   const halfLife = options.recency_half_life_days, newest = kw.length - 1;
   const recency = (steps: Steps): Float64Array | null => halfLife && halfLife > 0
@@ -395,7 +429,7 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
     // Every candidate is judged on the same heater-influenced hours.
     const ordered = [...lags].sort((a, b) => a - b), allowed = delayedHeaterKw(kw, ordered[ordered.length - 1]);
     const heatedError = (candidate: number): number => {
-      const candidateSteps = buildSteps(series, delayedHeaterKw(kw, candidate), allowed, walls, fixedSink, day, range, doors);
+      const candidateSteps = buildSteps(series, delayedHeaterKw(kw, candidate), allowed, walls, fixedSink, day, range, doors, heaters);
       const solved = solveSteps(candidateSteps, prior, recency(candidateSteps), outdoorPrior);
       let error = 0, influenced = 0;
       for (let i = 0; i < solved.steps.n; i++) {
@@ -422,12 +456,12 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
     }
   }
 
-  const finalSteps = buildSteps(series, rated ? delayedHeaterKw(kw, lag) : null, null, walls, fixedSink, day, range, doors), finalBase = recency(finalSteps);
+  const finalSteps = buildSteps(series, rated ? delayedHeaterKw(kw, lag) : null, null, walls, fixedSink, day, range, doors, heaters), finalBase = recency(finalSteps);
   const solved = solveSteps(finalSteps, prior, finalBase, outdoorPrior);
   const { steps, theta, weight, residual, A } = solved, { n, p } = steps;
   if (n < p + 2) return null;
   let weights = 0, squares = 0, meanY = 0, downweighted = 0, information = 0, sunlight = 0, surroundings = 0;
-  const dayColumn = day ? p - 1 : -1;
+  const dayColumn = day ? p - 1 - heaters.length : -1;
   for (let i = 0; i < n; i++) {
     weights += weight[i];
     if (day) surroundings += weight[i] * theta[dayColumn] * steps.x[i * p + dayColumn];
@@ -471,6 +505,8 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
     outdoor_per_h: theta[1],
     peers_per_h: peerRates,
     ...(doorRates.length ? { doors: doorRates } : {}),
+    ...(heaters.length ? { connected_heaters: heaters.map((heater, k): ConnectedHeaterRate => ({ peer: heater.peer, form: heater.form,
+      ...(heater.form === "runs" ? { c_per_h_running: theta[p - heaters.length + k] } : { c_per_kwh: theta[p - heaters.length + k] }) })) } : {}),
     unobserved_per_h: unobserved,
     outdoor_day_per_h: day ? theta[dayColumn] : 0,
     outdoor_day_mean_c_per_h: day ? surroundings / weights : 0,

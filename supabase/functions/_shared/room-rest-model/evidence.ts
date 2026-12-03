@@ -7,7 +7,7 @@
  */
 import { sliceHourly, type HourlyRoomSeries } from "./hourly.ts";
 import { delayedHeaterKw, fitRoomRest, HEATED_KW, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
-import { heaterCPerKwh, heaterOffChangeCPerH, hourlyGivenWarming, hourlySunWarming, restTemperature, roomRestAtDoor, stepRoomRest, steadyLiftCPerKw } from "./forecast.ts";
+import { heaterCPerKwh, heaterOffChangeCPerH, hourlyConnectedHeaterWarming, hourlyGivenWarming, hourlySunWarming, restTemperature, roomRestAtDoor, stepRoomRest, steadyLiftCPerKw } from "./forecast.ts";
 import { doorStepShare, roomDoors } from "./door.ts";
 import { stepRoomRestBreakdown, type RoomRestDayBreakdown } from "./breakdown.ts";
 import { connectedRoomReference, forecastConnectedRoom } from "./connected.ts";
@@ -280,6 +280,15 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
   const sun = hourlyGivenWarming(series, model, options.location);
   const solar = hourlySunWarming(series, model, options.location);
   const between = (t: number) => betweenHours(series, sun, t), complete = (t: number) => completeAt(series, sun, t);
+  // What each connected heater the model uses gives the room, credited to its room's own bar. It is
+  // part of `sun` above, the warming the room is given, so a forecast ends where its electricity is unknown.
+  const heaterWarming = hourlyConnectedHeaterWarming(series, model), heaterPeer = (model.connected_heaters ?? []).map(rate => model.peers.indexOf(rate.peer));
+  const connectedHeat = (t: number): number[] => {
+    if (!heaterWarming.length) return [];
+    const out = model.peers.map(() => 0);
+    heaterWarming.forEach((values, k) => { if (heaterPeer[k] >= 0) out[heaterPeer[k]] += (values[t] + values[t + 1]) / 2; });
+    return out;
+  };
   // What a forecast is given of the connected rooms: their measured temperatures, or their forecasts.
   const given = connected === "forecast" ? { ...series, peer_c: forecastConnectedRooms(series, split) } : series;
   const surroundings = (t: number) => surroundingsAt(given, sun, t);
@@ -294,7 +303,7 @@ export function heldOutRoomRestCheck(series: HourlyRoomSeries, options: RoomRest
       for (let t = from; t + 1 < from + 24; t++) {
         // A forecast ends at the first hour whose surroundings or electricity are unknown.
         if (!surroundings(t + 1) || Number.isNaN(kw[t] + kw[t + 1])) break;
-        const step = stepRoomRestBreakdown(during(t), state, { ...betweenHours(given, sun, t), heater_kw: (kw[t] + kw[t + 1]) / 2 }, (solar[t] + solar[t + 1]) / 2, 1);
+        const step = stepRoomRestBreakdown(during(t), state, { ...betweenHours(given, sun, t), heater_kw: (kw[t] + kw[t + 1]) / 2 }, (solar[t] + solar[t + 1]) / 2, 1, connectedHeat(t));
         state = step.state;
         balance.hours++;
         balance.heater_c += step.contributions.heater_c;

@@ -42,7 +42,9 @@ export async function readRoomRestView(
     sync = { reduced_days: 0, pending_days: 0, failed: true, step: failure instanceof RoomRestSyncError ? failure.step : "read" };
   }
   if (request === "rest-sync") return { sync };
-  const { series, thermometers, humidity_unread: humidityUnread } = await readRoomRestHistory(service, homeId, roomKey, peers);
+  // Only the view reads the connected rooms' heaters: it tries them as inputs to the room. The export
+  // and the fit stored for planning are the room's own history, as before.
+  const { series, thermometers, humidity_unread: humidityUnread } = await readRoomRestHistory(service, homeId, roomKey, peers, { connected_heaters: request === "rest" });
   // The hourly history itself, for the owner's own analysis of the same data.
   if (request === "rest-hours") return { hours: roomRestHoursFromSeries(series, thermometers), sync };
   // The sun's position needs the home's coordinates. Only the stored ones are
