@@ -370,9 +370,11 @@ function prepareEmpiricalRoom(snapshot: OptimisationSnapshot, zone: Zone, retain
       }
       const heater = roomHeater(m);
       const heating = heater ? roomHeaterState(heater, locked) : undefined;
-      const command: DeviceCommand = heating === undefined
-        ? { type: "unavailable", reason: "Room heating state cannot support a new interval schedule; existing settings are retained" }
-        : roomHeaterCommand(heater!, heating);
+      const command: DeviceCommand = heater && snapshot.room_targets?.slots[i]?.[zone.key]
+        ? roomHeaterCommand(heater, heating ?? false)
+        : heating === undefined
+          ? { type: "unavailable", reason: "Room heating state cannot support a new interval schedule; existing settings are retained" }
+          : roomHeaterCommand(heater!, heating);
       result.commands[m.key].push(command);
       const watts = heating === undefined ? Math.max(0, m.forecast_w_by_slot[i])
         : heating ? roomHeaterDraw(heater!, snapshot.outdoor_temperature_c?.[i] ?? 0)?.watts ?? heater!.power.on_w : 0;

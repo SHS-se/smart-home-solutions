@@ -1723,6 +1723,15 @@
               "$ref": "#/components/schemas/MeasurementIssueV1"
             },
             "description": "Devices this plan leaves out because a reading could not be real or read, and why. Present from marginal-value-planner-v43; absent on earlier plans."
+          },
+          "room_members": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
           }
         },
         "additionalProperties": true
@@ -1915,6 +1924,12 @@
         "properties": {
           "decision": {
             "$ref": "#/components/schemas/QuarterDecisionV1"
+          },
+          "room_targets": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/RoomTarget"
+            }
           }
         },
         "additionalProperties": true
@@ -4907,6 +4922,27 @@
           "revision": {
             "type": "integer",
             "minimum": 1
+          }
+        }
+      },
+      "RoomTarget": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "mode",
+          "target_c"
+        ],
+        "properties": {
+          "mode": {
+            "type": "string",
+            "enum": [
+              "off",
+              "low-temp",
+              "high-temp"
+            ]
+          },
+          "target_c": {
+            "type": "number"
           }
         }
       }

@@ -106,6 +106,8 @@ Deno.test("capture reads current temperatures, routines and the last day, and fi
   // No model reads a connected room here, so nothing is read about one.
   assertEquals(calls.sort(), ["energy_optimisation_comfort_schedules", "get_energy_latest_room_temperatures", "get_energy_room_planning_history"]);
   assertEquals(result.thermal_zones!.map(room => room.key), keys);
+  assertEquals(Object.keys(result.room_targets!.members), keys);
+  assertEquals(result.room_targets!.slots[0][keys[0]], {mode:'high-temp', target_c:21});
   assert(result.thermal_zones!.every(room => Number.isFinite(room.start_temperature_c)));
   assert(result.thermal_zones!.filter(room => room.model).every(room => room.temperature_observation?.mean_c === 19));
   assertEquals(result.thermal_zones!.every(room => room.target_c.every(value => value === 21)), true);
@@ -641,4 +643,41 @@ Deno.test("room capture resolves missing weather from observed history without a
   ]);
   assertEquals(coldFuture.thermal_zones!.map(room => room.start_temperature_c),
     knownNow.thermal_zones!.map(room => room.start_temperature_c), "future cold cannot change the reconstructed current state");
+});
+
+Deno.test('configured targets survive model-free summer capture, full publication and sliced retained quarters', async () => {
+  const { snapshot, mappings } = syntheticCapture();
+  const shift = Date.parse('2026-07-04T00:00:00Z') - Date.parse(snapshot.slots[0].start);
+  snapshot.slots = snapshot.slots.map(slot => ({...slot, start:new Date(Date.parse(slot.start)+shift).toISOString()}));
+  snapshot.captured_at = snapshot.slots[0].start;
+  for (const demand of Object.values(snapshot.operating_scope?.external_demands ?? {})) {
+    if (demand.recent_observation) {
+      demand.recent_observation.start = new Date(Date.parse(demand.recent_observation.start)+shift).toISOString();
+      demand.recent_observation.end = new Date(Date.parse(demand.recent_observation.end)+shift).toISOString();
+    }
+  }
+  const prepared = prepareRoomModels(snapshot, mappings, null, capture([]));
+  assertEquals(prepared.rooms.length, mappings.length, 'summer and missing models cannot erase configured rooms');
+  const keys = prepared.rooms.map(room=>room.key);
+  const db = database({get_energy_latest_room_temperatures:()=>latest(keys,snapshot.captured_at,26),
+    energy_optimisation_comfort_schedules:()=>routine(keys), get_energy_room_planning_history:()=>[]});
+  const captured = await captureRoomPlanningState(db,'synthetic-customer','synthetic-home',prepared.snapshot,prepared.rooms,prepared.rest);
+  const {generateRulesPlan,prepareRulesPlanningInput} = await import('./rules-planner.ts');
+  const {resolveRulePolicy} = await import('./planner-wasm/rule-policy.ts');
+  const input = (now:string) => ({snapshot:captured,now,price_archive:[],resolved_price_outlook:{
+    shaped:true,observed_days:1,effective_days:1,level_sek_per_kwh:1.5,
+    shadow_import_sek_per_kwh:captured.slots.map(()=>1.5)}});
+  const first = generateRulesPlan(prepareRulesPlanningInput(input(captured.captured_at),null,resolveRulePolicy())).plan;
+  assertEquals(first.room_members, captured.room_targets!.members);
+  const published = first.plans.priority.slots;
+  for (const slot of published) {
+    assertEquals(slot.room_targets![keys[0]], {mode:'high-temp',target_c:21});
+    assertEquals(slot.device_commands![prepared.rooms[0].device_keys[0]], {type:'heating_schedule',heating:false});
+  }
+  captured.captured_at = captured.slots[1].start;
+  const later = generateRulesPlan(prepareRulesPlanningInput(input(captured.slots[1].start),
+    {plan_id:first.plan_id,slots:published},resolveRulePolicy())).plan;
+  assertEquals(later.plans.priority.slots[0].start,captured.slots[1].start);
+  assertEquals(later.plans.priority.slots[0].room_targets, captured.room_targets!.slots[1]);
+  assertEquals(later.room_members,first.room_members);
 });

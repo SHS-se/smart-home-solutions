@@ -1,4 +1,5 @@
 import type { ConnectedRoomPlanningNode } from "./planner/models/room/network.ts";
+import { compileRoomTargets } from "./room-targets.ts";
 import { roomOutdoorSeries } from "./room-outdoor.ts";
 import { connectedRoomForecastIdentity } from "./room-network-contract.ts";
 import { connectedRoomHeaterSupported, roomResponseEvidenceLimited } from "./planner/room-response.ts";
@@ -91,7 +92,7 @@ export function prepareRoomModels(
   stored: RoomRestCapture = EMPTY_ROOM_REST_CAPTURE,
 ): PreparedThermalPlanning {
   // Both the response network and its durable evidence work are server-owned.
-  const {room_network:_suppliedNetwork,room_network_capture:_suppliedCapture,...inventory}=snapshot;
+  const {room_network:_suppliedNetwork,room_network_capture:_suppliedCapture,room_targets:_suppliedTargets,...inventory}=snapshot;
   snapshot=inventory;
   const storedByKey = new Map(
     storedDevices.map((device) => [device.key, device]),
@@ -164,26 +165,6 @@ export function prepareRoomModels(
     starts,
     snapshot.timezone,
   );
-  if (summerLockout.every(Boolean)) {
-    const lockedKeys = new Set(roomModels.map((model) => model.key));
-    return {
-      snapshot: {
-        ...snapshot,
-        device_models: snapshot.device_models.map((model) => ({
-          ...model,
-          forecast_method: lockedKeys.has(model.key)
-            ? "seasonal_heating_lockout_v1"
-            : model.forecast_method ?? "empirical_recent_history",
-          forecast_w_by_slot: lockedKeys.has(model.key)
-            ? starts.map(() => 0)
-            : model.forecast_w_by_slot,
-        })),
-        thermal_zones: [],
-      },
-      rooms: [],
-      rest: { names: {}, location: null },
-    };
-  }
 
   const classified = classifyOutdoorSeries(
     snapshot.outdoor_temperature_c,
@@ -331,6 +312,7 @@ export async function captureRoomPlanningState(
     off_temperature_c: Number(row.off_temperature_c), low_temperature_c: Number(row.low_temperature_c),
     high_temperature_c: Number(row.high_temperature_c),
   }]));
+  snapshot = { ...snapshot, room_targets: compileRoomTargets(snapshot.slots.map(slot => slot.start), snapshot.timezone, rooms, schedules) };
   let history = (recentResult.data ?? []) as RoomPlanningHistory[];
   // A stale thermometer is still evidence. Extend only when its observation is
   // outside the normal read; age never disqualifies a room or means idle time.

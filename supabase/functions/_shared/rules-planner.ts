@@ -98,6 +98,7 @@ function alignedSnapshot(original: OptimisationSnapshot, effective: number): { s
   return { offset, snapshot: {
     ...original,
     slots: original.slots.slice(offset),
+    ...(original.room_targets ? {room_targets: {...original.room_targets, slots: original.room_targets.slots.slice(offset)}} : {}),
     outdoor_temperature_c: original.outdoor_temperature_c?.slice(offset),
     solar_irradiance_w_per_m2: original.solar_irradiance_w_per_m2?.slice(offset),
     house_temperature_c: original.house_temperature_c?.slice(offset),
@@ -572,6 +573,7 @@ function scenario(input: PreparedRulesInput, commands: NativeCommand[], quarters
       boiler_permitted: retainedBoiler?.boiler_permitted ?? input.boiler_permitted[i],
       ...(input.boiler_services.length || input.continuity.boiler_evidence_missing ? { boiler_battery_allowed: input.boiler_battery_allowed[i] } : {}),
       ev_w: q.ev_w + retainedPower("ev"), room_heating_w: Object.fromEntries(Object.entries(input.rooms.room_power).map(([key, values]) => [key, values[i]])), device_loads_w: loads, device_commands: commandMap(input, command, i),
+      ...(snapshot.room_targets ? {room_targets: snapshot.room_targets.slots[i]} : {}),
       ev_target_current_a: retainedEv?.ev_target_current_a ?? command.ev_amps, ev_min_current_a: retainedEv?.ev_min_current_a ?? locked?.ev_min_current_a ?? 0, ev_max_current_a: retainedEv?.ev_max_current_a ?? locked?.ev_max_current_a ?? (f.ev_available ? p.charger?.max_current_a ?? 0 : 0),
       ev_soc: p.car && q.ev_kwh !== null ? q.ev_kwh / p.car.capacity_kwh : null, ev_connected: !!snapshot.ev_battery?.connected,
       ...(p.car && f.ev_usage_kw !== undefined ? { ev_usage_estimate_kwh: f.ev_usage_kw * hours,
@@ -760,7 +762,7 @@ export function assembleRulesPlan(solved: SolvedRulesInput, trace?: PlanningTrac
       planned_temperature_c:input.rooms.temperature[z.key] as number[],unplanned_temperature_c:input.rooms.unplanned_temperature[z.key] as number[],
       ...(input.rooms.mean_temperature?.[z.key] ? {planned_mean_temperature_c:input.rooms.mean_temperature[z.key]} : {}),
       planned_power_w:input.rooms.room_power[z.key],unplanned_power_w:input.rooms.unplanned_power[z.key]}))} : undefined;
-  let plan: OptimisationPlan = { schema_version: snapshot.schema_version, mode: "live", capabilities: snapshot.capabilities,
+  let plan: OptimisationPlan = { ...(snapshot.room_targets ? {room_members: snapshot.room_targets.members} : {}), schema_version: snapshot.schema_version, mode: "live", capabilities: snapshot.capabilities,
     ...(input.continuity.ev_charger && input.continuity.ev.some(Boolean) ? { retained_ev_charger: input.continuity.ev_charger } : {}),
     ...(finite(input.continuity.pool_stop_temperature_c) ? { retained_pool_stop_temperature_c: input.continuity.pool_stop_temperature_c } : {}),
     model_version: RULES_MODEL_VERSION, decision_diagnostics_version: 2, plan_id: snapshot.snapshot_id, snapshot_id: snapshot.snapshot_id,

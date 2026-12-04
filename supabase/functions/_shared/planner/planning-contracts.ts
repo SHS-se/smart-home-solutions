@@ -19,6 +19,9 @@ import type { PoolDynamics } from "./pool-response.ts";
 import type { PoolOperatingDraw } from "./models/pool/electrical.ts";
 import type { ExecutionChange, ExecutionReplan } from "./execution-evidence.ts";
 
+export interface RoomTarget { mode: "off" | "low-temp" | "high-temp"; target_c: number }
+export interface RoomTargets { members: Record<string, string[]>; slots: Record<string, RoomTarget>[] }
+
 export type PlanKey = "baseline" | "priority" | "cost";
 export type WeatherPriceSource = "blend" | "ecmwf" | "gfs";
 
@@ -511,6 +514,7 @@ export interface OptimisationSnapshot {
   solar_irradiance_w_per_m2?: (number | null)[] | null;
   /** Injected and validated by the planning edge, never supplied by the app. */
   thermal_zones?: ThermalZonePlanningInput[];
+  room_targets?: RoomTargets;
 }
 
 export interface BatteryValueCurveDiagnostic {
@@ -584,6 +588,7 @@ export interface QuarterDecisionDiagnostic {
 }
 
 export interface PlannedSlot {
+  room_targets?: Record<string, RoomTarget>;
   /** Installation overhead already included in total load_w. */
   battery_idle_w?: number;
   /** Forecast charging assumes a future cable connection; telemetry stays truthful. */
@@ -720,6 +725,7 @@ export type BaselinePlan = GeneratedPlan | (Omit<GeneratedPlan, "summary"> & {
 });
 
 export interface OptimisationPlan {
+  room_members?: Record<string, string[]>;
   execution_availability?: ExecutionChange[];
   execution_replan?: { request_id: string; accepted_plan_id: string; changes: ExecutionChange[];
     released_intervals: Array<{owner: string; start: string; end: string}> };

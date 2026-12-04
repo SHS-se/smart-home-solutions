@@ -390,3 +390,14 @@ scheduling preference that never enters a cost. The Comfort + 0.5 °C ceiling
 that refuses a heating quarter does not apply to such a heat pump: at its own
 setting it settles where it settles. See
 [heat pump runs](room-heat-pump-model.md#heat-pump-runs-decided-4-december-2026-subject-to-change).
+
+### Room target floors — owner correction, 5 December 2026
+
+A whole-quarter Boolean room command is an economic heating request. Publish
+`room_members` and each slot's `room_targets` (configured mode and temperature)
+separately, from the current Comfort routine, including empirical/model-missing
+and summer paths. Retained economic commands do not retain stale comfort targets.
+The app maintains the configured off/frost, setback or comfort floor from current
+room observations even when the economic command is OFF. Economic ON can preheat
+above that floor. Explicit timed room overrides replace both until expiry/cancel.
+Native ambient-derived settings are actuator facts, never the displayed room target.
