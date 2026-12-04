@@ -19,7 +19,7 @@ import { summerHeatingLockoutForStarts } from "./comfort-schedule.ts";
 import { classifyOutdoorSeries } from "./outdoor-forecast.ts";
 import { mergePlanningWarnings, planningWarning } from "./planner/planning-warnings.ts";
 import { plannerRoomModel } from "./room-rest-model/forecast.ts";
-import { roomRestDoorPlan, roomRestPlanForcing, roomRestPlanWeather, type RoomHumidityNow, type StoredRoomDoor, type StoredRoomRest } from "./room-rest-model/planning.ts";
+import { roomRestConnectedPlan, roomRestDoorPlan, roomRestPlanForcing, roomRestPlanWeather, type RoomHumidityNow, type StoredRoomConnected, type StoredRoomDoor, type StoredRoomRest } from "./room-rest-model/planning.ts";
 import { EMPTY_ROOM_REST_CAPTURE, type RoomRestCapture } from "./room-rest-model/capture.ts";
 import type { RoomRestModel } from "./room-rest-model/fit.ts";
 import type { SunLocation } from "./room-rest-model/sun.ts";
@@ -36,7 +36,7 @@ const RECENT_HEAT_QUARTERS = 24 * 4;
 
 /** A room and, when it has one, the stored fit of its resting-temperature model. */
 type CapturedRoom = PreparedRoom & {
-  rest?: { model: RoomRestModel; peer_references: StoredRoomRest["peer_references"]; door?: StoredRoomDoor | null };
+  rest?: { model: RoomRestModel; peer_references: StoredRoomRest["peer_references"]; door?: StoredRoomDoor | null; connected?: StoredRoomConnected | null };
 };
 /** What the capture needs beside the rooms: connected rooms' names for notes, and where the home is for the sun. */
 export interface RoomRestContext { names: Record<string, string>; location: SunLocation | null;
@@ -246,7 +246,7 @@ export function prepareRoomModels(
       `${room.name} is planned on its measured electricity until its model is stored; its comfort instructions remain active.`)]);
     prepared.push({ key: room.key, name: room.name, device_keys: room.models.map(m => m.key),
       model: model ? plannerRoomModel(model).model : null, rated_power_w: ratedPowerW,
-      ...(model ? { rest: { model, peer_references: fit!.peer_references, door: fit!.door ?? null }, model_source: { kind: "general" as const, revision: fit!.fitted_at } } : {}),
+      ...(model ? { rest: { model, peer_references: fit!.peer_references, door: fit!.door ?? null, connected: fit!.connected ?? null }, model_source: { kind: "general" as const, revision: fit!.fitted_at } } : {}),
       maximum_power_w_by_slot: summerLockout.map((locked, i) => locked ? 0 : Math.max(baselineCapW, weather?.[i] ?? 0, startDraws?.[i] ?? 0)) });
   }
   return { snapshot, rooms: prepared, rest: { names: stored.names, location: stored.location, ...(stored.humidity ? { humidity: stored.humidity } : {}) } };
@@ -268,8 +268,8 @@ export async function captureRoomPlanningState(
   const quarters = recentQuarterStarts(recentEnd);
   const delayedRooms = rooms.filter(room => (room.model?.heat_lag_h ?? 0) > 0);
   const modelledRooms = rooms.filter(room => room.rest);
-  // A connected room is read only where a model gives it a share.
-  const connectedRooms = modelledRooms.filter(room => room.rest!.model.peers_per_h.some(share => share > 0));
+  // A connected room is read only where a model gives it a share: the room's model, or its model with connected rooms' heaters.
+  const connectedRooms = modelledRooms.filter(room => [room.rest!.model, room.rest!.connected?.model].some(model => model?.peers_per_h.some(share => share > 0)));
   const captured = Date.parse(snapshot.captured_at);
   const missingWeather = snapshot.slots.some((_, i) =>
     typeof snapshot.outdoor_temperature_c?.[i] !== "number" || !Number.isFinite(snapshot.outdoor_temperature_c[i]));
@@ -383,7 +383,7 @@ export async function captureRoomPlanningState(
   const forcedRooms = rooms.map(room => {
     if (!room.rest) return room;
     const now: Record<string, number> = {};
-    for (const key of room.rest.model.peers) {
+    for (const key of new Set([...room.rest.model.peers, ...(room.rest.connected?.model.peers ?? [])])) {
       // The connected room's own thermometer, as the model's history read it; else its room temperature.
       const reading = connectedReadings?.find(row => row.room_key === room.key && row.other_key === key)?.quarters.at(-1)?.[1];
       const value = typeof reading === "number" && Number.isFinite(reading) ? reading : temperature.get(key);
@@ -399,7 +399,16 @@ export async function captureRoomPlanningState(
         `${room.name}: the humidity that shows whether the door to ${peers} is open is missing.`,
         `${room.name} is planned as it was before humidity was used, with one figure for its exchange with ${peers}.`));
     }
-    const forcing = roomRestPlanForcing({ model: door.model, peer_references: room.rest.peer_references }, weather, now);
+    // A room whose model is given connected rooms' heaters is planned with each of them running as it
+    // usually does. Where that is not known for one, it is planned exactly as before they were used.
+    const connected = roomRestConnectedPlan(room.rest, door);
+    if (connected.unknown.length) {
+      const peers = connected.unknown.map(roomName).join(", ");
+      historyWarnings.push(planningWarning("room_connected_heater_unknown", room.key,
+        `${room.name}: how the heater in ${peers} usually runs is not known yet.`,
+        `${room.name} is planned as it was before connected rooms' heaters were used, without the warmth it gets from ${peers}.`));
+    }
+    const forcing = roomRestPlanForcing({ model: connected.model, peer_references: room.rest.peer_references, heaters: connected.heaters }, weather, now);
     if (forcing.unknown_peers.length) {
       const peers = forcing.unknown_peers.map(roomName).join(", ");
       historyWarnings.push(planningWarning("room_connected_unknown", room.key,
@@ -426,8 +435,9 @@ export async function captureRoomPlanningState(
     meanSun ||= forcing.mean_sun; meanSurroundings ||= forcing.mean_surroundings;
     if (forcing.boundary_c) boundaries.set(room.key, forcing.boundary_c);
     given.set(room.key, forcing.given_c_per_h);
-    // The planner's form of the model the forcing was made with: the door model at its figure for this plan.
-    return room.rest.door && !door.unknown.length ? { ...room, model: forcing.model, rest: { ...room.rest, model: door.model } } : room;
+    // The planner's form of the model the forcing was made with: the door model at its figure for this plan,
+    // or the model with connected rooms' heaters.
+    return connected.model !== room.rest.model ? { ...room, model: forcing.model, rest: { ...room.rest, model: connected.model } } : room;
   });
   if (meanSun) historyWarnings.push(planningWarning("room_sun_estimate", "rooms", "The irradiance forecast or the home's location is incomplete.",
     "Rooms warmed by the sun use their mean warming from the sun over their history for the quarters without a forecast."));

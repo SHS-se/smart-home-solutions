@@ -236,8 +236,8 @@ export async function readRoomRestHistory(
 
 /**
  * The heater electricity of the room's connected rooms for the same hours, from
- * each connected room's own stored days. Read only for the Model tab's view,
- * which tries them as inputs to the room (connected-heaters.ts): one read of
+ * each connected room's own stored days. Read for a fit, which tries them as
+ * inputs to the room (connected-heaters.ts), and not for the export: one read of
  * the home's heating devices, then one small read per connected room that has
  * a heater, by primary key, one after another. A connected room's days are as
  * current as that room's own history, which can be a day behind this one's.

@@ -2,7 +2,9 @@
 import { assert, assertAlmostEquals, assertEquals } from "@std/assert";
 import { archiveDays, readRoomRestHistory } from "./archive.ts";
 import { chooseConnectedHeaters, connectedHeaterCandidates, withConnectedHeating } from "./connected-heaters.ts";
-import { fitRoomRest } from "./fit.ts";
+import { fitRoomRest, type RoomRestModel } from "./fit.ts";
+import { holdingPowerKw } from "./forecast.ts";
+import { readStoredRoomRest, roomRestConnectedPlan, roomRestDoorPlan, roomRestPlanForcing, roomRestPlanWeather } from "./planning.ts";
 import { hourlyRoomSeries, sliceHourly, type HourlyRoomSeries } from "./hourly.ts";
 import { storedRoomRestFit } from "./stored.ts";
 import { fitRoomRestHistory, roomRestViewFromFit } from "./view.ts";
@@ -27,11 +29,59 @@ Deno.test("a connected heat pump that warms the room while it runs is found, and
   assertEquals([rate.peer, rate.form], ["peer-a", "runs"]);
   within(rate.c_per_h_running!, HEATER.c_per_h, 0.2, "warming while it runs");
   within(fit.connected_model!.return_per_h, syntheticReturnPerH(WARMED), 0.2, "return rate with the heat pump as an input");
-  // What planning reads is exactly the fit of a history read without the connected heaters.
+  // The model without the connected heaters is exactly the fit of a history read without them.
   assertEquals([fit.model, fit.door_model, fit.peers], [without.model, without.door_model, without.peers]);
-  assertEquals(storedRoomRestFit(fit), storedRoomRestFit(without));
   assertEquals([without.connected_heaters, without.connected_model], [[], null]);
   assertEquals(fit.model!.connected_heaters, undefined);
+});
+
+Deno.test("the fit stored for planning carries the model with the connected heater and how that heater usually runs, and a plan counts on it", () => {
+  const { plain, heated } = histories(WARMED), fit = fitRoomRestHistory(heated, OPTIONS), stored = storedRoomRestFit(fit), bare = storedRoomRestFit(fitRoomRestHistory(plain, OPTIONS));
+  // Beside the model without it, which is stored exactly as it is for a room read without connected heaters.
+  const { connected, ...own } = stored.model!;
+  assertEquals(own as RoomRestModel, bare.model);
+  assertEquals([connected!.model, connected!.heaters.map(heater => [heater.peer, heater.form, heater.running !== null])], [fit.connected_model!, [["peer-a", "runs", true]]]);
+  assertEquals(bare.model!.connected, undefined);
+  // The connected room's temperature has a table whenever either model reads it.
+  assert(stored.peer_references["peer-a"]);
+
+  // What a planning capture reads back, through JSON as the database returns it.
+  const row = JSON.parse(JSON.stringify({ room_key: "studio", model: stored.model, peer_references: stored.peer_references, fitted_at: "2026-02-01T06:00:00.000Z" }));
+  const read = readStoredRoomRest(row)!, usable = { ...read, model: read.model! };
+  const door = roomRestDoorPlan(usable, { room_key: "studio", hour: 0, room_c: 19, peer_c: {}, humidity: null });
+  const plan = roomRestConnectedPlan(usable, door);
+  assertEquals([plan.unknown, plan.heaters.map(heater => [heater.peer, heater.form]), plan.model.connected_heaters?.length], [[], [["peer-a", "runs"]], 1]);
+  within(plan.heaters[0].rate, HEATER.c_per_h, 0.2, "the rate a plan uses");
+  // A day's plan in steady weather, in quarters from midnight UTC of a day the heater runs.
+  const start = Date.UTC(2026, 2, 3), starts = Array.from({ length: 96 }, (_, i) => start + i * 900_000);
+  const weather = roomRestPlanWeather({ starts_ms: starts, now_ms: start, outdoor_c: starts.map(() => 2) });
+  const now = { "peer-a": 21 };
+  const withHeater = roomRestPlanForcing({ model: plan.model, peer_references: read.peer_references, heaters: plan.heaters }, weather, now);
+  const before = roomRestPlanForcing({ model: read.model!, peer_references: read.peer_references }, weather, now);
+  // The room is given the heater's warming while it usually runs and nothing from it in the small hours.
+  const given = (i: number) => withHeater.given_c_per_h[i] - (roomRestPlanForcing({ model: plan.model, peer_references: read.peer_references }, weather, now).given_c_per_h[i]);
+  within(given(48), plan.heaters[0].rate * 5 / 6, 0.15, "at noon, on five days in six");
+  assert(given(6) < 0.05 * plan.heaters[0].rate, `at 01:30 it is off: ${given(6)}`);
+  assert(withHeater.heaters_mean_c_per_h > 0.5 * plan.heaters[0].rate && before.heaters_mean_c_per_h === 0);
+  // And the plan's model is the one that loses heat as fast as the room does.
+  assert(withHeater.model.house_coupling_per_h + withHeater.model.cooling_constant_per_h > 5 * (before.model.house_coupling_per_h + before.model.cooling_constant_per_h));
+  // Holding 20 °C at noon takes less of the room's own heater than the same model would need with that heater off.
+  const hold = (sun: number) => holdingPowerKw(plan.model, 20, 2, [21], sun)!;
+  assert(hold(withHeater.given_c_per_h[48]) < hold(withHeater.given_c_per_h[48] - given(48)) - 0.3);
+
+  // How the heater usually runs is not known: the room is planned from the model without it, and the heater's room is named.
+  const untabled = readStoredRoomRest({ ...row, model: { ...row.model, connected: { ...row.model.connected, heaters: [{ peer: "peer-a", form: "runs", running: null }] } } })!;
+  const waiting = { ...untabled, model: untabled.model! }, without = roomRestConnectedPlan(waiting, roomRestDoorPlan(waiting, { room_key: "studio", hour: 0, room_c: 19, peer_c: {}, humidity: null }));
+  assertEquals([without.model === untabled.model, without.heaters, without.unknown], [true, [], ["peer-a"]]);
+  // The room's doors could not be read: the model without doors is also the one without connected heaters.
+  assertEquals(roomRestConnectedPlan(usable, { model: read.model!, unknown: ["peer-a"], open_share: {} }), { model: read.model!, heaters: [], unknown: [] });
+  // Anything malformed is no model with connected heaters; the room keeps its own.
+  for (const broken of [{ model: null, heaters: [] }, { ...row.model.connected, heaters: [] }, { ...row.model.connected, heaters: [{ peer: "elsewhere", form: "runs", running: null }] },
+    { ...row.model.connected, model: { ...row.model.connected.model, connected_heaters: [{ peer: "peer-a", form: "runs", c_per_h_running: -1 }] } },
+    { ...row.model.connected, model: { ...row.model.connected.model, connected_heaters: [{ peer: "peer-a", form: "runs" }] } }, "x"]) {
+    const kept = readStoredRoomRest({ ...row, model: { ...row.model, connected: broken } })!;
+    assertEquals([kept.connected, kept.model !== null], [null, true]);
+  }
 });
 
 Deno.test("the Model tab shows the model with the connected heater, credits its warming to that room's bar, and says what was decided", () => {

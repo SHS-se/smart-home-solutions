@@ -11,9 +11,11 @@
 import { readRoomRestHistory, SYNC_DAYS, syncRoomRestArchive, VIEW_SYNC_DAYS } from "./archive.ts";
 import { ROOM_REST_HALF_LIFE_DAYS } from "./fit.ts";
 import { connectedRoomReference, type ConnectedRoomReference } from "./connected.ts";
+import { connectedHeaterReference } from "./connected-heater-plan.ts";
+import { connectedHeaterAt } from "./fit.ts";
 import { readRoomHeaters } from "./heaters.ts";
 import type { RoomRestModel } from "./fit.ts";
-import type { StoredRoomDoor } from "./planning.ts";
+import type { StoredRoomConnected, StoredRoomDoor } from "./planning.ts";
 import type { SunLocation } from "./sun.ts";
 import { fitRoomRestHistory, type RoomRestFit } from "./view.ts";
 
@@ -63,17 +65,28 @@ export async function roomHeatedByHeatPump(service: Database, homeId: string, ro
 
 /** What is stored from a fit: the model and a reference table for each connected room it reads,
  * made from that room's temperatures in this room's own history. */
-export function storedRoomRestFit(fit: RoomRestFit): { model: (RoomRestModel & { door?: StoredRoomDoor }) | null; peer_references: Record<string, ConnectedRoomReference | null>; through_hour: number | null } {
+export function storedRoomRestFit(fit: RoomRestFit): { model: (RoomRestModel & { door?: StoredRoomDoor; connected?: StoredRoomConnected }) | null; peer_references: Record<string, ConnectedRoomReference | null>; through_hour: number | null } {
   const { series } = fit, references: Record<string, ConnectedRoomReference | null> = {};
   // The model without doors is always stored, and the door model beside it when a door is used: a plan
   // takes the door model while the doors' humidity is known and the other when it is not (planning.ts).
   const door: StoredRoomDoor | null = fit.door_model ? { model: fit.door_model, connections: fit.doors.map(entry => ({ peer: entry.peer, ...entry.split })) } : null;
-  const model = fit.model && door ? { ...fit.model, door } : fit.model;
+  // The model given connected rooms' heaters is stored beside them too, with how each heater usually runs:
+  // a plan takes it while that is known, and the model without them when it is not (planning.ts).
+  const connected: StoredRoomConnected | null = fit.connected_model?.connected_heaters?.length ? { model: fit.connected_model,
+    heaters: fit.connected_model.connected_heaters.map(({ peer, form }) => {
+      const kw = series.peer_heater_kw?.[series.peers.indexOf(peer)];
+      return { peer, form, running: kw ? connectedHeaterReference({ start_hour: series.start_hour, outdoor_c: series.outdoor_c,
+        drive: Float64Array.from(kw, (_, t) => connectedHeaterAt(kw, form, t)) }) : null };
+    }) } : null;
+  const model = fit.model && (door || connected) ? { ...fit.model, ...(door ? { door } : {}), ...(connected ? { connected } : {}) } : fit.model;
   if (model) {
     model.peers.forEach((key, j) => {
-      const column = series.peers.indexOf(key), rates = door?.model.doors?.find(entry => entry.peer === key);
-      // A connected room the fit gives no share, with its door open or shut, changes nothing in a plan and needs no table.
-      references[key] = column < 0 || !(model.peers_per_h[j] > 0 || (rates && rates.open_per_h + rates.shut_per_h > 0)) ? null
+      const column = series.peers.indexOf(key), shared = (other: RoomRestModel | undefined) => {
+        const at = other ? other.peers.indexOf(key) : -1, rates = other?.doors?.find(entry => entry.peer === key);
+        return at >= 0 && (other!.peers_per_h[at] > 0 || (!!rates && rates.open_per_h + rates.shut_per_h > 0));
+      };
+      // A connected room no stored model gives a share, with its door open or shut, changes nothing in a plan and needs no table.
+      references[key] = column < 0 || !(model.peers_per_h[j] > 0 || shared(door?.model) || shared(connected?.model)) ? null
         : connectedRoomReference({ start_hour: series.start_hour, room_c: series.peer_c[column], outdoor_c: series.outdoor_c });
     });
   }
@@ -148,7 +161,8 @@ export async function refreshStoredRoomRest(service: Database, homeId: string, c
     await update({ checked_at: new Date(nowMs).toISOString(), backlog: null, retry_after: null });
     return { ...base, outcome: "current" };
   }
-  const [{ series, thermometers }, location, heatPump] = await Promise.all([readRoomRestHistory(service, homeId, roomKey, peers), storedHomeLocation(service, homeId),
+  // With the connected rooms' heaters: the stored fit is the one planning reads, whoever made it.
+  const [{ series, thermometers }, location, heatPump] = await Promise.all([readRoomRestHistory(service, homeId, roomKey, peers, { connected_heaters: true }), storedHomeLocation(service, homeId),
     roomHeatedByHeatPump(service, homeId, roomKey)]);
   const started = performance.now();
   const fit = fitRoomRestHistory(series, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS, location, thermometers, heater_follows_outdoor: heatPump });

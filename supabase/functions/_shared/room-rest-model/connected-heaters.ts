@@ -17,7 +17,8 @@
  * does not go from a colder room to a warmer one (owner, 3 December 2026).
  *
  * Pure: no database. The model with these inputs is shown on the Model tab and
- * stored nowhere; planning reads the model without them (view.ts, stored.ts).
+ * stored beside the model without them (stored.ts); a plan uses it with each
+ * heater running as it usually does (planning.ts, connected-heater-plan.ts).
  * See docs/energy-optimisation/room-rest-model.md, "Connected rooms' heaters".
  */
 import { delayedHeaterKw, fitRoomRest, HEATED_KW, type ConnectedHeaterInput, type RoomRestOptions } from "./fit.ts";

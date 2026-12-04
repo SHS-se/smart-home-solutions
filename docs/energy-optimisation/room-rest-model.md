@@ -58,7 +58,7 @@ One equation per room, in °C per hour:
           + surroundings · T_day           since 1 December 2026; see "The surroundings follow the weather"
           + Σ sun_w · G_w                  one term per wall: south, east, west
           + heater · S                     for a heat pump, heater is a line in T_outdoor; see the heat pump note
-          + Σ heaters_j · H_j              since 3 December 2026, on the Model tab only; see "Connected rooms' heaters"
+          + Σ heaters_j · H_j              since 3 December 2026; see "Connected rooms' heaters"
 
 `S` is the heater's electrical kW, optionally passed through one first-order
 delay (a floor slab). `T_day` is the outdoor temperature averaged over the
@@ -1711,8 +1711,9 @@ The trial's fits keep the delay of the room's own heater as already fitted,
 so each is a single solve.
 
 **Where the electricity comes from** (`archive.ts`, `connectedHeaterFields`).
-Only the Model tab's view reads it: one read of the home's heating devices,
-then each connected room's own stored days, one room per statement. A
+The Model tab's view and, since 4 December 2026, the daily refit read it: one
+read of the home's heating devices, then each connected room's own stored
+days, one room per statement. The hourly export does not. A
 connected room's days are as current as that room's own history, which can be
 a day behind; for the figures about "right now" a connected heater is then
 taken as it was when last known. Electricity that cannot be read is not a
@@ -1722,25 +1723,69 @@ room's own does, and as none in summer.
 
 **What is shown.** The tab's figures, the check and the chart are the model
 with the heaters that earned their place. It names each one with its figure,
-lists the ones not used with the reason, and says that planning does not use
-this yet. In "What warmed or cooled the room" a connected heater's warming is
+lists the ones not used with the reason, and says what a plan counts on. In "What warmed or cooled the room" a connected heater's warming is
 in that connected room's own bar, beside the exchange with its air (owner,
 2 December 2026: credit the connected room, not a separate bar).
 
-**Planning is unchanged.** `fitRoomRestHistory` returns the model with
-connected heaters as `connected_model`, beside `model` and `door_model`, which
-are exactly what they are without it; a test requires that what is stored for
-planning is identical. A plan made from a model with these inputs would need
-each connected heater's running over the plan, which planning does not have
-yet. Until it does, the tab and the plan differ for the rooms concerned, and
-the tab says so. The daily refit does not read the connected heaters and does
-none of this work.
+**Planning** (owner, 4 December 2026: "I expect the plan to change based on
+this information", the rooms next to a running heater should have their own
+heaters run less, and "Wire it up to the planner.").
+From 3 December the model with connected heaters was shown on the tab and
+stored nowhere, so plans were made from the model without them. Since
+4 December:
+
+- *Stored* (`stored.ts`, `storedRoomRestFit`). The model with connected heaters
+  is stored inside the room's stored model as `connected`, beside the model
+  without them and the door model, with a small table for each heater of how
+  it usually runs (`connected-heater-plan.ts`): for each hour of the day and
+  1.5 °C of outdoor temperature, the share of past hours it ran (or its mean
+  kW, for a heater counted per kWh), recent hours counting most. No table or
+  column was added to the database. The daily refit now reads the connected
+  rooms' heaters and runs the trial, so that the stored fit is the same
+  whoever made it.
+- *A plan* (`planning.ts`, `roomRestConnectedPlan`; `room-model-capture.ts`).
+  A room with a stored `connected` model is planned from it, and what the
+  room is given over the plan (`passive_heat_c_per_h`) includes each connected
+  heater's warming at its usual running for that interval's time of day and
+  forecast outdoor temperature. The room's own heater is then planned for
+  what that leaves. This ordinary case adds no planning note: a new routine
+  note needs a new code in `planner/planning-warnings.ts`, which is a source
+  of the planner artifact, so it waits for the next artifact build.
+- *Never a failed plan.* When a heater's table is missing, the stored value
+  is malformed, or the room's doors cannot be read, the room is planned from
+  the model without connected heaters, exactly as before 4 December. For a
+  missing table the plan carries a warning naming both rooms
+  (`room_connected_heater_unknown`), as it does for a door that cannot be
+  read. A rate that is not a number gives nothing. Colder or warmer than the
+  heater's history, its running is the nearest it has; with no outdoor
+  forecast at all, its mean over its history.
+
+The heater is taken to run as it has been run, by whatever controls its own
+room. A plan that moves that heater's hours is not yet seen by the room next
+to it: the two rooms are planned one after the other from history, not
+together. That is the next step if the planner is to trade one against the
+other.
 
 **Not resolved.** In mild weather the kept input made one room's day-ahead
 forecast worse in some fortnights and better in the cold ones; the owner chose
 to build first and investigate after. The choice is made on the newest 28
 days, which include the 14 the check holds back, as the choices of connected
 rooms and doors also are.
+
+**What the first plans' inputs showed (4 December 2026).** The owner expected
+rooms beside a running heater to have their own heaters planned for less.
+Planning the last fortnight of the owner's history from these inputs did not
+show that. The model given the connected heater also has the room losing heat
+several times faster, which is what the room does with that heater off, and
+the two do not cancel: in one room the electricity to hold its temperature
+rose, most on the coldest days, to more than the room had used; in the other
+two it hardly moved. A heat pump entered as running or not gives the same
+warmth at every outdoor temperature, while the loss to outdoors grows with
+the cold. Whether its warmth should grow with the cold too (by its
+electricity while running, or by outdoor temperature) is the open question,
+with the mild-weather one above. The figures are in the private record, not
+here. Until it is answered, a plan for such a room in cold weather should be
+read with this in mind.
 
 ## Room humidity (3 December 2026)
 
@@ -1755,7 +1800,7 @@ forecast better; planning then takes the door at one figure for the coming
 day. A room without humidity, or whose humidity shows no door, is fitted and
 planned exactly as before, and tests require it.
 
-## Handover, 3 December 2026
+## Handover, 4 December 2026
 
 State: on `dev`. Where this differs from the handovers below, this one stands.
 
@@ -1764,9 +1809,11 @@ State: on `dev`. Where this differs from the handovers below, this one stands.
   figure from 0.00 to 1.00 for the temperature chart ("The check after
   3 December 2026").
 - **Connected rooms' heaters** can be inputs to a room's model, chosen by the
-  learner's own trial and shown on the Model tab only ("Connected rooms'
-  heaters"). Planning still reads the model without them.
-- **Open:** planning with a connected heater's running; why the input makes a
+  learner's own trial ("Connected rooms' heaters"). Since 4 December a plan
+  uses that model, with each such heater running as it usually does.
+- **Open:** planning a room together with the connected heater's own plan,
+  instead of its usual running; the hosted CPU of a refit with the trial,
+  which has not been measured; why the input makes a
   room's day-ahead forecast worse in mild weather; the choices of connected
   rooms and doors, which are still judged with connected rooms' measured
   temperatures; the tab's opening line, which still says the model is not used

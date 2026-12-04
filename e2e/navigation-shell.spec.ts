@@ -606,7 +606,7 @@ test.describe('staff navigation shell', () => {
     await expect(rest.getByTestId('room-rest-assumed-heating')).toContainText('412 timmars el räknas som uppvärmning');
     await expect(rest).toContainText('Används inte: Attic store (termometern finns 12 % av tiden).');
     await expect(rest.getByTestId('room-rest-connected-heater')).toContainText('0,49 °C per timme medan den går');
-    await expect(rest.getByTestId('room-rest-connected-planning')).toContainText('Planeringen använder det inte än');
+    await expect(rest.getByTestId('room-rest-connected-planning')).toContainText('En plan räknar med att varje sådan värmare går som den brukar');
     await expect(rest.getByTestId('room-rest-connected-unused')).toContainText('det rummet är kallare än det här medan värmaren går');
     await expect(rest.getByTestId('room-rest-check')).toContainText('Överensstämmelse: 0,70.');
     await expect(rest.getByTestId('room-rest-check')).toContainText('0,00 är 1 °C eller mer');

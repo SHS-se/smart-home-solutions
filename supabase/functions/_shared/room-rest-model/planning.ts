@@ -12,8 +12,9 @@
  * See docs/energy-optimisation/room-rest-model.md, "Switching planning to this model".
  */
 import { forecastConnectedRoom, type ConnectedRoomReference } from "./connected.ts";
+import { connectedHeaterAhead, usableConnectedHeaterReference, type ConnectedHeaterReference } from "./connected-heater-plan.ts";
 import { dewPointC, doorPlanShare, type DoorSplit } from "./door.ts";
-import type { RoomRestModel } from "./fit.ts";
+import type { ConnectedHeaterInput, RoomRestModel } from "./fit.ts";
 import { plannerRoomModel, roomRestAtDoor, sunWarmingCPerH, sunWarms, surroundingsFollow, surroundingsWarmingCPerH } from "./forecast.ts";
 import { OUTDOOR_DAY_HOURS } from "./hourly.ts";
 import { type SunLocation, wallIrradianceAt } from "./sun.ts";
@@ -33,21 +34,54 @@ export interface StoredRoomRest {
    * of each door; null or absent when the room uses no door. `model` is always the model without
    * doors: what the room is planned from when a door's humidity is missing. */
   door?: StoredRoomDoor | null;
+  /** The model given the connected rooms' heaters that earned their place, with how each of them usually
+   * runs; null or absent when the room uses none. `model` is always the model without them: what the room
+   * is planned from when a heater's usual running is not known. */
+  connected?: StoredRoomConnected | null;
 }
 
 /** A room's door model as it is stored beside the model without doors (inside the stored model, as `door`). */
 export interface StoredRoomDoor { model: RoomRestModel; connections: (DoorSplit & { peer: string })[] }
 
+/**
+ * A room's model with connected rooms' heaters as it is stored beside the model without them (inside the
+ * stored model, as `connected`). `model.connected_heaters` holds what each gives the room; `heaters` holds,
+ * in the same order, how each usually runs by time of day and outdoor temperature, null when its history
+ * could not show it. When doors are in use, `model` carries their two figures as the door model does.
+ */
+export interface StoredRoomConnected { model: RoomRestModel; heaters: (ConnectedHeaterInput & { running: ConnectedHeaterReference | null })[] }
+
 /** A stored row as planning may use it; anything malformed is treated as not fitted. */
 export function readStoredRoomRest(row: unknown): StoredRoomRest | null {
   const value = row as { room_key?: unknown; model?: unknown; peer_references?: unknown; fitted_at?: unknown } | null;
   if (!value || typeof value.room_key !== "string" || !value.room_key) return null;
-  const model = value.model as (RoomRestModel & { door?: unknown }) | null | undefined, usable = usableModel(model);
+  const model = value.model as (RoomRestModel & { door?: unknown; connected?: unknown }) | null | undefined, usable = usableModel(model);
   const references = value.peer_references && typeof value.peer_references === "object" && !Array.isArray(value.peer_references)
     ? value.peer_references as Record<string, ConnectedRoomReference | null> : {};
   return { room_key: value.room_key, model: usable ? model! : null, peer_references: references,
-    fitted_at: typeof value.fitted_at === "string" ? value.fitted_at : null, door: usable ? readStoredDoor(model!.door) : null };
+    fitted_at: typeof value.fitted_at === "string" ? value.fitted_at : null, door: usable ? readStoredDoor(model!.door) : null,
+    connected: usable ? readStoredConnected(model!.connected) : null };
 }
+
+/** A malformed model with connected heaters is none: the room is then planned from its model without them. */
+function readStoredConnected(input: unknown): StoredRoomConnected | null {
+  const value = input as { model?: RoomRestModel; heaters?: unknown } | null | undefined;
+  if (!value || typeof value !== "object" || !usableModel(value.model) || !Array.isArray(value.heaters) || !value.heaters.length) return null;
+  const model = value.model!, rates = model.connected_heaters, heaters = value.heaters as StoredRoomConnected["heaters"];
+  if (!Array.isArray(rates) || rates.length !== heaters.length) return null;
+  const sound = heaters.every((heater, k) => !!heater && typeof heater.peer === "string" && (heater.form === "runs" || heater.form === "kwh") &&
+    rates[k]?.peer === heater.peer && rates[k]?.form === heater.form && finite(connectedHeaterRate(model, k)) && connectedHeaterRate(model, k) >= 0);
+  if (!sound) return null;
+  const doors = model.doors;
+  if (doors !== undefined && !(Array.isArray(doors) && doors.every(door => !!door && model.peers.includes(door.peer) && finite(door.open_per_h) && door.open_per_h >= 0 && finite(door.shut_per_h) && door.shut_per_h >= 0))) return null;
+  return { model, heaters: heaters.map(heater => ({ peer: heater.peer, form: heater.form, running: usableConnectedHeaterReference(heater.running) ? heater.running : null })) };
+}
+
+/** What the model's `k`th connected heater gives the room: °C per hour while it runs, or °C per kWh. */
+const connectedHeaterRate = (model: RoomRestModel, k: number): number => {
+  const rate = model.connected_heaters?.[k];
+  return rate ? rate.form === "runs" ? rate.c_per_h_running ?? NaN : rate.c_per_kwh ?? NaN : NaN;
+};
 
 /** A malformed door model is no door model: the room is then planned from its model without doors. */
 function readStoredDoor(input: unknown): StoredRoomDoor | null {
@@ -99,6 +133,27 @@ export function roomRestDoorPlan(stored: { model: RoomRestModel; door?: StoredRo
     shares[connection.peer] = doorPlanShare(connection, seen, now.hour - Math.min(own!.hour, other!.hour));
   }
   return unknown.length ? { model: stored.model, unknown, open_share: {} } : { model: roomRestAtDoor(door.model, shares), unknown: [], open_share: shares };
+}
+
+/** A connected heater as a plan uses it: what it gives the room per unit of its input, and how it usually runs. */
+export interface RoomRestPlanHeater { peer: string; form: ConnectedHeaterInput["form"]; rate: number; running: ConnectedHeaterReference }
+
+/**
+ * The model a plan made now is given for a room whose model uses connected rooms' heaters, after its
+ * doors (`door` is what `roomRestDoorPlan` returned). The room is planned from the model with those
+ * heaters, each taken to run as it usually does at each time of day and outdoor temperature. It is
+ * planned from the model without them, exactly as before they were used, when how one of them
+ * usually runs is not known (named in `unknown` for the plan's note), or when the room's doors could
+ * not be read: the model without doors is also the one without connected heaters. Never throws.
+ */
+export function roomRestConnectedPlan(stored: { model: RoomRestModel; door?: StoredRoomDoor | null; connected?: StoredRoomConnected | null },
+  door: { model: RoomRestModel; unknown: string[]; open_share: Record<string, number> }): { model: RoomRestModel; heaters: RoomRestPlanHeater[]; unknown: string[] } {
+  const connected = stored.connected;
+  if (!connected || door.unknown.length) return { model: door.model, heaters: [], unknown: [] };
+  const unknown = connected.heaters.filter(heater => !heater.running).map(heater => heater.peer);
+  if (unknown.length) return { model: door.model, heaters: [], unknown };
+  return { model: roomRestAtDoor(connected.model, door.open_share), unknown: [],
+    heaters: connected.heaters.map((heater, k) => ({ peer: heater.peer, form: heater.form, rate: connectedHeaterRate(connected.model, k), running: heater.running! })) };
 }
 
 /** The weather a plan's rooms share, worked out once for the home. */
@@ -173,13 +228,15 @@ export interface RoomRestPlanForcing {
   /** True where the fitted mean stood in for a forecast in any interval. */
   mean_sun: boolean;
   mean_surroundings: boolean;
+  /** The part of `given_c_per_h` that is the connected rooms' heaters, as its mean over the plan, °C per hour; 0 with none. */
+  heaters_mean_c_per_h: number;
 }
 
 /**
  * One room's forcing over a plan. `peerNowC` is the latest reading of each
  * connected room by room key; a missing one leaves that room to its reference.
  */
-export function roomRestPlanForcing(stored: { model: RoomRestModel; peer_references: Record<string, ConnectedRoomReference | null> },
+export function roomRestPlanForcing(stored: { model: RoomRestModel; peer_references: Record<string, ConnectedRoomReference | null>; heaters?: readonly RoomRestPlanHeater[] },
   weather: RoomRestPlanWeather, peerNowC: Readonly<Record<string, number | null | undefined>>): RoomRestPlanForcing {
   const model = stored.model, compiled = plannerRoomModel(model), count = weather.starts_ms.length;
   const colder: RoomRestPlanForcing["colder"] = [], unknown: string[] = [];
@@ -210,7 +267,15 @@ export function roomRestPlanForcing(stored: { model: RoomRestModel; peer_referen
     }
     return warming;
   });
+  // The connected rooms' heaters the model uses, each as it usually runs at that time of day and
+  // outdoor temperature. A rate that is not a number gives nothing: a plan never counts on warmth it cannot size.
+  let heaters = 0;
+  for (const heater of stored.heaters ?? []) {
+    if (!(finite(heater.rate) && heater.rate > 0)) continue;
+    connectedHeaterAhead(heater.running, weather.outdoor_now_c, ahead).forEach((drive, i) => { given[i] += heater.rate * drive; heaters += heater.rate * drive; });
+  }
   const coupled = compiled.boundary_c(model.peers.map(() => 0)) !== null;
   const boundary = coupled && !unknown.length ? weather.starts_ms.map((_, i) => compiled.boundary_c(peers.map(values => values[i]))!) : null;
-  return { model: compiled.model, boundary_c: boundary, given_c_per_h: given, colder, unknown_peers: unknown, mean_sun: meanSun, mean_surroundings: meanSurroundings };
+  return { model: compiled.model, boundary_c: boundary, given_c_per_h: given, colder, unknown_peers: unknown, mean_sun: meanSun, mean_surroundings: meanSurroundings,
+    heaters_mean_c_per_h: count ? heaters / count : 0 };
 }

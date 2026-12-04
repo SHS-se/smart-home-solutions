@@ -7,6 +7,7 @@ import { prepareRoomServices } from "./rules-room-services.ts";
 import type { DeviceModelBundle } from "./device-model-store.ts";
 import { actionablePlanningWarnings } from "./planner/planning-warnings.ts";
 import { connectedRoomReference } from "./room-rest-model/connected.ts";
+import { connectedHeaterReference } from "./room-rest-model/connected-heater-plan.ts";
 import type { RoomRestHeater, RoomRestModel } from "./room-rest-model/fit.ts";
 import { plannerRoomModel, restTemperature, steadyLiftCPerKw, stepRoomRest } from "./room-rest-model/forecast.ts";
 import type { StoredRoomRest } from "./room-rest-model/planning.ts";
@@ -240,6 +241,48 @@ Deno.test("a connected room's forecast forms the temperature the room exchanges 
     const [doorNote] = before.warnings.filter(warning => warning.code === "room_door_unknown");
     assert(doorNote.message.startsWith(`${key}: `) && doorNote.message.includes("Library") && doorNote.consequence.includes("before humidity was used"), doorNote.message);
   }
+});
+
+Deno.test("a room whose model is given a connected room's heater is planned with that heater running as it usually does, and without it until that is known", async () => {
+  const { snapshot, mappings, bundle } = syntheticCapture();
+  snapshot.slots = snapshot.slots.slice(0, 96);
+  const mapping = mappings[0], key = mapping.room!.key;
+  snapshot.device_models = snapshot.device_models.filter(device => device.key === mapping.key);
+  snapshot.device_models[0].forecast_w_by_slot = snapshot.slots.map(() => 200);
+  snapshot.outdoor_temperature_c = snapshot.slots.map(() => 3);
+  const at = Date.parse(snapshot.captured_at), hours = 60 * 24, start = Math.floor(at / HOUR) - hours;
+  // 60 days of the heat pump in the connected room: off from 23:00 to 04:00 UTC, running otherwise.
+  const outdoor = Float64Array.from({ length: hours }, (_, t) => 3 + 4 * Math.sin(t / 97));
+  const running = connectedHeaterReference({ start_hour: start, outdoor_c: outdoor, drive: Float64Array.from({ length: hours }, (_, t) => (start + t) % 24 >= 23 || (start + t) % 24 < 4 ? 0 : 1) })!;
+  const library = connectedRoomReference({ start_hour: start, room_c: Float64Array.from(outdoor, value => 20 + 0.1 * value), outdoor_c: outdoor })!;
+  // Without the heat pump as an input the room is fitted as hardly losing heat; with it, as losing it five times as fast.
+  const own = restModel({ peers: ["library"], peers_per_h: [0.004], outdoor_per_h: 0, unobserved_per_h: 0.01, constant_c_per_h: 0.2 });
+  const given = { ...restModel({ peers: ["library"], peers_per_h: [0.02], outdoor_per_h: 0.03, unobserved_per_h: 0.05, constant_c_per_h: 0.9 }),
+    connected_heaters: [{ peer: "library", form: "runs" as const, c_per_h_running: 0.5 }] };
+  const stored = (table: typeof running | null): StoredRoomRest => ({ ...storedFit(key, own, { library }), connected: { model: given, heaters: [{ peer: "library", form: "runs", running: table }] } });
+  const run = async (fit: StoredRoomRest) => {
+    const source = structuredClone(snapshot), prepared = prepareRoomModels(source, [mapping], bundle, capture([fit], { names: { library: "Library" } }));
+    const db = database({ get_energy_latest_room_temperatures: () => latest([key], source.captured_at, 19), energy_optimisation_comfort_schedules: () => routine([key]),
+      get_energy_room_planning_history: () => [], get_energy_doorway_probes: () => [{ room_key: key, other_key: "library", room_source: "a", other_source: "b", quarters: [[at - QUARTER, 20.5]] }] });
+    const result = await captureRoomPlanningState(db, "synthetic-customer", "synthetic-home", prepared.snapshot, prepared.rooms, prepared.rest);
+    return { zone: result.thermal_zones![0], notes: (result.planning_warnings ?? []).filter(warning => warning.scope === key && warning.code.startsWith("room_connected_heater")) };
+  };
+  const before = await run(storedFit(key, own, { library })), planned = await run(stored(running));
+  // The plan's model is the one given the heat pump, and what the room is given follows the heat pump's day.
+  assertEquals(planned.zone.model!.cooling_constant_per_h, 0.03);
+  assertAlmostEquals(planned.zone.model!.house_coupling_per_h, 0.07, 1e-12);
+  const extra = planned.zone.passive_heat_c_per_h!.map((value, i) => value - before.zone.passive_heat_c_per_h![i]);
+  const slotAt = (hourOfDay: number) => snapshot.slots.findIndex(slot => new Date(slot.start).getUTCHours() === hourOfDay && new Date(slot.start).getUTCMinutes() === 30);
+  assertAlmostEquals(extra[slotAt(14)], 0.5, 0.02);
+  assertAlmostEquals(extra[slotAt(1)], 0, 0.02);
+  // That is the ordinary case and raises nothing.
+  assertEquals(planned.notes, []);
+  // How the heat pump usually runs is not stored: the room is planned exactly as before, and the plan says so, naming both rooms.
+  const waiting = await run(stored(null));
+  assertEquals(waiting.zone, before.zone);
+  assertEquals(waiting.notes.map(entry => entry.code), ["room_connected_heater_unknown"]);
+  assert(waiting.notes[0].message.includes("Library") && waiting.notes[0].consequence.includes("before connected rooms' heaters were used"));
+  assertEquals(before.notes, []);
 });
 
 Deno.test("the room is given the sun on its walls and its surroundings' share of the last day outdoors, with the fitted mean where a forecast is missing", async () => {

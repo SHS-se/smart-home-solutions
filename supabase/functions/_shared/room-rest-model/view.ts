@@ -83,7 +83,7 @@ export interface RoomRestView {
   doors?: RoomRestDoorView[];
   /** Each connected room's heater that was looked at as an input to this room, and whether the model uses it.
    * Absent when no connected room has a heater that has run. Every figure of the view is the model with
-   * the ones it uses. Planning does not read that model: it plans the room without them. */
+   * the ones it uses, which is also what a plan uses, each such heater running as it usually does. */
   connected_heaters?: RoomRestConnectedHeaterView[];
   /** True when the room's stored humidity could not be read: the room is then modelled as one with no humidity sensor. */
   humidity_unread?: boolean;
@@ -217,8 +217,8 @@ export interface RoomRestFit {
   /** Every connected room's heater that was looked at as an input, and what was decided about it. */
   connected_heaters: ConnectedHeaterNote[];
   /** The model given the connected heaters that earned their place, with the doors in use; null when
-   * none did. It is what the Model tab shows. Planning does not read it: `model` and `door_model`
-   * are exactly what they are without it. */
+   * none did. It is what the Model tab shows and what is stored for a plan beside `model` and
+   * `door_model`, which are exactly what they are without it (stored.ts). */
   connected_model: RoomRestModel | null;
 }
 
