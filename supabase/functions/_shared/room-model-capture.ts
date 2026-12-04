@@ -6,6 +6,7 @@ import { estimateRoomState, roomPlanClock, type RoomStateReading } from "./plann
 import { readDoorwayProbes, type DoorwayProbeRow } from "./room-doorway-probes.ts";
 import { heatingWatts, isWeatherHeatingBinding, readWeatherHeating } from "./planner/weather-heating.ts";
 import { HEAT_PUMP_STARTUP_METHOD, heatPumpRunAfter, readHeatPumpRunBands, RUNNING_HOUR } from "./planner/heat-pump-draw.ts";
+import { isHeatPumpDrawResponse } from "./planner/models/room/heat-pump-draw.ts";
 import { followsRun, roomHeater, roomHeaterRunDraw } from "./planner/room-heater.ts";
 /** Joins current room evidence with the stored room models; never learns or schedules. */
 import type { DeviceControlType, OptimisationSnapshot } from "./planner/planning-contracts.ts";
@@ -247,6 +248,8 @@ export function prepareRoomModels(
     prepared.push({ key: room.key, name: room.name, device_keys: room.models.map(m => m.key),
       model: model ? plannerRoomModel(model).model : null, rated_power_w: ratedPowerW,
       ...(model ? { rest: { model, peer_references: fit!.peer_references, door: fit!.door ?? null, connected: fit!.connected ?? null }, model_source: { kind: "general" as const, revision: fit!.fitted_at } } : {}),
+      // A heat pump's draw is planned from only where the unit is the room's one heater.
+      ...(model && room.models.length === 1 && isHeatPumpDrawResponse(model.heat_pump_draw) ? { heat_pump_draw: model.heat_pump_draw } : {}),
       maximum_power_w_by_slot: summerLockout.map((locked, i) => locked ? 0 : Math.max(baselineCapW, weather?.[i] ?? 0, startDraws?.[i] ?? 0)) });
   }
   return { snapshot, rooms: prepared, rest: { names: stored.names, location: stored.location, ...(stored.humidity ? { humidity: stored.humidity } : {}) } };

@@ -112,6 +112,7 @@ export function roomPlanningZones(
       start_temperature_c: start, start_stored_heat_c: usable ? delivered : null, rated_power_w: room.rated_power_w,
       ...(usable && passive ? { passive_heat_c_per_h: passive } : {}),
       ...(usable && doorway ? { doorway_boundary_c: doorway } : {}),
+      ...(usable && room.heat_pump_draw ? { heat_pump_draw: room.heat_pump_draw } : {}),
       comfort_min_c: forecast.comfort_min_c, target_c: forecast.target_c, comfort_max_c: forecast.comfort_max_c,
       maximum_power_w_by_slot: room.maximum_power_w_by_slot, unplanned_power_w: forecast.power_w });
   }

@@ -308,6 +308,9 @@ export interface ThermalZonePlanningInput {
   comfort_max_c: number[];
   maximum_power_w_by_slot: number[];
   unplanned_power_w: number[];
+  /** The room's heat pump's learned draw at its own setting; the room is then planned by
+   * heat-pump-room.ts. Subject to change: room-heat-pump-model.md, "Heat pump runs". */
+  heat_pump_draw?: import("./models/room/heat-pump-draw.ts").HeatPumpDrawResponse;
 }
 
 export interface OptimisationSnapshot {

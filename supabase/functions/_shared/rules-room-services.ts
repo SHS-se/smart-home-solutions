@@ -15,6 +15,8 @@ import { heaterResponse, isEquilibrium, usesHouse } from "./planner/models/room/
 import { planningWarning, type PlanningWarning } from "./planner/planning-warnings.ts";
 import { projectThermostatQuarter, type ThermostatRoomState } from "./planner/thermostat.ts";
 import { MAX_ROOM_RELAYS, planRoomHeating } from "./room-heating-schedule.ts";
+import { heatPumpRoomBaseline, planHeatPumpRoom, type HeatPumpRoomQuarter } from "./planner/heat-pump-room.ts";
+import { heatPumpDrawMaxW, isHeatPumpDrawResponse, type HeatPumpDrawResponse } from "./planner/models/room/heat-pump-draw.ts";
 import { commandOwner, unavailableOwner } from "./rules-commitments.ts";
 import type { PlanningTrace } from "./planning-trace.ts";
 
@@ -237,6 +239,10 @@ function scheduleRoom(snapshot: OptimisationSnapshot, zone: Zone, members: Membe
   const { controlled, heaters, outdoor, interval_heaters } = compiled;
   const search = (quarters: typeof compiled.quarters) =>
     planRoomHeating(zone.start_temperature_c!, [], quarters, zone.start_stored_heat_c ?? 0, trace, interval_heaters);
+  // A room heated only by a heat pump with a learned draw is planned by its own search
+  // (room-heat-pump-model.md, "Heat pump runs"; subject to change).
+  const pump = heatPumpRoomQuarters(zone, compiled, retained, remaining, surplus, prices);
+  if (pump) return scheduleHeatPumpRoom(snapshot, zone, pump, compiled, retained, remaining, surplus, result);
   let quarters = compiled.quarters, plan = search(quarters);
   if (heaters.some(followsRun)) {
     // A heat pump's draw follows its runs, which only a programme defines.
@@ -273,6 +279,63 @@ function scheduleRoom(snapshot: OptimisationSnapshot, zone: Zone, members: Membe
     surplus[i] = Math.max(0, surplus[i] - plan.power_w[i]);
   }
   return {misses,plan};
+}
+
+type Compiled = ReturnType<typeof compileRoomSchedule>;
+type HeatPumpRoom = { response: HeatPumpDrawResponse; quarters: HeatPumpRoomQuarter[] };
+
+/**
+ * The quarters of a room planned by heat-pump-room.ts, or null when the room is planned as before:
+ * its one heater is not a heat pump with a learned draw, or the heater's warmth reaches the room
+ * with a delay. The room's power ceiling admits the most the learned draw gives; the household's
+ * remaining headroom still applies. Never throws.
+ */
+function heatPumpRoomQuarters(zone: Zone, compiled: Compiled, retained: Retained, remaining: number[], surplus: number[],
+  prices: RoomPrices | undefined): HeatPumpRoom | null {
+  const response = zone.heat_pump_draw, { quarters, heaters, controlled, outdoor } = compiled;
+  if (!isHeatPumpDrawResponse(response) || heaters.length !== 1 || heaters[0].power.kind !== "inverter") return null;
+  if ((zone.start_stored_heat_c ?? 0) !== 0 || quarters.some(q => q.transition.carry !== 0 || q.transition.stored_heat_gain_c_per_w !== 0)) return null;
+  const most = heatPumpDrawMaxW(response);
+  return { response, quarters: quarters.map((q, i) => {
+    const ceiling = zone.maximum_power_w_by_slot[i];
+    return { hours: q.hours, decay: q.transition.decay, offset_c: q.transition.offset_c, gain_c_per_w: q.transition.gain_c_per_w,
+      outdoor_c: outdoor[i], required_c: q.required_c,
+      // A ceiling of zero is the summer lockout and stays zero.
+      maximum_w: Math.max(0, Math.min(ceiling > 0 ? Math.max(ceiling, most) : 0, remaining[i])),
+      fixed: roomHeaterState(heaters[0], retained[i]?.device_commands?.[controlled[0].key]) ?? null,
+      import_sek_per_kwh: prices?.import_sek_per_kwh[i] ?? 1, export_sek_per_kwh: prices?.export_sek_per_kwh[i] ?? 1,
+      surplus_w: surplus[i] };
+  }) };
+}
+
+/** Plan a heat pump room by heat-pump-room.ts and publish it as every other room's plan is published. */
+function scheduleHeatPumpRoom(snapshot: OptimisationSnapshot, zone: Zone, pump: HeatPumpRoom, compiled: Compiled, retained: Retained,
+  remaining: number[], surplus: number[], result: RoomServices): { misses: number; plan: RoomHeatingPlan } {
+  const n = snapshot.slots.length, { controlled, heaters } = compiled;
+  // Where the unit stood at capture, from the room's metered quarters; nothing known is taken as heating,
+  // so the first quarter is never charged a start it may not make.
+  const before = roomHeaterRun(heaters[0]).age_quarters !== null;
+  const found = planHeatPumpRoom(zone.start_temperature_c!, before, pump.quarters, pump.response);
+  // Each quarter carries what the unit would draw in it, heating or not, as every room's quarters do.
+  const quarters = compiled.quarters.map((quarter, i) => ({ ...quarter, relay_w: [found.draw_w[i]] }));
+  const plan: RoomHeatingPlan = { power_w: found.power_w, thermostat_w: found.power_w.map(() => []), targets_c: found.power_w.map(() => []),
+    relays_on: found.heating.map(on => [on]), temperature_c: found.temperature_c, shortfall_c: found.shortfall_c };
+  storeRoomCommands(result, controlled, retained, plan, quarters);
+  const use = result.heating_model_use?.[zone.key];
+  if (use) use.electrical = { [controlled[0].key]: heatingModelRuns(quarters.map(() => ({ kind: "heat_pump_response" as const, revision: zone.model_source && "revision" in zone.model_source ? zone.model_source.revision : null }))) };
+  const baseline = heatPumpRoomBaseline(zone.start_temperature_c!, pump.quarters, zone.target_c, pump.response);
+  let misses = 0;
+  for (let i = 0; i < n; i++) {
+    result.unplanned_temperature[zone.key].push(baseline.temperature_c[i]);
+    result.unplanned_power[zone.key].push(baseline.power_w[i]);
+    result.room_power[zone.key].push(plan.power_w[i]);
+    result.temperature[zone.key].push(plan.temperature_c[i]);
+    // A heat pump at its own setting is not held under the Comfort ceiling: only a shortfall is a miss.
+    if (plan.shortfall_c[i] > 1e-6) misses++;
+    remaining[i] = Math.max(0, remaining[i] - plan.power_w[i]);
+    surplus[i] = Math.max(0, surplus[i] - plan.power_w[i]);
+  }
+  return { misses, plan };
 }
 
 function prepareEmpiricalRoom(snapshot: OptimisationSnapshot, zone: Zone, retained: Retained,

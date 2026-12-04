@@ -102,6 +102,9 @@ export type HeatingModelSource =
   /** A heat pump's learned draw in one hour of its run: 0 the hour it starts in,
    * then its recovery hours, last steady running (planner/heat-pump-draw.ts). */
   | { kind: "heat_pump_run"; hour: number; band_c: number; revision: number }
+  /** A heat pump's learned draw at its own setting, by the room's and the outdoor temperature
+   * (planner/heat-pump-room.ts); `revision` is the stored room fit's. */
+  | { kind: "heat_pump_response"; revision: string | number | null }
   | { kind: "empirical" };
 
 export type HeatingModelRun = { from: number; through: number; source: HeatingModelSource };

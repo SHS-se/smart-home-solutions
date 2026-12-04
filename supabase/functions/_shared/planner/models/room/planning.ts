@@ -23,4 +23,7 @@ export interface PreparedRoom {
   passive_heat?: PassiveRoomHeat;
   rated_power_w: number;
   maximum_power_w_by_slot: number[];
+  /** The room's heat pump's learned draw at its own setting, when its only heater is one
+   * (planner/heat-pump-room.ts). Subject to change: room-heat-pump-model.md, "Heat pump runs". */
+  heat_pump_draw?: import("./heat-pump-draw.ts").HeatPumpDrawResponse;
 }

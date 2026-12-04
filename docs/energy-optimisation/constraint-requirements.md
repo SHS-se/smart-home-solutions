@@ -381,3 +381,12 @@ consumption. Its expected draw in a heating quarter follows its measured
 electrical model: more in the hours after a start than in steady running, by
 outdoor temperature. The instruction stays a whole-quarter Boolean. See
 [the planned draw](room-heat-pump-model.md#the-planned-draw-built-2-december-2026).
+
+User decisions, 4 December 2026, **subject to change** (built to be seen in a
+plan and revised): for a heat pump, heat is Heat at the unit's own setting and no
+heat is Off, and no thermostat setting is written. A heat pump with a learned
+draw response is planned from it, with a start counted as 0.75 kWh as a
+scheduling preference that never enters a cost. The Comfort + 0.5 °C ceiling
+that refuses a heating quarter does not apply to such a heat pump: at its own
+setting it settles where it settles. See
+[heat pump runs](room-heat-pump-model.md#heat-pump-runs-decided-4-december-2026-subject-to-change).

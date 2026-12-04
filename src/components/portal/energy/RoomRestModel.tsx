@@ -37,6 +37,7 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
   // Null or absent: the sun is not modelled for this room. Zero: modelled, and the room shows no warming from it.
   const sun = numbers.sun_c_per_h ?? null, sunNow = now.sun_c_per_h ?? null;
   const byOutdoor = numbers.heater_by_outdoor ?? null;
+  const draw = numbers.heat_pump_draw ?? null;
   const wall = numbers.sun_wall === 'south' ? t('söder', 'south') : numbers.sun_wall === 'east' ? t('öster', 'east') : numbers.sun_wall === 'west' ? t('väster', 'west') : null;
   const surroundings = t(`Rummet är ${number(now.room_c)} °C och det är ${number(now.outdoor_c)} °C ute.`, `The room is ${number(now.room_c)} °C and it is ${number(now.outdoor_c)} °C outdoors.`);
   const omitted = view.omitted_peers.map(key => {
@@ -87,6 +88,14 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
           {heater.lag_h > 0 && <>{' '}{t(`Värmen når rummet efter ungefär ${number(heater.lag_h)} h.`, `The heat takes about ${number(heater.lag_h)} h to reach the room.`)}</>}
         </Figure>
         : <Figure title={t('Värmaren', 'The heater')} value={null}>{t('Ingen värmare med känd elförbrukning i det här rummet.', 'No heater with known electricity in this room.')}</Figure>}
+      {draw && <Figure title={t('Värmepumpens effekt', "The heat pump's draw")}
+        value={t(`${draw.cold_room_w} W vid ${number(draw.cold_room_c)} °C i rummet, ${draw.warm_room_w} W vid ${number(draw.warm_room_c)} °C`,
+          `${draw.cold_room_w} W with the room at ${number(draw.cold_room_c)} °C, ${draw.warm_room_w} W at ${number(draw.warm_room_c)} °C`)}>
+        <span data-testid="room-rest-heat-pump-draw">{t(`Vad den drar när den värmer på sin egen inställning, vid ${number(draw.outdoor_c, 0)} °C ute: mindre ju varmare rummet är. Planer räknar med den här linjen.`,
+          `What it draws while it heats at its own setting, at ${number(draw.outdoor_c, 0)} °C outdoors: less the warmer the room. Plans count on this line.`)}</span>{' '}
+        {draw.less_w_per_5c_milder > 0 && <>{t(`${draw.less_w_per_5c_milder} W mindre för varje 5 °C mildare ute.`, `${draw.less_w_per_5c_milder} W less for every 5 °C milder outdoors.`)}{' '}</>}
+        {t(`Lärd från ${draw.hours} timmar mitt i dess körningar, oftast inom ${draw.error_w} W.`, `Learned from ${draw.hours} hours in the middle of its runs, typically within ${draw.error_w} W.`)}
+      </Figure>}
       {heater && now.hold_kw !== null && now.hold_kwh_per_day !== null && <Figure title={t(`Hålla ${number(now.room_c)} °C i dag`, `Keeping ${number(now.room_c)} °C today`)}
         value={now.hold_kw === 0 ? t('Ingen uppvärmning behövs', 'No heating needed') : t(`${number(now.hold_kwh_per_day)} kWh per dygn`, `${number(now.hold_kwh_per_day)} kWh per day`)}>
         {now.hold_kw === 0 ? t('Rummet håller sig över detta utan sin värmare.', 'The room stays above this without its heater.')

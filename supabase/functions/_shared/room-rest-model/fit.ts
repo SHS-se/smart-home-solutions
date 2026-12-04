@@ -33,6 +33,7 @@
  * measured heating outweighs hour by hour. See
  * docs/energy-optimisation/room-rest-model.md.
  */
+import type { HeatPumpDrawResponse } from "../planner/models/room/heat-pump-draw.ts";
 import { dayMeanOutdoor, type HourlyRoomSeries } from "./hourly.ts";
 import { hourlyWallIrradiance, type SunLocation } from "./sun.ts";
 
@@ -173,6 +174,10 @@ export interface RoomRestModel {
   /** Sum of the exchange rates: the fraction of the gap to rest closed per hour. */
   return_per_h: number;
   heater: RoomRestHeater | null;
+  /** A heat pump's draw while it heats at its own setting, by the room's and the outdoor temperature
+   * (heat-pump-draw.ts). Only on the model without doors or connected heaters, in a room heated only by
+   * a heat pump; absent where none was learned. Subject to change: room-heat-pump-model.md, "Heat pump runs". */
+  heat_pump_draw?: HeatPumpDrawResponse;
   fit: {
     from_hour: number;
     to_hour: number;

@@ -5,6 +5,8 @@
  * Every figure is computed from the same RoomRestModel; how a figure is worded
  * for the user never feeds back into the model.
  */
+import { heatPumpDrawW } from "../planner/models/room/heat-pump-draw.ts";
+import { fitHeatPumpDraw } from "./heat-pump-draw.ts";
 import { bridgePeerGaps, hourlyRoomSeries, selectPeers, UNMOVING_HOURS, withDefaultHeatingDirection, withoutUnmovingReadings, type HourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
 import { fitRoomRest, type RoomRestModel, type RoomRestOptions } from "./fit.ts";
 import { heaterCPerKwh, heaterOffChangeCPerH, holdingPowerKw, hourlyConnectedHeaterWarming, hourlyGivenWarming, hourlySunWarming, restTemperature, returnHalfLifeH, roomRestAtDoor, steadyLiftCPerKw, sunWarms } from "./forecast.ts";
@@ -48,6 +50,12 @@ export interface RoomRestView {
     /** A heat pump's warming per kWh at the cold and the warm end of the outdoor temperatures it
      * has run in; `heater_c_per_kwh` is then the cold end's. Null or absent for any other heater. */
     heater_by_outdoor?: null | { cold_c: number; cold_c_per_kwh: number; warm_c: number; warm_c_per_kwh: number };
+    /** A heat pump's learned draw while it heats at its own setting, from the line plans use
+     * (heat-pump-draw.ts): at `outdoor_c`, with the room at the cold and the warm end of the
+     * temperatures it was measured over, and how much less it draws for every 5 °C milder outdoors.
+     * Null or absent where none is learned. */
+    heat_pump_draw?: null | { outdoor_c: number; cold_room_c: number; cold_room_w: number; warm_room_c: number; warm_room_w: number;
+      less_w_per_5c_milder: number; hours: number; error_w: number };
     steady_lift_c_per_kw: number | null;
     full_power_lift_c: number | null;
     /** Warming from strong sun (SUN_REFERENCE_W_M2) on the wall the room is warmed through most, °C per hour;
@@ -276,7 +284,10 @@ export function fitRoomRestHistory(recorded: HourlyRoomSeries, options: RoomRest
   // The shares shown are of measured readings; the model also uses short bridged gaps.
   const present = peerShares(measured), all = withConnectedHeating(bridgePeerGaps(measured), options.location?.latitude);
   const { peers } = choosePeers(all, options), series = selectPeers(all, peers);
-  const model = fitRoomRest(series, options);
+  const fitted = fitRoomRest(series, options);
+  // A heat pump's draw is learned beside the room model from the same hours (heat-pump-draw.ts).
+  const draw = fitted && options.heater_follows_outdoor ? fitHeatPumpDraw(series, options) : null;
+  const model = fitted && draw ? { ...fitted, heat_pump_draw: draw } : fitted;
   const doors = model ? chooseDoors(series, options) : { doors: [], door_notes: [], door_model: null };
   return { series, all, peers, present, unmoving: removed, assumed_heating: directed.assumed, model, ...doors,
     ...(model ? chooseConnected(series, options, model, doors.doors) : { connected_heaters: [], connected_model: null }) };
@@ -324,9 +335,14 @@ export function roomRestViewFromFit(fit: RoomRestFit, options: RoomRestViewOptio
   const given = hourlyGivenWarming(series, model, options.location, true);
   const wall = model.sun ? SUN_WALLS.reduce((best, key) => model.sun![key] > model.sun![best] ? key : best) : null;
   const line = model.heater?.outdoor;
+  // The draw line is learned beside the model without doors or connected heaters, so it is read from there.
+  const draw = fit.model?.heat_pump_draw, drawAt = draw ? Math.min(draw.outdoor_range_c[1], Math.max(draw.outdoor_range_c[0], 0)) : 0;
   view.model = model;
   view.numbers = { return_half_life_h: optional(returnHalfLifeH(model), 2), heater_c_per_kwh: optional(model.heater?.c_per_kwh ?? null),
     heater_by_outdoor: line ? { cold_c: round(line.from_c, 1), cold_c_per_kwh: round(heaterCPerKwh(model, line.from_c)), warm_c: round(line.to_c, 1), warm_c_per_kwh: round(heaterCPerKwh(model, line.to_c)) } : null,
+    heat_pump_draw: draw ? { outdoor_c: round(drawAt, 1), cold_room_c: round(draw.room_range_c[0], 1), cold_room_w: Math.round(heatPumpDrawW(draw, draw.room_range_c[0], drawAt)),
+      warm_room_c: round(draw.room_range_c[1], 1), warm_room_w: Math.round(heatPumpDrawW(draw, draw.room_range_c[1], drawAt)),
+      less_w_per_5c_milder: Math.round(-5 * draw.w_per_outdoor_c), hours: draw.hours, error_w: Math.round(draw.error_w) } : null,
     steady_lift_c_per_kw: optional(lift, 2), full_power_lift_c: optional(lift === null || !model.heater ? null : lift * model.heater.rated_kw, 1),
     sun_c_per_h: model.sun && wall ? round(model.sun[wall] * SUN_REFERENCE_W_M2, 2) : null, sun_wall: sunny ? wall : null,
     rest_c_per_outdoor_c: model.return_per_h > 1e-9 ? round((model.outdoor_per_h + (model.outdoor_day_per_h ?? 0)) / model.return_per_h, 2) : null };

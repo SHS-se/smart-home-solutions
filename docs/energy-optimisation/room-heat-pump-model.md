@@ -6,6 +6,138 @@ order: the planned draw follows the unit's runs (built, "The planned draw"
 below); planned and metered electricity are compared hour by hour (done,
 "Planned against metered" below); then the outdoor-temperature term in the
 room fit (built, "Heat per kWh by outdoor temperature" below).
+On 4 December the owner and two reviews agreed a different way of planning a
+heat pump room: "Heat pump runs" below. It replaces the planned draw of
+2 December for a heat pump whose draw response has been learned. **Every
+decision in that section is subject to change:** it is built so the owner can
+see what it does in a plan, and it will be revised from there.
+
+## Heat pump runs (decided 4 December 2026; subject to change)
+
+**Everything in this section is subject to change.** The owner asked for it to be
+built so he can see how it looks in a plan, and to revise it from there
+("I want to see how it looks in the plan, and then we revise", 4 December 2026).
+None of it is a settled requirement yet, and none of it is a validity constraint.
+
+### What the owner asked for
+
+- A heat pump is not a resistive heater that can be switched every quarter at no
+  cost. It draws more when the room is cold, its compressor wears with starts, and
+  an inverter ramps down as the room comes up to temperature.
+- Rooms should be allowed to cool after their Comfort requirement is met.
+- The heat pump's own device model should state a preference for fewer, longer
+  heating runs. The pool heat pump's set of scheduling rules is not to be copied.
+- All of it while finding the cheapest schedule that meets comfort.
+- "Startup" is the first heating quarter. More electricity in later quarters is
+  the room being cold, not a continuing startup charge.
+
+### Decisions
+
+1. **The control is two states, and no thermostat setting is written.** For a heat
+   pump, heat is Heat at the unit's own setting and no heat is Off. The planner
+   chooses only which quarters are which; it never chooses or writes a thermostat
+   temperature. (Owner, 4 December 2026.) This is also the only condition the
+   owner's units' draw has been measured under: both have run at their own
+   setting all season.
+2. **The draw is learned from the room, not fixed.** A heating quarter draws what
+   the unit's learned *draw response* gives for the room's temperature at the
+   start of the quarter and the outdoor temperature: a straight line, falling as
+   the room warms. It replaces the steady figure and the start-up figures of
+   "The planned draw" for a heat pump that has one. The unit's own thermostat
+   ramping down near its setting is what the line describes.
+3. **The draw is worked out inside the search.** Each candidate quarter's draw
+   follows from that candidate's own room temperature, and the search carries one
+   more fact: whether the unit heated in the quarter before. There is no second
+   search over a relabelled draw table and no run clock.
+4. **A start counts as 0.75 kWh.** The heat pump's device model states how much
+   electricity a start is to be counted as; the search treats a start as if it
+   used that much at that quarter's import price, and so stops and restarts only
+   where that saves more. It is a scheduling preference stated by the heat pump
+   model, not measured wear, not a fee in SEK, not a planner rule and not a
+   scoring rule. It never enters a plan's cost or a saving. (0.75 kWh accepted by
+   the owner as a starting value, 4 December 2026.) No minimum run or pause is
+   imposed: the hour the start-up learner uses to define a start is not a
+   property of the equipment.
+5. **The Comfort ceiling does not stop a heat pump.** A resistive heater may not
+   lift a room above Comfort + 0.5 °C. A heat pump at its own setting settles where
+   it settles (in one of the owner's rooms, above that ceiling), and refusing it
+   there would switch it off and on about once an hour for as long as it runs.
+   (Owner, 4 December 2026, choosing to keep that room's Comfort as it was.)
+6. **Comfort stays first.** A room's Comfort deadlines are met before anything is
+   saved, exactly as for every other room. The owner's Comfort schedule is not
+   loosened: moving or shortening Comfort periods when prices are high was
+   discussed and deliberately left out of this first build.
+
+### What is built
+
+- *Learning* (`room-rest-model/heat-pump-draw.ts`). In the room's daily refit, for
+  a room heated only by a heat pump (`roomHeatedByHeatPump`), from the same stored
+  hours as the room model: the hours in the middle of a run (the unit heated in
+  the hour before, the hour itself and the hour after), the hour's metered kW
+  against the room's temperature the hour before and the hour's outdoor
+  temperature, weighted by recency as the room model is. Stored with the room's
+  model as `heat_pump_draw`; the line itself and how it is read are physics
+  (`planner/models/room/heat-pump-draw.ts`). Outside the room and outdoor temperatures it was
+  measured over, the line is held at the nearer end; nothing is extended beyond
+  what was measured. A fit that does not find the draw falling as the room warms,
+  or has too few such hours to draw a line through (24) or too narrow a spread of
+  room temperatures (1 °C), stores none, and the room is planned as before. That
+  is a choice of fallback, not a gate: nothing is left out of a plan.
+- *Planning* (`planner/heat-pump-room.ts`, called from `rules-room-services.ts`).
+  A room whose only heater is a heat pump with a stored draw response, and whose
+  heater reaches the room without delay, is planned by an exact search over
+  heat/off per quarter, on a 0.05 °C grid of room temperature and the unit's
+  heating state in the quarter before. Comfort shortfall is weighed far above any
+  price, as in every room; then the electricity at the quarter's price (forecast
+  surplus solar at the export price); then 0.75 kWh at the quarter's import price
+  for each start. The forward pass works each quarter out again at the room's
+  exact temperature. Retained and committed quarters keep their instruction. The
+  room's power ceiling admits the most the line ever draws; the household's
+  remaining headroom still applies. Any other heat pump room is planned as before.
+- *The unit's state at capture* comes from the room's last day of metered quarters
+  (the run already read for "The planned draw"). Where nothing is known the unit
+  is taken to be heating, so the plan's first quarter is never charged a start it
+  may not make.
+- *The comparison with the room left to its thermostat* follows the same draw
+  response, heating whenever the room is under the quarter's target.
+- *The plan records* `heating_model_use` source `heat_pump_response` for the
+  heater, with the stored fit's revision.
+
+### Evidence it was decided on (private; figures kept outside this repository)
+
+A private replay of the owner's 4 December plan and three weeks of the units'
+history at their own setting, written up beside the replay:
+
+- Both units draw clearly less as the room warms, at a given outdoor temperature.
+  A line in the room's temperature predicts held-out quarters better than the
+  hour of the run does, and rolled forward over held-out runs with the stored room
+  model it gave one room's run electricity to within a few per cent and the
+  other's within about a tenth, that room's model warming too slowly in the first hour.
+- The first quarter of a run adds only some tens of Wh. Electricity gives almost no
+  reason to avoid a start; the preference has to stand on its own.
+- With the Comfort ceiling kept, no start figure stopped one of the rooms being
+  switched off and on many times a day; without it, a start counted at 0.5 to
+  1.0 kWh gave one run per Comfort period, the room cooling in every setback, for a
+  little more electricity than the most fragmented plan.
+
+### Known approximations, not yet addressed
+
+- The line is learned from hourly means, with the room's previous hour standing in
+  for its temperature at the start of the quarter. In a fast recovery the plan
+  then reads the draw slightly low.
+- It is learned at one setting of the unit. If the owner changes the unit's own
+  setting, the line describes the old one until enough new hours are measured.
+- No first-quarter term: the first quarter draws what the room's temperature says.
+- One warming per kWh whatever the load; a unit working hard has a lower COP.
+- A room beside a heat pump room is still credited with the heat pump's usual
+  hours, not this plan's.
+- The Home Assistant app still carries out heat for a setpoint unit by setting it
+  1 to 2 °C above its own reading (the 27 November contract). Decision 1 needs the
+  app changed to Heat at the unit's own setting and Off before a heat pump is put
+  under control. Both units are in verification, so nothing is executed yet.
+- The search is in TypeScript, beside the native room kernel, so the shape can be
+  revised without a kernel build. If it stays, it belongs in the kernel.
+- The planner bench has no rooms, so it neither scores nor needs the start figure.
 
 ## The planned draw (built 2 December 2026)
 
