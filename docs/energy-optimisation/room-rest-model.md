@@ -308,20 +308,25 @@ and how something is explained must never change the model's behaviour.
 `view.ts` computes every figure from the same `RoomRestModel` that planning
 will use, and the browser draws them as given (`RoomRestModel.tsx`); it fits
 nothing. The section "How this room behaves" sits at the top of the room's
-Model tab, above the earlier run charts, which stay until the superseded
-learner is removed. It says that the model is being tested and is not yet used
-for planning.
+Model tab.
 
-Three figures, each for the newest hour with every reading:
+**Four boxes at most (owner, 4 December 2026: "horribly noisy … too much text
+and overexplaining … 4 boxes is more than enough").** Each box is a title, one
+rounded figure and at most one short line. Figures are rounded for reading:
+whole degrees, and a rate to one significant figure below 1 (0.42 → 0.4; a
+small rate such as 0.04 stays visible as 0.04). The heat pump's draw box was
+removed; the draw is still learned and planned with, just not shown here. The
+"not used for planning yet" subtitle was removed, since planning now reads this
+model. Rounding is display only and never changes the model.
 
-1. **With the heater off, right now:** "Cools 0.31 °C per hour" (or warms, or
-   holds steady), with the room and outdoor temperature it applies to and the
-   temperature at which the cooling stops. This is the return rate times the
-   distance to the resting temperature, worded as a rate.
-2. **The heater:** °C per kWh, the share of it that is measured and the heated
-   hours behind that share, and any delay.
-3. **Keeping the present temperature today:** kWh per day, the average kW, and
-   a note when that exceeds the heater.
+1. **Heater off:** "Cools 0.4 °C per hour" (or warms, or holds steady), then
+   "Room 22 °C, outdoors 7 °C. Levels off at 19 °C."
+2. **The heater:** "1.8 °C per kWh". For a heat pump the figure is at the
+   warmer of its two outdoor temperatures, with "At 12 °C outdoors. 1 at
+   −6 °C." "Still learning." only while under half of it is measured.
+3. **Keeping 22 °C today:** "6.6 kWh per day", with "More than the heater can
+   give." only when it is.
+4. **The sun:** "Warms 0.3 °C per hour", "In strong sun. Now 0."
 
 Then which connected rooms the model uses, and any it does not with the share
 of time their thermometer is present.

@@ -13,11 +13,11 @@ const MUTED = 'hsl(var(--muted-foreground))';
 const MEASURED = 'hsl(var(--foreground))';
 const HOUR_MS = 3_600_000;
 
-function Figure({ title, value, children }: { title: string; value: string | null; children: ReactNode }) {
+function Figure({ title, value, children }: { title: string; value: string | null; children?: ReactNode }) {
   return <div className="rounded-md border p-3">
     <div className="text-xs text-muted-foreground">{title}</div>
     {value && <div className="text-2xl font-semibold">{value}</div>}
-    <p className="text-xs text-muted-foreground">{children}</p>
+    {children && <p className="text-xs text-muted-foreground">{children}</p>}
   </div>;
 }
 
@@ -37,9 +37,14 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
   // Null or absent: the sun is not modelled for this room. Zero: modelled, and the room shows no warming from it.
   const sun = numbers.sun_c_per_h ?? null, sunNow = now.sun_c_per_h ?? null;
   const byOutdoor = numbers.heater_by_outdoor ?? null;
-  const draw = numbers.heat_pump_draw ?? null;
-  const wall = numbers.sun_wall === 'south' ? t('söder', 'south') : numbers.sun_wall === 'east' ? t('öster', 'east') : numbers.sun_wall === 'west' ? t('väster', 'west') : null;
-  const surroundings = t(`Rummet är ${number(now.room_c)} °C och det är ${number(now.outdoor_c)} °C ute.`, `The room is ${number(now.room_c)} °C and it is ${number(now.outdoor_c)} °C outdoors.`);
+  // The four boxes are rounded for reading at a glance: whole degrees, and a
+  // rate to one significant figure below 1 (0.42 → 0.4, 0.04 stays 0.04).
+  const degrees = (value: number) => number(value, 0);
+  const rate = (value: number) => value.toLocaleString(language, value >= 1 ? { maximumFractionDigits: 1 } : { maximumSignificantDigits: 1 });
+  const kwh = (value: number) => number(value, value < 10 ? 1 : 0);
+  const learning = heater !== null && heater.measured_share < 0.5;
+  const keeps = Boolean(heater) && now.hold_kw !== null && now.hold_kwh_per_day !== null;
+  const boxes = 2 + (keeps ? 1 : 0) + (sun !== null ? 1 : 0);
   const omitted = view.omitted_peers.map(key => {
     const share = Math.round((view.peer_coverage.find(peer => peer.key === key)?.share ?? 0) * 100);
     return t(`${name(key)} (termometern finns ${share} % av tiden)`, `${name(key)} (thermometer present ${share}% of the time)`);
@@ -62,53 +67,33 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
   const compared = typeof check?.energy_days === 'number' ? check.energy_days : null;
   const below = days.some(row => row.model !== null && row.model < 0);
   return <>
-    <div className={sun === null ? 'grid gap-3 md:grid-cols-3' : 'grid gap-3 sm:grid-cols-2 xl:grid-cols-4'}>
-      <Figure title={t('Med värmaren av, just nu', 'With the heater off, right now')}
+    <div className={boxes === 4 ? 'grid gap-3 sm:grid-cols-2 xl:grid-cols-4' : boxes === 3 ? 'grid gap-3 md:grid-cols-3' : 'grid gap-3 sm:grid-cols-2'}>
+      <Figure title={t('Värmaren av', 'Heater off')}
         value={steady ? t('Håller sig stilla', 'Holds steady')
-          : change < 0 ? t(`Svalnar ${number(-change, 2)} °C per timme`, `Cools ${number(-change, 2)} °C per hour`)
-            : t(`Värms ${number(change, 2)} °C per timme`, `Warms ${number(change, 2)} °C per hour`)}>
-        <span data-testid="room-rest-now">{surroundings}</span>
-        {!settles && !steady && <>{' '}{t('Mätningarna visar ännu inte var temperaturen stannar.', 'The readings do not yet show where the temperature settles.')}</>}
-        {settles && now.rest_c !== null && !steady && <>{' '}{change < 0
-          ? t(`Avsvalningen saktar in när rummet blir kallare och stannar vid ungefär ${number(now.rest_c)} °C.`, `The cooling slows as the room gets colder and stops at about ${number(now.rest_c)} °C.`)
-          : t(`Rummet värms mot ungefär ${number(now.rest_c)} °C.`, `The room warms towards about ${number(now.rest_c)} °C.`)}</>}
-        {settles && typeof numbers.rest_c_per_outdoor_c === 'number' && numbers.rest_c_per_outdoor_c >= 0.005 && <>{' '}<span data-testid="room-rest-outdoor">
-          {t(`Blir det 1 °C kallare ute och förblir så, stannar rummet ${number(numbers.rest_c_per_outdoor_c, 2)} °C lägre.`,
-            `If it turns 1 °C colder outdoors and stays so, the room settles ${number(numbers.rest_c_per_outdoor_c, 2)} °C lower.`)}</span></>}
+          : change < 0 ? t(`Svalnar ${rate(-change)} °C per timme`, `Cools ${rate(-change)} °C per hour`)
+            : t(`Värms ${rate(change)} °C per timme`, `Warms ${rate(change)} °C per hour`)}>
+        <span data-testid="room-rest-now">{t(`Rummet ${degrees(now.room_c)} °C, ute ${degrees(now.outdoor_c)} °C.`, `Room ${degrees(now.room_c)} °C, outdoors ${degrees(now.outdoor_c)} °C.`)}
+          {settles && now.rest_c !== null && !steady && <>{' '}{t(`Stannar vid ${degrees(now.rest_c)} °C.`, `Levels off at ${degrees(now.rest_c)} °C.`)}</>}</span>
       </Figure>
       {heater && numbers.heater_c_per_kwh !== null
-        ? <Figure title={t('Värmaren', 'The heater')} value={byOutdoor
-          ? t(`${number(byOutdoor.warm_c_per_kwh, 2)} °C per kWh vid ${number(byOutdoor.warm_c, 0)} °C ute, ${number(byOutdoor.cold_c_per_kwh, 2)} vid ${number(byOutdoor.cold_c, 0)} °C`,
-            `${number(byOutdoor.warm_c_per_kwh, 2)} °C per kWh at ${number(byOutdoor.warm_c, 0)} °C outdoors, ${number(byOutdoor.cold_c_per_kwh, 2)} at ${number(byOutdoor.cold_c, 0)} °C`)
-          : t(`${number(numbers.heater_c_per_kwh, 2)} °C per kWh`, `${number(numbers.heater_c_per_kwh, 2)} °C per kWh`)}>
-          {byOutdoor && <><span data-testid="room-rest-heat-pump">{t('En värmepump ger mindre värme per kWh när det är kallt ute. Mellan de två temperaturerna följer värdet en rät linje; kallare eller varmare än så gäller det närmaste värdet.',
-            'A heat pump gives less heat per kWh when it is cold outdoors. Between the two temperatures the figure follows a straight line; colder or warmer than that the nearer figure applies.')}</span>{' '}</>}
-          {t(`${Math.round(heater.measured_share * 100)} % mätt från ${heater.heated_hours} timmars uppvärmning. Resten är ett startvärde som används tills mer uppvärmning har mätts.`,
-            `${Math.round(heater.measured_share * 100)}% measured from ${heater.heated_hours} hours of heating. The rest is a starting value used until more heating is measured.`)}
-          {heater.lag_h > 0 && <>{' '}{t(`Värmen når rummet efter ungefär ${number(heater.lag_h)} h.`, `The heat takes about ${number(heater.lag_h)} h to reach the room.`)}</>}
+        ? <Figure title={t('Värmaren', 'The heater')}
+          value={t(`${rate(byOutdoor ? byOutdoor.warm_c_per_kwh : numbers.heater_c_per_kwh)} °C per kWh`, `${rate(byOutdoor ? byOutdoor.warm_c_per_kwh : numbers.heater_c_per_kwh)} °C per kWh`)}>
+          {(byOutdoor || learning) && <>
+            {byOutdoor && t(`Vid ${degrees(byOutdoor.warm_c)} °C ute. ${rate(byOutdoor.cold_c_per_kwh)} vid ${degrees(byOutdoor.cold_c)} °C.`,
+              `At ${degrees(byOutdoor.warm_c)} °C outdoors. ${rate(byOutdoor.cold_c_per_kwh)} at ${degrees(byOutdoor.cold_c)} °C.`)}
+            {byOutdoor && learning && ' '}
+            {learning && t('Lär sig fortfarande.', 'Still learning.')}
+          </>}
         </Figure>
-        : <Figure title={t('Värmaren', 'The heater')} value={null}>{t('Ingen värmare med känd elförbrukning i det här rummet.', 'No heater with known electricity in this room.')}</Figure>}
-      {draw && <Figure title={t('Värmepumpens effekt', "The heat pump's draw")}
-        value={t(`${draw.cold_room_w} W vid ${number(draw.cold_room_c)} °C i rummet, ${draw.warm_room_w} W vid ${number(draw.warm_room_c)} °C`,
-          `${draw.cold_room_w} W with the room at ${number(draw.cold_room_c)} °C, ${draw.warm_room_w} W at ${number(draw.warm_room_c)} °C`)}>
-        <span data-testid="room-rest-heat-pump-draw">{t(`Vad den drar när den värmer på sin egen inställning, vid ${number(draw.outdoor_c, 0)} °C ute: mindre ju varmare rummet är. Planer räknar med den här linjen.`,
-          `What it draws while it heats at its own setting, at ${number(draw.outdoor_c, 0)} °C outdoors: less the warmer the room. Plans count on this line.`)}</span>{' '}
-        {draw.less_w_per_5c_milder > 0 && <>{t(`${draw.less_w_per_5c_milder} W mindre för varje 5 °C mildare ute.`, `${draw.less_w_per_5c_milder} W less for every 5 °C milder outdoors.`)}{' '}</>}
-        {t(`Lärd från ${draw.hours} timmar mitt i dess körningar, oftast inom ${draw.error_w} W.`, `Learned from ${draw.hours} hours in the middle of its runs, typically within ${draw.error_w} W.`)}
-      </Figure>}
-      {heater && now.hold_kw !== null && now.hold_kwh_per_day !== null && <Figure title={t(`Hålla ${number(now.room_c)} °C i dag`, `Keeping ${number(now.room_c)} °C today`)}
-        value={now.hold_kw === 0 ? t('Ingen uppvärmning behövs', 'No heating needed') : t(`${number(now.hold_kwh_per_day)} kWh per dygn`, `${number(now.hold_kwh_per_day)} kWh per day`)}>
-        {now.hold_kw === 0 ? t('Rummet håller sig över detta utan sin värmare.', 'The room stays above this without its heater.')
-          : <>{t(`Ungefär ${number(now.hold_kw, 2)} kW i genomsnitt.`, `About ${number(now.hold_kw, 2)} kW on average.`)}
-            {now.hold_kw > heater.rated_kw && <>{' '}{t(`Det är mer än värmarens ${number(heater.rated_kw, 2)} kW.`, `That is more than the heater's ${number(heater.rated_kw, 2)} kW.`)}</>}</>}
-        {sun !== null && sun >= 0.005 && <>{' '}{t('Räknat med det senaste dygnets sol.', 'Counted with the last 24 hours of sun.')}</>}
+        : <Figure title={t('Värmaren', 'The heater')} value={null}>{t('Ingen värmare med känd elförbrukning.', 'No heater with known electricity.')}</Figure>}
+      {heater && now.hold_kw !== null && now.hold_kwh_per_day !== null && <Figure title={t(`Hålla ${degrees(now.room_c)} °C i dag`, `Keeping ${degrees(now.room_c)} °C today`)}
+        value={now.hold_kw === 0 ? t('Ingen uppvärmning', 'No heating needed') : t(`${kwh(now.hold_kwh_per_day)} kWh per dygn`, `${kwh(now.hold_kwh_per_day)} kWh per day`)}>
+        {now.hold_kw > heater.rated_kw && t('Mer än värmaren klarar.', 'More than the heater can give.')}
       </Figure>}
       {sun !== null && <Figure title={t('Solen', 'The sun')}
-        value={sun >= 0.005 ? t(`Värmer ${number(sun, 2)} °C per timme`, `Warms ${number(sun, 2)} °C per hour`) : t('Ingen mätbar uppvärmning', 'No measurable warming')}>
-        <span data-testid="room-rest-sun">{sun >= 0.005 && wall
-          ? t(`I stark sol från ${wall} (500 W/m² mot väggen).`, `In strong sun from the ${wall} (500 W/m² on the wall).`)
-          : t('Rummets temperatur följer inte solinstrålningen.', 'The room\'s temperature does not follow the sunshine.')}
-          {sun >= 0.005 && sunNow !== null && <>{' '}{t(`Just nu ${number(sunNow, 2)} °C per timme.`, `Right now ${number(sunNow, 2)} °C per hour.`)}</>}</span>
+        value={sun >= 0.005 ? t(`Värmer ${rate(sun)} °C per timme`, `Warms ${rate(sun)} °C per hour`) : t('Ingen mätbar effekt', 'No measurable effect')}>
+        {sun >= 0.005 && <span data-testid="room-rest-sun">{t('I stark sol.', 'In strong sun.')}
+          {sunNow !== null && <>{' '}{t(`Just nu ${rate(sunNow)}.`, `Now ${rate(sunNow)}.`)}</>}</span>}
       </Figure>}
     </div>
     {(view.peers.length > 0 || omitted.length > 0) && <p className="text-xs text-muted-foreground">
@@ -327,10 +312,7 @@ export default function RoomRestModel({ homeId, roomId, roomNames = {} }: { home
   }, [waiting, homeId, roomId, refetch]);
   const since = query.data?.from_at ? new Date(query.data.from_at).toLocaleDateString(language, { day: 'numeric', month: 'short', year: 'numeric' }) : null;
   return <section aria-label={t('Rummets vilomodell', 'Room resting model')} className="min-w-0 space-y-3 rounded-md border p-4 text-sm">
-    <div>
-      <h3 className="font-semibold">{t('Så beter sig rummet', 'How this room behaves')}</h3>
-      <p className="text-xs text-muted-foreground">{t('En ny modell som testas. Den används inte för planering ännu.', 'A new model being tested. It is not used for planning yet.')}</p>
-    </div>
+    <h3 className="font-semibold">{t('Så beter sig rummet', 'How this room behaves')}</h3>
     {query.data ? <>
       <RestBody view={query.data} roomNames={roomNames} />
       {query.data.history && since && <p className="text-xs text-muted-foreground" data-testid="room-rest-history">

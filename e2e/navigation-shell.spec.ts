@@ -592,15 +592,15 @@ test.describe('staff navigation shell', () => {
     const panel = page.getByRole('region', {name: 'Valt rum'});
     await panel.getByRole('button', {name: 'Modell', exact: true}).click();
     const rest = panel.getByRole('region', {name: 'Rummets vilomodell'});
-    await expect(rest).toContainText('Svalnar 0,31 °C per timme');
-    await expect(rest.getByTestId('room-rest-now')).toHaveText('Rummet är 20,5 °C och det är 4 °C ute.');
-    await expect(rest.getByTestId('room-rest-outdoor')).toHaveText('Blir det 1 °C kallare ute och förblir så, stannar rummet 0,44 °C lägre.');
-    await expect(rest).toContainText('stannar vid ungefär 16,4 °C');
-    await expect(rest).toContainText('0,61 °C per kWh');
-    await expect(rest).toContainText('82 % mätt från 40 timmars uppvärmning');
-    await expect(rest).toContainText('12,2 kWh per dygn');
-    await expect(rest).toContainText('Värmer 0,42 °C per timme');
-    await expect(rest.getByTestId('room-rest-sun')).toHaveText('I stark sol från öster (500 W/m² mot väggen). Just nu 0,15 °C per timme.');
+    // The four boxes are rounded: whole degrees, rates to one significant figure below 1.
+    await expect(rest).toContainText('Svalnar 0,3 °C per timme');
+    await expect(rest.getByTestId('room-rest-now')).toHaveText('Rummet 21 °C, ute 4 °C. Stannar vid 16 °C.');
+    await expect(rest).toContainText('0,6 °C per kWh');
+    await expect(rest).not.toContainText('Lär sig fortfarande');
+    await expect(rest).toContainText('Hålla 21 °C i dag');
+    await expect(rest).toContainText('12 kWh per dygn');
+    await expect(rest).toContainText('Värmer 0,4 °C per timme');
+    await expect(rest.getByTestId('room-rest-sun')).toHaveText('I stark sol. Just nu 0,2.');
     await expect(rest.getByTestId('room-rest-unmoving')).toContainText('37 timmar används inte');
     await expect(rest.getByTestId('room-rest-thermometer')).toContainText('Den nya visar 0,9 °C lägre än den gamla');
     await expect(rest.getByTestId('room-rest-assumed-heating')).toContainText('412 timmars el räknas som uppvärmning');

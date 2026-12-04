@@ -383,7 +383,9 @@ the heater has run in:
 - The stored model carries the line (`heater.outdoor`); a fit stored before
   this has none and plans as before until its daily refit.
 - Shown on the room's Model tab as two figures, the warming per kWh at the
-  warm and at the cold end, with one sentence saying why.
+  warm and at the cold end (since 4 December 2026 rounded, in one short line;
+  the separate box for the unit's learned draw was removed from the tab at the
+  owner's request, and the draw is still planned with).
 - In planning the room form already had a heater gain that follows the outdoor
   temperature (`roomHeaterGain`); it gained the range it is held over. The
   planner's kernel reproduces the model to 1e-9 °C from far colder to far
