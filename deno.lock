@@ -452,7 +452,7 @@
         "npm:react-markdown@^10.1.0",
         "npm:react-pdf@^10.4.1",
         "npm:react-resizable-panels@^2.1.9",
-        "npm:react-router-dom@^7.12.0",
+        "npm:react-router-dom@^7.18.7",
         "npm:react@^18.3.1",
         "npm:recharts@^2.15.4",
         "npm:remark-gfm@^4.0.1",
@@ -474,8 +474,9 @@
       ],
       "overrides": {
         "@typescript-eslint/typescript-estree": {
-          "minimatch": "^11.0.5"
-        }
+          "minimatch": "^11.0.8"
+        },
+        "ws": "^8.23.0"
       }
     }
   }
