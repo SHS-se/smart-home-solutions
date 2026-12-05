@@ -68,6 +68,14 @@ None of it is a settled requirement yet, and none of it is a validity constraint
    loosened: moving or shortening Comfort periods when prices are high was
    discussed and deliberately left out of this first build.
 
+7. **A planned Heat quarter is a run, not a room thermostat opportunity.**
+   The app must leave the unit in Heat throughout that quarter so it can ramp
+   down at its own setting, even when the room exceeds a compiled target.
+   This applies to retained runs and to heat pumps without a learned draw.
+   Economic OFF maintains the room floor; explicit overrides and capacity
+   pauses retain their existing control. Inverter-only rooms publish the
+   configured floor as their numeric room target. (Owner, 5 December 2026.)
+
 ### What is built
 
 - *Learning* (`room-rest-model/heat-pump-draw.ts`). In the room's daily refit, for

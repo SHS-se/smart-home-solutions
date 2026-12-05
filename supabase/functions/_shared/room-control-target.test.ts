@@ -50,15 +50,15 @@ Deno.test('retained economic OFF still prices floor heat, with the floor as the 
   assert(found.power.synthetic_relay[0]>0);
   assertEquals(found.control_targets![z.key][0],18);
 });
-Deno.test('heat pump compiler handles strict boundaries, retained OFF and real floor starts',()=>{
+Deno.test('heat pump runs ignore room-goal boundaries while OFF keeps real floor starts',()=>{
   const q={hours:.25,decay:1,offset_c:0,gain_c_per_w:.001,outdoor_c:5,required_c:18,
     room_floor_c:18,maximum_w:1000,fixed:null,import_sek_per_kwh:1,export_sek_per_kwh:0,surplus_w:0};
-  for(const start of [17,18,18.05,19.1,21.2]) for(const before of [false,true]) {
+  for(const start of [17,18,18.05,19.1,21.2,27]) for(const before of [false,true]) {
     const on=projectHeatPumpControl(q,start,before,true,500);
-    assert(on.goal_c>=18); assertEquals(on.power_w,500);
+    assertEquals(on.goal_c,18); assertEquals(on.power_w,500);
     assertAlmostEquals(on.temperature,start+.5,1e-9);
   }
-  const off=projectHeatPumpControl({...q,fixed:false,fixed_goal_c:24},20,false,false,500);
+  const off=projectHeatPumpControl({...q,fixed:false},20,false,false,500);
   assertEquals(off.goal_c,18); assertEquals(off.power_w,0);
   const floor=projectHeatPumpControl(q,17,false,false,500);
   assertEquals(floor.goal_c,18); assert(floor.power_w>0); assertEquals(floor.starts,1);

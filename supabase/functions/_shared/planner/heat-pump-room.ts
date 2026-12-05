@@ -37,7 +37,6 @@ export interface HeatPumpRoomQuarter {
   required_c: number;
   room_floor_c?: number;
   room_floor_maximum_w?: number;
-  fixed_goal_c?: number;
   /** The most the room may draw this quarter, W. */
   maximum_w: number;
   /** A retained or committed instruction: the unit heats (true) or not (false) whatever the search finds. */
@@ -70,44 +69,24 @@ function energyCost(q: HeatPumpRoomQuarter, watts: number): number {
   return q.hours / 1000 * (q.export_sek_per_kwh * covered + q.import_sek_per_kwh * (watts - covered));
 }
 
-/** Compile a finite room goal from a candidate opportunity and replay the same latch.
+/** Scheduled Heat is a whole-quarter run; only OFF quarters use the room floor latch.
  * The learned electrical draw remains quarter-start based, as in the search. */
-export function projectHeatPumpControl(q: HeatPumpRoomQuarter, initialC: number, before: boolean, opportunity: boolean, draw: number, certify = true) {
+export function projectHeatPumpControl(q: HeatPumpRoomQuarter, initialC: number, before: boolean, opportunity: boolean, draw: number) {
   const floor = q.room_floor_c!;
   const steps = Math.ceil(q.hours * 60);
   const decay = steps ? Math.pow(q.decay, 1 / steps) : 1;
   const share = steps ? q.decay === 1 ? 1 / steps : (1 - decay) / (1 - q.decay) : 0;
-  const fixedGoal = !opportunity || q.fixed_goal_c == null ? undefined : Math.max(floor, q.fixed_goal_c);
-  const replay = (goal?: number) => {
-    let temperature = initialC, heating = before, energySteps = 0, starts = 0, offMax = -Infinity, onMax = -Infinity;
-    const observe = () => { if (heating) onMax = Math.max(onMax, temperature); else offMax = Math.max(offMax, temperature); };
-    for (let k = 0; k < steps; k++) {
-      if (opportunity) observe();
-      const target = opportunity ? goal : floor;
-      const requested = target === undefined || temperature < target + (heating ? .25 : 0);
-      const on = requested && (draw <= (q.room_floor_maximum_w ?? q.maximum_w) + 1e-6 || q.fixed === true && opportunity);
-      if (on && !heating) starts++;
-      energySteps += Number(on);
-      temperature = decay * temperature + share * (q.offset_c + q.gain_c_per_w * (on ? draw : 0));
-      heating = on;
-    }
-    if (opportunity) observe();
-    return {temperature, heating, power_w: steps ? draw * energySteps / steps : 0, starts, offMax, onMax};
-  };
-  const projected = replay(fixedGoal);
-  const accepts = (goal: number) => projected.offMax < goal && projected.onMax < goal + .25;
-  const lower = Math.max(projected.offMax, projected.onMax - .25);
-  let goal = fixedGoal ?? (!opportunity || accepts(floor) ? floor : (Math.floor(lower * 10) + 1) / 10);
-  if (fixedGoal === undefined && !accepts(goal)) goal += .1;
-  if (!certify) return {...projected, goal_c: goal};
-  // The chosen target is an instruction: the finite-controller replay must
-  // produce the same power, starts and state as its economic opportunity.
-  const finite = replay(goal);
-  if (finite.temperature !== projected.temperature || finite.heating !== projected.heating ||
-      finite.power_w !== projected.power_w || finite.starts !== projected.starts) {
-    throw new Error("Heat pump room goal does not reproduce its heating trace");
+  let temperature = initialC, heating = before, energySteps = 0, starts = 0;
+  for (let k = 0; k < steps; k++) {
+    const requested = opportunity || temperature < floor + (heating ? .25 : 0);
+    const on = requested && (draw <= (q.room_floor_maximum_w ?? q.maximum_w) + 1e-6 || q.fixed === true && opportunity);
+    if (on && !heating) starts++;
+    energySteps += Number(on);
+    temperature = decay * temperature + share * (q.offset_c + q.gain_c_per_w * (on ? draw : 0));
+    heating = on;
   }
-  return {...finite, goal_c: goal};
+  // The numeric room target remains its requirement, never a stop for a Heat run.
+  return {temperature, heating, power_w: steps ? draw * energySteps / steps : 0, starts, goal_c: floor};
 }
 
 /**
@@ -129,12 +108,12 @@ export function planHeatPumpRoom(startC: number, heatingBefore: boolean, quarter
   // values[i][p]: cost from the start of quarter i on, with the unit heating (p = 1) or not in the quarter before.
   const values: [Float64Array, Float64Array][] = new Array(n + 1);
   values[n] = [new Float64Array(size), new Float64Array(size)];
-  const choose = (i: number, temperature: number, before: boolean, certify = false) => {
+  const choose = (i: number, temperature: number, before: boolean) => {
     const q = quarters[i], next = values[i + 1];
     if (q.room_floor_c !== undefined) {
       const draw = heatPumpDrawW(response, temperature, q.outdoor_c);
       const evaluate = (opportunity: boolean) => {
-        const projected = projectHeatPumpControl(q, temperature, before, opportunity, draw, certify);
+        const projected = projectHeatPumpControl(q, temperature, before, opportunity, draw);
         const value = energyCost(q, projected.power_w) + SHORTFALL_WEIGHT * Math.max(0, q.required_c - projected.temperature) +
           projected.starts * startKwh * q.import_sek_per_kwh + read(next[Number(projected.heating)], projected.temperature);
         return {...projected, heat: opportunity, value, draw};
@@ -170,7 +149,7 @@ export function planHeatPumpRoom(startC: number, heatingBefore: boolean, quarter
   const plan: HeatPumpRoomPlan = { heating: [], power_w: [], draw_w: [], temperature_c: [], shortfall_c: [], starts: 0 };
   let temperature = startC, before = heatingBefore;
   for (let i = 0; i < n; i++) {
-    const step = choose(i, temperature, before, true);
+    const step = choose(i, temperature, before);
     plan.starts += step.starts;
     plan.heating.push(step.heat);
     plan.draw_w.push(step.draw);

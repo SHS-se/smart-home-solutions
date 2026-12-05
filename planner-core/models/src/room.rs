@@ -203,8 +203,9 @@ pub fn project_traced(
     project_dispatch::<true>(q, thermostats, initial, targets, relay, out);
 }
 /// Project room policy with the same latch, admission and thermal kernel.
-/// `forced` is used only while compiling economic opportunities; finite replay
-/// uses zero and the compiled goal, with identical admission priority.
+/// `forced` requests continuous Heat for selected inverter runs. It also compiles
+/// other economic opportunities before their finite-goal replay. Every request
+/// uses the same admission priority.
 pub fn project_room_control_untraced(
     q: &Interval,
     controls: &[Thermostat],

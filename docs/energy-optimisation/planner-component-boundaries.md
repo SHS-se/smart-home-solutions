@@ -1108,3 +1108,15 @@ synthesized from native temperatures or a prediction endpoint.
 Current room-rest capture continues to strip retired network models. Connected
 room-rest forcing follows this same scalar path; this change does not reactivate
 the earlier learner or network planner.
+
+### Inverter run demand (5 December 2026)
+
+Economic ON on an inverter remains requested throughout the interval; the
+unit owns modulation. The learned heat-pump projector uses the Boolean run
+or, during OFF, the existing room-floor latch. The native interval search
+uses its existing inverter classification to keep selected inverter demand
+in retained and finite replay, through the same admission kernel. Only
+resistive ON members constrain finite-goal inference. Inverter-only rooms
+publish the configured floor; mixed rooms preserve their resistive goal.
+The app resolves this distinction in the existing shared room-demand reader,
+so dispatch and capacity recovery agree without new transport fields.

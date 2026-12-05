@@ -177,19 +177,19 @@ Deno.test("a heat pump room without a learned draw is planned exactly as before"
   assert(without.heating_model_use!.synthetic_room.electrical.synthetic_relay.every(span => span.source.kind !== "heat_pump_response"));
 });
 
-Deno.test("finite heat-pump goals reproduce floor starts, learned draw and economic preheat", () => {
+Deno.test("heat-pump runs reproduce floor starts and ramping draw without a room-goal cutoff", () => {
   const quarters = day(i => i % 96 < 16 ? .1 : 3).map(q => ({...q, room_floor_c:q.required_c, room_floor_maximum_w:5000}));
   const plan = planHeatPumpRoom(16.8, false, quarters, strong);
-  assert(plan.room_targets_c!.some((goal,i) => quarters[i].room_floor_c === 17 && goal > 17 && goal !== 21));
+  assertEquals(plan.room_targets_c, quarters.map(q => q.room_floor_c));
   let temperature = 16.8, before = false, starts = 0;
   for (let i=0;i<quarters.length;i++) {
     const q=quarters[i], draw=heatPumpDrawW(strong,temperature,q.outdoor_c);
-    const goal=plan.heating[i]?plan.room_targets_c![i]:q.room_floor_c;
+    const floor=q.room_floor_c;
     assertAlmostEquals(plan.draw_w[i],draw,1e-9);
     const decay=Math.pow(q.decay,1/15),share=(1-decay)/(1-q.decay);
     let powered=0;
     for(let k=0;k<15;k++) {
-      const on=temperature<goal+(before?.25:0);
+      const on=plan.heating[i]||temperature<floor+(before?.25:0);
       if(on&&!before) starts++;
       powered+=Number(on); before=on;
       temperature=decay*temperature+share*(q.offset_c+q.gain_c_per_w*(on?draw:0));
@@ -198,4 +198,23 @@ Deno.test("finite heat-pump goals reproduce floor starts, learned draw and econo
     assertAlmostEquals(plan.power_w[i],draw*powered/15,1e-9);
   }
   assertEquals(plan.starts,starts);
+});
+
+Deno.test("retained inverter Heat ignores an old finite goal and publishes the room floor", () => {
+  // Synthetic warm room with a retained goal it has already exceeded.
+  for (const draw of [strong, undefined]) {
+    const s = heatPumpRoom(draw), zone = s.thermal_zones![0], key = s.device_models[0].key;
+    zone.start_temperature_c = 23;
+    zone.target_c = s.slots.map(() => 18);
+    zone.comfort_min_c = [...zone.target_c];
+    zone.comfort_max_c = s.slots.map(() => 25);
+    s.room_targets = {members:{[zone.key]:[key]},slots:s.slots.map(() => ({[zone.key]:{mode:'low-temp',target_c:18}}))};
+    const retained = s.slots.map(() => ({device_commands:{[key]:{type:'heating_schedule' as const,heating:true}},
+      room_control_targets:{[zone.key]:18}}));
+    const result = prepareRoomServices(s, retained);
+    assert(result.commands[key].every(c => c.type === 'heating_schedule' && c.heating));
+    assert(result.power[key].every(watts => watts > 0));
+    assertEquals(result.control_targets![zone.key], zone.target_c);
+    if (draw) assertAlmostEquals(result.power[key][0], heatPumpDrawW(draw,23,5), 1e-9);
+  }
 });

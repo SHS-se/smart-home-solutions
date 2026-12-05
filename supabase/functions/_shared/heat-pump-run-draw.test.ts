@@ -188,7 +188,7 @@ Deno.test("a second search that cannot be made keeps the first programme, carrie
   assertEquals(programmeDraws(heaters, outdoor, [[false], [false]]).map(draws => draws[0].watts), [2000, 2000]);
 });
 
-Deno.test('run-following room control recompiles goals and prices floor-driven heat with its actual latches', async()=>{
+Deno.test('run-following inverter control prices uninterrupted runs and floor-driven heat with actual latches', async()=>{
   const {planRoomHeating}=await import('./room-heating-schedule.ts');
   const s=heatPumpHome({age_quarters:null,idle_quarters:4}),zone=s.thermal_zones![0];
   zone.start_temperature_c=17;
@@ -208,15 +208,15 @@ Deno.test('run-following room control recompiles goals and prices floor-driven h
   const result=followRunDraws(zone,{quarters,heaters,outdoor,interval_heaters,interval_initial_heating},first,q=>planRoomHeating(17,[],q,0,undefined,interval_heaters,interval_initial_heating));
   assertEquals(result.plan.relays_on,first.relays_on);
   assert(result.plan.interval_power_w![0][0]>0);
-  assert(result.plan.room_targets_c!.some((goal,i)=>goal!==first.room_targets_c![i]),'changed draw needs newly compiled control goals');
+  assertEquals(result.plan.room_targets_c,quarters.map(q=>q.room_floor_c),'draw changes cannot turn inverter runs into finite-goal control');
   const ownDraws=programmeDraws(heaters,outdoor,result.plan.interval_heating!);
   assertEquals(result.quarters.map(q=>q.relay_w),ownDraws.map(row=>row.map(draw=>draw.watts)));
   let temperature=17,on=false;
   for(let i=0;i<quarters.length;i++) {
-    const q=result.quarters[i],target=opportunities[i]?result.plan.room_targets_c![i]:18;
+    const q=result.quarters[i];
     let energy=0;
     for(let k=0;k<15;k++) {
-      on=temperature<target+(on?.25:0); const watts=on?q.relay_w[0]:0;
+      on=opportunities[i]||temperature<18+(on?.25:0); const watts=on?q.relay_w[0]:0;
       energy+=watts/60; temperature=q.step.decay*temperature+q.step.offset_c+q.step.gain_c_per_w*watts;
     }
     assertAlmostEquals(result.plan.temperature_c[i],temperature,1e-9);

@@ -343,15 +343,26 @@ struct Continuation<'a> {
     memo: &'a mut ProjectionMemo,
     unreached: &'a mut bool,
 }
+fn inverter_mask(heaters: Option<&[IntervalHeaterPower]>) -> usize {
+    heaters
+        .unwrap_or(&[])
+        .iter()
+        .enumerate()
+        .fold(0, |mask, (j, heater)| {
+            mask | (usize::from(matches!(heater, IntervalHeaterPower::Inverter)) << j)
+        })
+}
 struct IntervalSearch {
+    inverter_mask: usize,
     controls: Vec<Thermostat>,
     targets: Vec<f64>,
     projection: Projection,
     replay: Projection,
 }
 impl IntervalSearch {
-    fn new(count: usize) -> Self {
+    fn new(count: usize, inverter_mask: usize) -> Self {
         Self {
+            inverter_mask,
             controls: (0..count)
                 .map(|_| Thermostat {
                     minimum_c: 0.,
@@ -433,7 +444,7 @@ impl IntervalSearch {
             .room_target
             .as_ref()
             .and_then(|room| room.fixed_c)
-            .filter(|_| committed_mask != 0)
+            .filter(|_| committed_mask & !self.inverter_mask != 0)
             .map(|goal| goal.max(floor));
         for (j, target) in self.targets.iter_mut().enumerate() {
             *target = if committed_mask & (1 << j) != 0 {
@@ -448,7 +459,7 @@ impl IntervalSearch {
             initial,
             &self.targets,
             if committed_goal.is_some() {
-                0
+                committed_mask & self.inverter_mask
             } else {
                 committed_mask
             },
@@ -480,7 +491,7 @@ impl IntervalSearch {
                 .room_target
                 .as_ref()
                 .and_then(|room| room.fixed_c)
-                .filter(|_| mask != 0)
+                .filter(|_| mask & !self.inverter_mask != 0)
                 .map(|goal| goal.max(floor));
             for (j, target) in self.targets.iter_mut().enumerate() {
                 *target = if opportunity.on[j] {
@@ -499,7 +510,11 @@ impl IntervalSearch {
                 &self.controls,
                 initial,
                 &self.targets,
-                if retained.is_some() { 0 } else { mask },
+                if retained.is_some() {
+                    mask & self.inverter_mask
+                } else {
+                    mask
+                },
                 &mut self.projection,
             );
             let watts = self.projection.power.iter().sum();
@@ -532,8 +547,12 @@ impl IntervalSearch {
                     best = value;
                     best_watts = watts;
                     if let Some(out) = output.as_deref_mut() {
+                        // Inverters keep their run; only resistive members need a
+                        // finite goal to reproduce the selected opportunity trace.
                         let goal = retained
-                            .or_else(|| self.projection.room_goal(mask, floor))
+                            .or_else(|| {
+                                self.projection.room_goal(mask & !self.inverter_mask, floor)
+                            })
                             .ok_or("Room control trace has no finite goal")?;
                         let targets: Vec<_> = opportunity
                             .on
@@ -545,7 +564,7 @@ impl IntervalSearch {
                             &self.controls,
                             initial,
                             &targets,
-                            0,
+                            mask & self.inverter_mask,
                             &mut self.replay,
                         );
                         if self.replay.state.temperature != self.projection.state.temperature
@@ -590,6 +609,7 @@ impl IntervalSearch {
 }
 
 struct Search<'a> {
+    inverter_mask: usize,
     interval: Option<IntervalSearch>,
     memo: ProjectionMemo,
     thermostats: &'a [Thermostat],
@@ -617,7 +637,7 @@ fn js_round(value: f64) -> f64 {
     }
 }
 impl<'a> Search<'a> {
-    fn new(thermostats: &'a [Thermostat], payload_limit: usize) -> Self {
+    fn new(thermostats: &'a [Thermostat], inverter_mask: usize, payload_limit: usize) -> Self {
         let n = thermostats.len();
         // Cache native command conversion, never quantize a new command.
         // Oversized ranges use identical arithmetic only when visited.
@@ -640,6 +660,7 @@ impl<'a> Search<'a> {
             .map(|v| v.len() * std::mem::size_of::<f64>())
             .sum::<usize>();
         Self {
+            inverter_mask,
             interval: None,
             memo: ProjectionMemo {
                 payload_limit: payload_limit.saturating_sub(target_bytes),
@@ -668,7 +689,7 @@ impl<'a> Search<'a> {
         if q.room_floor_c.is_some() {
             return self
                 .interval
-                .get_or_insert_with(|| IntervalSearch::new(q.relay_w.len()))
+                .get_or_insert_with(|| IntervalSearch::new(q.relay_w.len(), self.inverter_mask))
                 .choose(
                     initial,
                     q,
@@ -1178,7 +1199,11 @@ fn plan_rows(
             })
         })
         .collect();
-    let mut search = Search::new(thermostats, payload_limit);
+    let mut search = Search::new(
+        thermostats,
+        inverter_mask(input.interval_heaters.as_deref()),
+        payload_limit,
+    );
     let reachable = if restrict {
         reachable_rows(input, &grid, top)
     } else {
@@ -1366,7 +1391,7 @@ fn interval_reference(input: &Input) -> Option<Plan> {
         points: 1,
         masks: 1 << count,
     };
-    let mut work = IntervalSearch::new(count);
+    let mut work = IntervalSearch::new(count, inverter_mask(input.interval_heaters.as_deref()));
     let mut result = Plan::default();
     for q in &input.quarters {
         let on: Vec<_> = q
@@ -1576,6 +1601,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn retained_inverter_runs_keep_heat_while_resistive_members_keep_their_goal() {
+        // Synthetic mixed room: both opportunities are retained ON, but only
+        // the inverter may run above the shared target. Floor and capacity remain.
+        let step = serde_json::json!({"decay":1.,"offset_c":0.,"stored_heat_release":0.,
+            "gain_c_per_w":0.00002,"stored_heat_gain_c_per_w":0.,"carry":0.});
+        for (start, opportunity, budget, expected) in [
+            (23., true, 1000., vec![400., 0.]),
+            (23., false, 1000., vec![0., 0.]),
+            (17., false, 1000., vec![400., 600.]),
+            (23., true, 300., vec![0., 0.]),
+        ] {
+            let q = serde_json::json!({"hours":0.25,"steps":15,"step":step,"transition":step,
+                "required_c":18.,"maximum_c":25.,"maximum_w":1000.,"relay_w":[400.,600.],
+                "fixed_relays":[opportunity,opportunity],"fixed_targets_c":[],
+                "import_sek_per_kwh":1.,"export_sek_per_kwh":0.,"surplus_w":0.,
+                "room_floor_c":18.,"room_floor_maximum_w":budget,
+                "room_target":{"preferred_c":18.,"fixed_c":20.,"fixed_switches":[]}});
+            let input: Input = serde_json::from_value(serde_json::json!({"start_c":start,
+                "start_stored_heat_c":0.,"thermostats":[],"quarters":[q.clone(),q],
+                "interval_heaters":[{"kind":"inverter"},{"kind":"fixed","on_w":600.}],
+                "interval_initial_heating":[true,true]}))
+            .unwrap();
+            let found = plan(&input).unwrap();
+            assert_eq!(found.relays_on, vec![vec![opportunity, opportunity]; 2]);
+            for powers in found.interval_power_w {
+                for (actual, wanted) in powers.iter().zip(&expected) {
+                    assert!((actual - wanted).abs() < 1e-9);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn finite_room_policy_memo_and_latch_reuse_are_exact() {
         let step = serde_json::json!({"decay":0.995,"offset_c":0.08,"stored_heat_release":0.05,
             "gain_c_per_w":0.00002,"stored_heat_gain_c_per_w":0.00001,"carry":0.9});
@@ -1713,7 +1771,7 @@ mod tests {
             hvac_action: "idle".into(),
             relay: false,
         }];
-        let search = Search::new(&thermostats, 128);
+        let search = Search::new(&thermostats, 0, 128);
         assert_eq!(
             search.native_targets[0],
             vec![1.000000001, 1.500000001, 2.000000001]
@@ -1722,10 +1780,10 @@ mod tests {
             search.memo.payload_limit,
             128 - 3 * std::mem::size_of::<f64>()
         );
-        let uncached = Search::new(&thermostats, 0);
+        let uncached = Search::new(&thermostats, 0, 0);
         assert!(uncached.native_targets[0].is_empty());
         thermostats[0].step_c = 1e-12;
-        let oversized = Search::new(&thermostats, 128);
+        let oversized = Search::new(&thermostats, 0, 128);
         assert!(oversized.native_targets[0].is_empty());
         assert_eq!(oversized.memo.payload_limit, 128);
     }

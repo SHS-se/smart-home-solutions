@@ -302,7 +302,7 @@ function heatPumpRoomQuarters(zone: Zone, compiled: Compiled, retained: Retained
     const ceiling = zone.maximum_power_w_by_slot[i];
     return { hours: q.hours, decay: q.transition.decay, offset_c: q.transition.offset_c, gain_c_per_w: q.transition.gain_c_per_w,
       outdoor_c: outdoor[i], required_c: q.required_c,
-      ...(q.room_floor_c !== undefined ? {room_floor_c:q.room_floor_c, room_floor_maximum_w:Math.max(0,Math.min(remaining[i],most)), fixed_goal_c:q.room_target?.fixed_c ?? undefined} : {}),
+      ...(q.room_floor_c !== undefined ? {room_floor_c:q.room_floor_c, room_floor_maximum_w:Math.max(0,Math.min(remaining[i],most))} : {}),
       // A ceiling of zero is the summer lockout and stays zero.
       maximum_w: Math.max(0, Math.min(ceiling > 0 ? Math.max(ceiling, most) : 0, remaining[i])),
       fixed: roomHeaterState(heaters[0], retained[i]?.device_commands?.[controlled[0].key]) ?? null,
