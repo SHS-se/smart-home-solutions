@@ -528,6 +528,15 @@ test.describe('staff navigation shell', () => {
     expect(new Set(cards.map(card => Math.round(card!.width))).size).toBe(1);
     const tops = await Promise.all(fields.map(async field => Math.round((await field.boundingBox())!.y)));
     expect(new Set(tops).size).toBe(1);
+    // In a narrow window the box moves under the name and stays inside its own card; nothing else changes.
+    await page.setViewportSize({ width: 800, height: 700 });
+    const narrow = await Promise.all(fields.map(field => field.locator('xpath=ancestor::div[contains(@class,"rounded-lg")][1]').boundingBox()));
+    const label = (await selected.getByText('över daggpunkt', { exact: true }).boundingBox())!;
+    expect(label.x).toBeGreaterThanOrEqual(narrow[0]!.x);
+    expect(label.x + label.width).toBeLessThanOrEqual(narrow[0]!.x + narrow[0]!.width);
+    expect(new Set(narrow.map(card => Math.round(card!.height))).size).toBe(1);
+    expect(new Set(await Promise.all(fields.map(async field => Math.round((await field.boundingBox())!.y)))).size).toBe(1);
+    await page.setViewportSize({ width: 1280, height: 720 });
 
     await box.click();
     await expect(box).not.toBeChecked();

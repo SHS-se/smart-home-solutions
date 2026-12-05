@@ -460,14 +460,15 @@ const ComfortSchedulesTab: React.FC<{
                       const locked = off && aboveDewPoint;
                       return (
                       <div key={field} className="flex flex-col rounded-lg border p-3">
-                        <div className="flex min-h-5 items-center justify-between gap-2">
+                        {/* In a narrow card the box drops under the name; the cards stay one height and their fields one line. */}
+                        <div className="flex min-h-5 flex-wrap items-center justify-between gap-x-2 gap-y-1">
                           <Label htmlFor={`${selectedId}-${field}`} className="flex items-center gap-2 text-xs">
                             <span className={cn('h-3 w-3 shrink-0 rounded-sm', modeClasses[mode])} />
                             {modeLabel[mode]}
                           </Label>
                           {off && (
                             <span
-                              className="flex items-center gap-1.5"
+                              className="flex min-w-0 items-center gap-1.5"
                               title={!dew?.measured
                                 ? t('Kräver en fuktgivare för rummet i SHS-appen.', 'Needs a humidity sensor for this room in the SHS app.')
                                 : heldAt !== null
@@ -478,12 +479,12 @@ const ComfortSchedulesTab: React.FC<{
                             >
                               <Checkbox
                                 id={`${selectedId}-above-dew-point`}
-                                className="h-3.5 w-3.5"
+                                className="h-3.5 w-3.5 shrink-0"
                                 disabled={!canEdit || !dew?.measured}
                                 checked={aboveDewPoint}
                                 onCheckedChange={checked => updateDraft(current => ({ ...current, off_above_dew_point: checked === true }))}
                               />
-                              <Label htmlFor={`${selectedId}-above-dew-point`} className="whitespace-nowrap text-xs font-normal text-muted-foreground">
+                              <Label htmlFor={`${selectedId}-above-dew-point`} className="min-w-0 text-xs font-normal leading-tight text-muted-foreground">
                                 {t('över daggpunkt', 'above dew point')}
                               </Label>
                             </span>
