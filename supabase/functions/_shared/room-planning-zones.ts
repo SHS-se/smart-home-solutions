@@ -6,12 +6,11 @@ import { roomPlanClock } from "./planner/models/room/state.ts";
 
 import {
   buildComfortForecast,
-  comfortModesForStarts,
   isZoneComfortSchedule,
   summerHeatingLockoutForStarts,
-  temperatureForMode,
   type ZoneComfortSchedule,
 } from "./comfort-schedule.ts";
+import { resolveRoomTargets, type RoomTargetContext } from "./room-targets.ts";
 import type { PreparedRoom } from "./prepared-energy-forecasts.ts";
 import type { OptimisationSnapshot, ThermalZonePlanningInput } from "./planner/planning-contracts.ts";
 import { planningWarning, type PlanningWarning } from "./planner/planning-warnings.ts";
@@ -32,6 +31,8 @@ export interface RoomEvidence {
   passive_heat_c_per_h?: ReadonlyMap<string, number[]>;
   /** The temperature each room exchanges heat with besides outdoors, per quarter. */
   doorway_boundary_c?: ReadonlyMap<string, number[]>;
+  /** A vacation and each room's dew point, where the plan has them (room-targets.ts). */
+  targets?: ReadonlyMap<string, RoomTargetContext>;
 }
 
 const complete = (series: readonly (number | null)[] | null | undefined, length: number): series is number[] =>
@@ -76,7 +77,8 @@ export function roomPlanningZones(
     const delivered = model ? evidence.stored_heat_c?.get(room.key) ??
       (room.model ? storedHeat(room.model, evidence.recent_heat_w.get(room.key) ?? []) : 0) : null;
     const passive = evidence.passive_heat_c_per_h?.get(room.key);
-    const targets = comfortModesForStarts(starts, snapshot.timezone, routine).map(mode => temperatureForMode(routine, mode));
+    const context = { lockout, ...evidence.targets?.get(room.key) };
+    const resolved = resolveRoomTargets(starts, snapshot.timezone, routine, context), targets = resolved.target_c;
     const members = snapshot.device_models.filter(device => room.device_keys.includes(device.key));
     const historical = starts.map((_start, i) => members
       .reduce((sum, device) => sum + (device.forecast_w_by_slot[i] ?? 0), 0));
@@ -94,7 +96,7 @@ export function roomPlanningZones(
       try {
         forecast = buildComfortForecast(starts, snapshot.timezone, routine, model, start, outdoor, room.rated_power_w,
           lockout, snapshot.solar_irradiance_w_per_m2, { house_c: doorway ?? house, start_stored_heat_c: delivered, passive_heat_c_per_h: passive, duration_hours: roomPlanClock(snapshot).hours },
-          weatherPower);
+          weatherPower, resolved);
       } catch (error) {
         usable = null;
         skipped.push({ key: room.key, message: `${room.name}: thermal estimate unavailable (${describe(error)}); using measured demand` });

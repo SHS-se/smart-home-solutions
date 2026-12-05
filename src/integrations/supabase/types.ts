@@ -2124,6 +2124,7 @@ export type Database = {
           home_id: string
           id: string
           low_temperature_c: number
+          off_above_dew_point: boolean
           off_temperature_c: number
           room_key: string
           room_name: string
@@ -2138,6 +2139,7 @@ export type Database = {
           home_id: string
           id?: string
           low_temperature_c?: number
+          off_above_dew_point?: boolean
           off_temperature_c?: number
           room_key: string
           room_name: string
@@ -2152,6 +2154,7 @@ export type Database = {
           home_id?: string
           id?: string
           low_temperature_c?: number
+          off_above_dew_point?: boolean
           off_temperature_c?: number
           room_key?: string
           room_name?: string
@@ -5389,6 +5392,10 @@ export type Database = {
         }
         Returns: Database["public"]["Tables"]["energy_optimisation_devices"]["Row"]
       }
+      get_energy_room_dew_points: {
+        Args: { p_home_id: string }
+        Returns: Json
+      }
       get_energy_room_profile: {
         Args: { p_home_id: string }
         Returns: Json
@@ -5426,6 +5433,7 @@ export type Database = {
           p_home_id: string
           p_high_temperature_c: number
           p_low_temperature_c: number
+          p_off_above_dew_point?: boolean
           p_off_temperature_c: number
           p_room_key: string
           p_weekday_modes: Json

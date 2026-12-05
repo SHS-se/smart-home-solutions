@@ -515,6 +515,11 @@ export interface OptimisationSnapshot {
   /** Injected and validated by the planning edge, never supplied by the app. */
   thermal_zones?: ThermalZonePlanningInput[];
   room_targets?: RoomTargets;
+  /**
+   * The household's vacation record as the app sent it: `{revision, enabled, start, end}`.
+   * Read with `readVacation` (vacation.ts); anything unreadable is no vacation.
+   */
+  vacation?: unknown;
 }
 
 export interface BatteryValueCurveDiagnostic {

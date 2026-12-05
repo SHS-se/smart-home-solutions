@@ -10,6 +10,12 @@ export interface ZoneComfortSchedule {
   off_temperature_c: number;
   low_temperature_c: number;
   high_temperature_c: number;
+  /**
+   * Off mode holds the room above its dew point in place of the Off temperature
+   * (docs/energy-optimisation/vacation-mode.md, "Dew point protection"). The Off
+   * temperature is kept, unused, for when the box is cleared.
+   */
+  off_above_dew_point?: boolean;
 }
 
 export interface ComfortInterval {
@@ -184,6 +190,8 @@ export function buildComfortForecast(
   solarWPerM2?: (number | null)[] | null,
   context: RoomProjectionContext = {},
   ratedPowerByQuarter?: number[],
+  /** The room's resolved mode and target per quarter (room-targets.ts); the routine alone when absent. */
+  resolved?: { modes: ComfortMode[]; target_c: number[] },
 ): ComfortForecast {
   if (
     starts.length === 0 || starts.length !== outdoorTemperatureC.length ||
@@ -204,8 +212,8 @@ export function buildComfortForecast(
       "comfort forecast needs finite temperatures and rated power",
     );
   }
-  const modes = comfortModesForStarts(starts, timezone, schedule);
-  const target = modes.map((mode) => temperatureForMode(schedule, mode));
+  const modes = resolved?.modes ?? comfortModesForStarts(starts, timezone, schedule);
+  const target = resolved?.target_c ?? modes.map((mode) => temperatureForMode(schedule, mode));
   // These are temperature objectives, not thermostat bands. In particular,
   // the first high-temp quarter is a deadline: the room must already be at
   // the configured comfort temperature when that quarter begins. The upper

@@ -103,8 +103,10 @@ Deno.test("capture reads current temperatures, routines and the last day, and fi
     get_energy_room_planning_history: () => [],
   }, calls);
   const result = await captureRoomPlanningState(db, "synthetic-customer", "synthetic-home", prepared.snapshot, prepared.rooms, prepared.rest);
-  // No model reads a connected room here, so nothing is read about one.
-  assertEquals(calls.sort(), ["energy_optimisation_comfort_schedules", "get_energy_latest_room_temperatures", "get_energy_room_planning_history"]);
+  // No model reads a connected room here, so nothing is read about one. The rooms' dew points are one
+  // more small read; this database has no answer for it, which costs the plan nothing (below).
+  assertEquals(calls.sort(), ["capture_energy_room_dew_points", "energy_optimisation_comfort_schedules", "get_energy_latest_room_temperatures", "get_energy_room_planning_history"]);
+  assertEquals(result.planning_warnings!.filter(warning => /dew_point|vacation/.test(warning.code)), []);
   assertEquals(result.thermal_zones!.map(room => room.key), keys);
   assertEquals(Object.keys(result.room_targets!.members), keys);
   assertEquals(result.room_targets!.slots[0][keys[0]], {mode:'high-temp', target_c:21});
@@ -120,6 +122,99 @@ Deno.test("capture reads current temperatures, routines and the last day, and fi
   assertEquals(zone.passive_heat_c_per_h, snapshot.slots.map(() => 0));
   // The earlier learner's connected network is no longer captured.
   assertEquals([result.room_network_capture, result.room_network], [undefined, undefined]);
+});
+
+Deno.test("a vacation puts every room in Off mode for its quarters, in what is planned and in the floor the app is sent", async () => {
+  const { snapshot, mappings, bundle, stored } = syntheticCapture();
+  const prepared = prepareRoomModels(snapshot, mappings, bundle, stored);
+  const keys = prepared.rooms.map(room => room.key), n = snapshot.slots.length;
+  const db = database({
+    get_energy_latest_room_temperatures: () => latest(keys, snapshot.captured_at),
+    energy_optimisation_comfort_schedules: () => routine(keys),
+    get_energy_room_planning_history: () => [],
+    capture_energy_room_dew_points: () => [],
+  });
+  // It ends a day into the plan, part-way through a quarter.
+  const end = new Date(Date.parse(snapshot.slots[96].start) + 5 * 60_000).toISOString();
+  const run = (vacation: unknown) => captureRoomPlanningState(db, "synthetic-customer", "synthetic-home",
+    { ...structuredClone(prepared.snapshot), vacation }, prepared.rooms, prepared.rest);
+  const away = await run({ revision: 3, enabled: true, start: null, end });
+  for (const key of keys) {
+    const zone = away.thermal_zones!.find(room => room.key === key)!;
+    // Off at the 16 °C Off temperature through the quarter the end falls in, the routine's Comfort after it.
+    assertEquals(zone.target_c, Array.from({ length: n }, (_, i) => i <= 96 ? 16 : 21));
+    assertEquals(zone.comfort_min_c, zone.target_c);
+    assertEquals(away.room_targets!.slots.map(slot => slot[key]),
+      Array.from({ length: n }, (_, i) => i <= 96 ? { mode: "off", target_c: 16 } : { mode: "high-temp", target_c: 21 }));
+  }
+  // A vacation is what the household asked for, not a warning: nothing about it is raised for them to act on.
+  assertEquals(away.planning_warnings!.filter(warning => warning.code.startsWith("vacation")), []);
+  // A room on vacation is still planned from its model: it is a room with a lower target, not a room left out.
+  const services = prepareRoomServices(away);
+  assertEquals(Object.keys(services.temperature).sort(), [...keys].sort());
+
+  // Switched off, set for later than the plan covers, or never set: the routine alone, and nothing said.
+  for (const vacation of [undefined, { revision: 4, enabled: false, start: null, end }, { revision: 5, enabled: true, start: "2099-01-01T00:00:00Z", end: null }]) {
+    const home = await run(vacation);
+    assert(home.thermal_zones!.every(room => room.target_c.every(value => value === 21)));
+    assertEquals(home.planning_warnings!.filter(warning => warning.code.startsWith("vacation")), []);
+  }
+  // A record that cannot be read is no vacation. The plan is made, every room is in it, and the plan says what was wrong.
+  const broken = await run({ revision: 6, enabled: true, start: end, end: snapshot.slots[0].start });
+  assertEquals(broken.thermal_zones!.map(room => room.key), keys);
+  assert(broken.thermal_zones!.every(room => room.target_c.every(value => value === 21)));
+  const problem = broken.planning_warnings!.find(warning => warning.code === "vacation_unreadable")!;
+  assert(problem.message.includes("ends before it starts"), problem.message);
+  assertEquals(actionablePlanningWarnings(broken.planning_warnings!).some(warning => warning.code === "vacation_unreadable"), true);
+});
+
+Deno.test("a ticked room that measures humidity is held above its dew point; a room that does not, or whose humidity is missing, keeps its Off temperature", async () => {
+  const { snapshot, mappings, bundle, stored } = syntheticCapture();
+  const prepared = prepareRoomModels(snapshot, mappings, bundle, stored);
+  const keys = prepared.rooms.map(room => room.key), [damp, stale, never, cleared] = keys;
+  const name = (key: string) => prepared.rooms.find(room => room.key === key)!.name;
+  const hour = Math.floor(Date.parse(snapshot.captured_at) / HOUR);
+  // Every room is in Off mode all day, at a 12 °C Off temperature; all but one have the box ticked.
+  const schedules = keys.map(key => ({ room_key: key, weekday_modes: Array(96).fill("off"), weekend_modes: Array(96).fill("off"),
+    off_temperature_c: 12, low_temperature_c: 18, high_temperature_c: 21, off_above_dew_point: key !== cleared }));
+  // 20 °C at 60 % is a dew point of 12.0 °C, so 17.0 °C is held.
+  const day = Array.from({ length: 24 }, (_, i) => [hour - 23 + i, 20, 60]);
+  const dewPoints = () => [
+    { room_key: damp, measured: true, hours: day },
+    { room_key: stale, measured: true, hours: [] },
+    { room_key: never, measured: false, hours: [] },
+    { room_key: cleared, measured: true, hours: day },
+  ];
+  const asked: Record<string, unknown>[] = [];
+  const run = (answer: (body: Record<string, unknown>) => unknown) => captureRoomPlanningState(database({
+    get_energy_latest_room_temperatures: () => latest(keys, snapshot.captured_at),
+    energy_optimisation_comfort_schedules: () => schedules,
+    get_energy_room_planning_history: () => [],
+    capture_energy_room_dew_points: body => { asked.push(body); return answer(body); },
+  }), "synthetic-customer", "synthetic-home", structuredClone(prepared.snapshot), prepared.rooms, prepared.rest);
+  const result = await run(dewPoints);
+  assertEquals(asked[0], { p_home_id: "synthetic-home", p_customer_id: "synthetic-customer", p_room_keys: keys });
+  const held = (key: string) => [...new Set(result.thermal_zones!.find(room => room.key === key)!.target_c)];
+  assertEquals(held(damp), [17]);
+  assertEquals([held(stale), held(never), held(cleared)], [[12], [12], [12]]);
+  // The floor the app holds is the same figure.
+  assertEquals(result.room_targets!.slots[0][damp], { mode: "off", target_c: 17 });
+  assertEquals(result.room_targets!.slots[0][cleared], { mode: "off", target_c: 12 });
+  // Humidity that has stopped arriving is said, naming the room. A room held above its dew point is what was asked for.
+  const notes = result.planning_warnings!.filter(warning => warning.code.startsWith("room_dew_point"));
+  assertEquals(notes.map(note => [note.code, note.scope]), [["room_dew_point_missing", stale]]);
+  assert(notes[0].message.startsWith(`${name(stale)}: `), notes[0].message);
+  assertEquals(actionablePlanningWarnings(notes).map(note => note.code), ["room_dew_point_missing"]);
+
+  // Dew points that cannot be read cost the plan nothing: every room is planned at its Off temperature, and the plan names the rooms.
+  for (const failing of [() => new Response("database unavailable", { status: 500 }), () => { throw new Error("connection lost"); }]) {
+    const without = await run(failing);
+    assertEquals(without.thermal_zones!.map(room => room.key), keys);
+    assert(without.thermal_zones!.every(room => room.target_c.every(value => value === 12)));
+    const unavailable = without.planning_warnings!.filter(warning => warning.code.startsWith("room_dew_point"));
+    assertEquals(unavailable.map(warning => warning.code), ["room_dew_point_unavailable"]);
+    for (const key of [damp, stale, never]) assert(unavailable[0].consequence.includes(name(key)), unavailable[0].consequence);
+  }
 });
 
 Deno.test("the planner schedules a room from its stored fit, and a room without one from its measured electricity", async () => {

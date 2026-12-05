@@ -460,3 +460,20 @@ publish their configured floor as the numeric room target. Retained inverter
 ON instructions remain runs even if their previous plan carried a higher goal.
 When rolling out this change, update the app before publishing the planner's
 floor-valued inverter targets; an old app would still thermostat those targets.
+
+### Vacation mode and dew point protection — owner decisions, 5 December 2026
+
+The household's vacation record (`snapshot.vacation`: a switch, a start and an
+end, set in Home Assistant) puts every room in Off mode for the quarters inside
+it, whatever its Comfort routine says. A room whose "above dew point" box is
+ticked, and which measures humidity, is held in Off mode at its dew point over
+the last day + 5 °C in place of its Off temperature: never below 5 °C, never
+above its Comfort temperature, and not in the summer lockout. Setback and
+Comfort are unchanged. One resolution (`resolveRoomTargets`) gives both the
+published `room_targets` and what the room search plans to.
+
+None of this is a validity constraint. A vacation record that cannot be read is
+no vacation; a room whose humidity is missing, or dew points that cannot be
+read, mean the Off temperature. Each is a planning note that names what it is
+about, and none takes a room out of a plan or fails one. See
+[vacation mode](vacation-mode.md).

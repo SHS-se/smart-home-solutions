@@ -1,0 +1,53 @@
+/**
+ * Vacation mode as a plan reads it.
+ *
+ * The app sends the household's own record with every snapshot:
+ * `{revision, enabled, start, end}`, the two moments as ISO strings or null.
+ * Nothing here chooses a temperature; this only says which quarters of a plan
+ * fall inside the vacation. See docs/energy-optimisation/vacation-mode.md.
+ *
+ * A record that cannot be read is no vacation, and says why. It never fails a
+ * plan and never takes anything out of one.
+ */
+
+export interface Vacation {
+  /** Null: it has already started. */
+  start_ms: number | null;
+  /** Null: until it is switched off. */
+  end_ms: number | null;
+}
+
+const moment = (value: unknown): number | null | undefined => {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== "string") return undefined;
+  const at = Date.parse(value);
+  return Number.isFinite(at) ? at : undefined;
+};
+
+/** The vacation in force, or null with nothing wrong when there is none. `problem` says what could not be read. */
+export function readVacation(value: unknown): { vacation: Vacation | null; problem: string | null } {
+  if (value === null || value === undefined) return { vacation: null, problem: null };
+  if (typeof value !== "object" || Array.isArray(value)) return { vacation: null, problem: "the vacation record is not a record" };
+  const record = value as Record<string, unknown>;
+  if (record.enabled === false) return { vacation: null, problem: null };
+  if (record.enabled !== true) return { vacation: null, problem: "the vacation switch is neither on nor off" };
+  const start = moment(record.start), end = moment(record.end);
+  if (start === undefined) return { vacation: null, problem: "the vacation start is not a moment" };
+  if (end === undefined) return { vacation: null, problem: "the vacation end is not a moment" };
+  if (start !== null && end !== null && end <= start) return { vacation: null, problem: "the vacation ends before it starts" };
+  return { vacation: { start_ms: start, end_ms: end }, problem: null };
+}
+
+/**
+ * Which quarters are inside the vacation, by their start. The quarter the end
+ * falls in is still vacation, so the first quarter of ordinary comfort is the
+ * first one that starts at or after the end. Null when no quarter is inside.
+ */
+export function vacationQuarters(starts: readonly string[], vacation: Vacation | null): boolean[] | null {
+  if (!vacation) return null;
+  const inside = starts.map(start => {
+    const at = Date.parse(start);
+    return Number.isFinite(at) && (vacation.start_ms === null || at >= vacation.start_ms) && (vacation.end_ms === null || at < vacation.end_ms);
+  });
+  return inside.some(Boolean) ? inside : null;
+}

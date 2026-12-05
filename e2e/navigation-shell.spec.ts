@@ -497,6 +497,56 @@ test.describe('staff navigation shell', () => {
     await expect(selected.getByRole('grid')).toHaveCount(0);
   });
 
+  test('a room that measures humidity is held above its dew point in Off until the box is cleared', async ({ page, context }) => {
+    // Synthetic hours: 20 °C at 60 % is a dew point of 12.0 °C, so 17.0 °C is held.
+    const schedules = await mockComfortLink(context);
+    const hour = Math.floor(Date.now() / 3_600_000);
+    await context.route('**/rest/v1/rpc/get_energy_room_dew_points', route => route.fulfill({ json: [
+      { room_key: 'library', measured: false, hours: [] },
+      { room_key: 'studio', measured: true, hours: Array.from({ length: 24 }, (_, i) => [hour - 23 + i, 20, 60]) },
+    ] }));
+    const saved: Record<string, unknown>[] = [];
+    await context.route('**/rest/v1/rpc/set_energy_room_comfort_schedule', route => {
+      const data = route.request().postDataJSON();
+      saved.push(data);
+      const room = schedules.find(room => room.room_key === data.p_room_key)!;
+      return route.fulfill({ json: { ...room, off_above_dew_point: data.p_off_above_dew_point } });
+    });
+    await login(page);
+    await page.goto(COMFORT_LINK);
+    const selected = page.getByRole('region', { name: 'Valt rum' });
+    const box = selected.getByRole('checkbox', { name: 'över daggpunkt' });
+    const off = selected.getByLabel('Av / frostskydd', { exact: true });
+    await expect(box).toBeChecked();
+    // While ticked the field shows what the room is held at and cannot be changed.
+    await expect(off).toBeDisabled();
+    await expect(off).toHaveValue('17');
+    // The three temperatures keep one size, with their fields on one line.
+    const fields = [off, selected.getByLabel('Sänkt temperatur', { exact: true }), selected.getByLabel('Komfort', { exact: true })];
+    const cards = await Promise.all(fields.map(field => field.locator('xpath=ancestor::div[contains(@class,"rounded-lg")][1]').boundingBox()));
+    expect(new Set(cards.map(card => Math.round(card!.height))).size).toBe(1);
+    expect(new Set(cards.map(card => Math.round(card!.width))).size).toBe(1);
+    const tops = await Promise.all(fields.map(async field => Math.round((await field.boundingBox())!.y)));
+    expect(new Set(tops).size).toBe(1);
+
+    await box.click();
+    await expect(box).not.toBeChecked();
+    await expect(off).toBeEnabled();
+    await expect(off).toHaveValue('12');
+    await selected.getByRole('button', { name: 'Spara', exact: true }).click();
+    await expect(selected.getByRole('button', { name: 'Spara', exact: true })).toBeDisabled();
+    expect(saved).toHaveLength(1);
+    expect(saved[0].p_off_above_dew_point).toBe(false);
+    expect(saved[0].p_off_temperature_c).toBe(12);
+
+    // A room with no humidity sensor has nothing to tick: its Off temperature applies and can be changed.
+    await page.getByRole('navigation', { name: 'Rum', exact: true }).getByRole('button', { name: 'Library' }).click();
+    await expect(box).toBeDisabled();
+    await expect(box).not.toBeChecked();
+    await expect(off).toBeEnabled();
+    await expect(off).toHaveValue('12');
+  });
+
   for (const kind of ['device'] as const) {
     test(`${kind} heating Model labels use fixed five-degree bands with separate observed coverage`, async ({ page, context }) => {
       // Independently generated model metadata; no household measurements.

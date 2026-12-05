@@ -12,6 +12,7 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import {
@@ -37,6 +38,8 @@ import {
   type ComfortMode,
   type ZoneComfortSchedule,
 } from '../../../../supabase/functions/_shared/comfort-schedule';
+import { readRoomDewPoints, type RoomDewPoint } from '../../../../supabase/functions/_shared/room-dew-point';
+import { DEW_POINT_SPREAD_C, dewPointProtectionC } from '../../../../supabase/functions/_shared/room-targets';
 
 interface ComfortZone {
   id: string;
@@ -58,6 +61,7 @@ const cloneSchedule = (schedule: ZoneComfortSchedule): ZoneComfortSchedule => ({
   off_temperature_c: schedule.off_temperature_c,
   low_temperature_c: schedule.low_temperature_c,
   high_temperature_c: schedule.high_temperature_c,
+  off_above_dew_point: schedule.off_above_dew_point === true,
 });
 
 const sameSchedule = (
@@ -86,6 +90,8 @@ const ComfortSchedulesTab: React.FC<{
   const [zones, setZones] = useState<ComfortZone[]>([]);
   const [stored, setStored] = useState<Record<string, StoredComfortSchedule>>({});
   const [drafts, setDrafts] = useState<Record<string, ZoneComfortSchedule>>({});
+  // Each room's dew point over the last day, for the rooms that measure humidity.
+  const [dewPoints, setDewPoints] = useState<Map<string, RoomDewPoint>>(new Map());
   const [params] = useSearchParams();
   const roomFromLink = params.get('room');
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -107,12 +113,13 @@ const ComfortSchedulesTab: React.FC<{
       setZones([]);
       setStored({});
       setDrafts({});
+      setDewPoints(new Map());
       setSelectedId(null);
       return;
     }
     setLoading(true);
     setError(null);
-    const [deviceResult, scheduleResult] = await Promise.all([
+    const [deviceResult, scheduleResult, dewResult] = await Promise.all([
       supabase
         .from('energy_optimisation_devices')
         .select('mapping_summary')
@@ -126,10 +133,13 @@ const ComfortSchedulesTab: React.FC<{
         .order('name'),
       supabase
         .from('energy_optimisation_comfort_schedules')
-        .select('id, room_key, room_name, weekday_modes, weekend_modes, off_temperature_c, low_temperature_c, high_temperature_c, source, updated_at')
+        .select('id, room_key, room_name, weekday_modes, weekend_modes, off_temperature_c, low_temperature_c, high_temperature_c, off_above_dew_point, source, updated_at')
         .eq('customer_id', customerId)
         .eq('home_id', homeId),
+      supabase.rpc('get_energy_room_dew_points', { p_home_id: homeId }),
     ]);
+    // A dew point that cannot be read leaves every room on its Off temperature here, as it does in a plan.
+    setDewPoints(dewResult.error ? new Map() : readRoomDewPoints(dewResult.data, Date.now()));
     if (deviceResult.error || scheduleResult.error) {
       setError((deviceResult.error ?? scheduleResult.error)?.message ?? t(
         'Komfortschemat kunde inte läsas.',
@@ -175,6 +185,7 @@ const ComfortSchedulesTab: React.FC<{
         off_temperature_c: Number(row.off_temperature_c),
         low_temperature_c: Number(row.low_temperature_c),
         high_temperature_c: Number(row.high_temperature_c),
+        off_above_dew_point: row.off_above_dew_point !== false,
       };
       if (!row || !isZoneComfortSchedule(candidate)) {
         missing.push(zone.name);
@@ -222,6 +233,10 @@ const ComfortSchedulesTab: React.FC<{
   const draft = selectedId ? drafts[selectedId] : undefined;
   const saved = selectedId ? stored[selectedId] : undefined;
   const canEdit = Boolean(selectedZone?.controlledDevices.length);
+  // Dew point protection applies to a room that measures humidity; the box means nothing in any other.
+  const dew = selectedId ? dewPoints.get(selectedId) : undefined;
+  const aboveDewPoint = Boolean(draft?.off_above_dew_point && dew?.measured);
+  const heldAt = draft && aboveDewPoint ? dewPointProtectionC(draft, dew?.dew_point_c) : null;
   const dirty = !sameSchedule(draft, saved);
   const dirtyCount = zones.filter(zone => !sameSchedule(drafts[zone.id], stored[zone.id])).length;
   const temperaturesValid = Boolean(
@@ -266,6 +281,7 @@ const ComfortSchedulesTab: React.FC<{
         p_off_temperature_c: draft.off_temperature_c,
         p_low_temperature_c: draft.low_temperature_c,
         p_high_temperature_c: draft.high_temperature_c,
+        p_off_above_dew_point: draft.off_above_dew_point === true,
       },
     );
     if (saveError) {
@@ -438,21 +454,50 @@ const ComfortSchedulesTab: React.FC<{
                       ['off_temperature_c', 'off'] as const,
                       ['low_temperature_c', 'low-temp'] as const,
                       ['high_temperature_c', 'high-temp'] as const,
-                    ]).map(([field, mode]) => (
-                      <div key={field} className="rounded-lg border p-3">
-                        <Label htmlFor={`${selectedId}-${field}`} className="flex items-center gap-2 text-xs">
-                          <span className={cn('h-3 w-3 rounded-sm', modeClasses[mode])} />
-                          {modeLabel[mode]}
-                        </Label>
-                        <div className="mt-2 flex items-center gap-2">
+                    ]).map(([field, mode]) => {
+                      const off = field === 'off_temperature_c';
+                      // While the box is ticked the room is held above its dew point and the Off temperature is not used.
+                      const locked = off && aboveDewPoint;
+                      return (
+                      <div key={field} className="flex flex-col rounded-lg border p-3">
+                        <div className="flex min-h-5 items-center justify-between gap-2">
+                          <Label htmlFor={`${selectedId}-${field}`} className="flex items-center gap-2 text-xs">
+                            <span className={cn('h-3 w-3 shrink-0 rounded-sm', modeClasses[mode])} />
+                            {modeLabel[mode]}
+                          </Label>
+                          {off && (
+                            <span
+                              className="flex items-center gap-1.5"
+                              title={!dew?.measured
+                                ? t('Kräver en fuktgivare för rummet i SHS-appen.', 'Needs a humidity sensor for this room in the SHS app.')
+                                : heldAt !== null
+                                  ? t(`Rummet hålls ${DEW_POINT_SPREAD_C} °C över sin daggpunkt det senaste dygnet (${dew.dew_point_c!.toFixed(1)} °C), i stället för Av-temperaturen.`,
+                                    `The room is held ${DEW_POINT_SPREAD_C} °C above its dew point over the last day (${dew.dew_point_c!.toFixed(1)} °C), in place of the Off temperature.`)
+                                  : t('Rummets fuktvärden för det senaste dygnet saknas; Av-temperaturen gäller tills de finns igen.',
+                                    'The room has no humidity readings for the last day; the Off temperature applies until it has.')}
+                            >
+                              <Checkbox
+                                id={`${selectedId}-above-dew-point`}
+                                className="h-3.5 w-3.5"
+                                disabled={!canEdit || !dew?.measured}
+                                checked={aboveDewPoint}
+                                onCheckedChange={checked => updateDraft(current => ({ ...current, off_above_dew_point: checked === true }))}
+                              />
+                              <Label htmlFor={`${selectedId}-above-dew-point`} className="whitespace-nowrap text-xs font-normal text-muted-foreground">
+                                {t('över daggpunkt', 'above dew point')}
+                              </Label>
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-auto flex items-center gap-2 pt-2">
                           <Input
                             id={`${selectedId}-${field}`}
-                            disabled={!canEdit}
+                            disabled={!canEdit || locked}
                             type="number"
                             min={5}
                             max={30}
                             step={0.5}
-                            value={draft[field]}
+                            value={locked && heldAt !== null ? Number(heldAt.toFixed(1)) : draft[field]}
                             className="h-9 tabular-nums"
                             onChange={event => {
                               const value = Number(event.target.value);
@@ -462,7 +507,8 @@ const ComfortSchedulesTab: React.FC<{
                           <span className="text-sm text-muted-foreground">°C</span>
                         </div>
                       </div>
-                    ))}
+                      );
+                    })}
                   </div>
                   {!temperaturesValid && (
                     <p className="text-xs text-destructive">{t(

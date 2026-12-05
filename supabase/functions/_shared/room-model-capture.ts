@@ -1,5 +1,7 @@
 import type { ConnectedRoomPlanningNode } from "./planner/models/room/network.ts";
-import { compileRoomTargets } from "./room-targets.ts";
+import { compileRoomTargets, type RoomTargetContext } from "./room-targets.ts";
+import { readVacation, vacationQuarters } from "./vacation.ts";
+import { readRoomDewPoints } from "./room-dew-point.ts";
 import { roomOutdoorSeries } from "./room-outdoor.ts";
 import { connectedRoomForecastIdentity } from "./room-network-contract.ts";
 import { connectedRoomHeaterSupported, roomResponseEvidenceLimited } from "./planner/room-response.ts";
@@ -17,7 +19,7 @@ import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.57.2
 import { isEquilibrium, storedRoomHeat } from "./planner/models/room/thermal.ts";
 import { ROOM_HISTORY_QUARTER_MS as SLOT_MS, roomHistoryWarning } from "./room-history-warnings.ts";
 import { roomPlanningZones } from "./room-planning-zones.ts";
-import { summerHeatingLockoutForStarts } from "./comfort-schedule.ts";
+import { isZoneComfortSchedule, summerHeatingLockoutForStarts, type ZoneComfortSchedule } from "./comfort-schedule.ts";
 import { classifyOutdoorSeries } from "./outdoor-forecast.ts";
 import { mergePlanningWarnings, planningWarning } from "./planner/planning-warnings.ts";
 import { plannerRoomModel } from "./room-rest-model/forecast.ts";
@@ -237,6 +239,52 @@ export function prepareRoomModels(
 }
 
 /**
+ * What each room's targets are resolved with beside its Comfort routine: the
+ * vacation the snapshot carries and the room's dew point over the last day.
+ * See docs/energy-optimisation/vacation-mode.md.
+ *
+ * Never throws and never leaves a room out. An unreadable vacation is no
+ * vacation; a room whose humidity is missing is held at its Off temperature;
+ * each is said in a note that names what it is about.
+ *
+ * A vacation in force and a room held above its dew point are what the household
+ * asked for, and are not notes: a note here is a warning to act on. The plan's
+ * own `room_targets` carry the mode and the figure for every quarter.
+ */
+export function roomTargetContexts(snapshot: OptimisationSnapshot, rooms: readonly { key: string; name: string }[],
+  schedules: ReadonlyMap<string, unknown>, dew: { data: unknown; error: unknown }, capturedMs: number,
+  notes: ReturnType<typeof planningWarning>[]): Map<string, RoomTargetContext> {
+  const starts = snapshot.slots.map(slot => slot.start);
+  const lockout = summerHeatingLockoutForStarts(starts, snapshot.timezone);
+  const { vacation, problem } = readVacation(snapshot.vacation);
+  const quarters = vacationQuarters(starts, vacation);
+  const scheduled = rooms.filter(room => isZoneComfortSchedule(schedules.get(room.key)));
+  if (problem) {
+    notes.push(planningWarning("vacation_unreadable", "home", `Vacation mode could not be read: ${problem}.`,
+      "The home is planned as if no vacation were set. Set the vacation again in Home Assistant."));
+  }
+  const protectedRooms = scheduled.filter(room => (schedules.get(room.key) as ZoneComfortSchedule).off_above_dew_point === true);
+  const dewPoints = readRoomDewPoints(dew.data, capturedMs);
+  if (dew.error && protectedRooms.length) {
+    console.error("[ENERGY-OPTIMISATION] room dew points unavailable", dew.error);
+    notes.push(planningWarning("room_dew_point_unavailable", "rooms", "The rooms' dew points could not be read.",
+      `${protectedRooms.map(room => room.name).join(", ")}: held at the Off temperature in Off mode for this plan, without dew point protection.`));
+  }
+  const contexts = new Map<string, RoomTargetContext>();
+  for (const room of rooms) {
+    const reading = dewPoints.get(room.key), wanted = protectedRooms.includes(room);
+    // A room that has never measured humidity has nothing missing: it is simply held at its Off temperature.
+    if (wanted && !dew.error && reading?.measured && reading.dew_point_c === null) {
+      notes.push(planningWarning("room_dew_point_missing", room.key, `${room.name}: its humidity over the last day is missing.`,
+        `${room.name} is held at its Off temperature in Off mode, without dew point protection, until its humidity is known again.`));
+    }
+    contexts.set(room.key, { lockout, ...(quarters ? { vacation: quarters } : {}),
+      ...(wanted && typeof reading?.dew_point_c === "number" ? { dew_point_c: reading.dew_point_c } : {}) });
+  }
+  return contexts;
+}
+
+/**
  * Each room's planning input, from its stored model and what is true now: the
  * owner's current Comfort routine, the room's latest temperature, the heat its
  * last day of heating still has on the way, its connected rooms' latest
@@ -257,14 +305,14 @@ export async function captureRoomPlanningState(
   const captured = Date.parse(snapshot.captured_at);
   const missingWeather = snapshot.slots.some((_, i) =>
     typeof snapshot.outdoor_temperature_c?.[i] !== "number" || !Number.isFinite(snapshot.outdoor_temperature_c[i]));
-  const [latestResult, scheduleResult, recentResult, connectedReadings, outdoorResult] = await Promise.all([
+  const [latestResult, scheduleResult, recentResult, connectedReadings, outdoorResult, dewResult] = await Promise.all([
     // Available observations remain evidence independently of their report age.
     supabase.rpc("get_energy_latest_room_temperatures", {
       p_customer_id: customerId, p_home_id: homeId, p_from: "1970-01-01T00:00:00.000Z",
     }),
     supabase
       .from("energy_optimisation_comfort_schedules")
-      .select("room_key, weekday_modes, weekend_modes, off_temperature_c, low_temperature_c, high_temperature_c")
+      .select("room_key, weekday_modes, weekend_modes, off_temperature_c, low_temperature_c, high_temperature_c, off_above_dew_point")
       .eq("home_id", homeId),
     // Every modelled room needs the observation interval and elapsed inputs,
     // and the last day's outdoor temperature for its surroundings.
@@ -288,6 +336,11 @@ export async function captureRoomPlanningState(
       .select("start_ts,temperature_c").eq("home_id", homeId).lte("start_ts", snapshot.captured_at)
       .not("temperature_c", "is", null).order("start_ts", {ascending: false}).limit(1)
       : Promise.resolve({data: [], error: null}),
+    // The last day's hourly temperature and humidity of the rooms that measure humidity, for dew point
+    // protection: one small read of the newest hours, which can never cost a plan anything else.
+    Promise.resolve(supabase.rpc("capture_energy_room_dew_points", {
+      p_home_id: homeId, p_customer_id: customerId, p_room_keys: rooms.map(room => room.key),
+    })).then(result => result.error ? { data: null, error: result.error } : result, error => ({ data: null, error })),
   ]);
   for (const result of [latestResult, scheduleResult, recentResult]) {
     if (result.error) {
@@ -310,9 +363,11 @@ export async function captureRoomPlanningState(
   const schedules = new Map<string, unknown>((scheduleResult.data ?? []).map((row: Record<string, unknown>) => [row.room_key as string, {
     weekday_modes: row.weekday_modes, weekend_modes: row.weekend_modes,
     off_temperature_c: Number(row.off_temperature_c), low_temperature_c: Number(row.low_temperature_c),
-    high_temperature_c: Number(row.high_temperature_c),
+    high_temperature_c: Number(row.high_temperature_c), off_above_dew_point: row.off_above_dew_point === true,
   }]));
-  snapshot = { ...snapshot, room_targets: compileRoomTargets(snapshot.slots.map(slot => slot.start), snapshot.timezone, rooms, schedules) };
+  const targetNotes: ReturnType<typeof planningWarning>[] = [];
+  const targetContexts = roomTargetContexts(snapshot, rooms, schedules, dewResult, captured, targetNotes);
+  snapshot = { ...snapshot, room_targets: compileRoomTargets(snapshot.slots.map(slot => slot.start), snapshot.timezone, rooms, schedules, targetContexts) };
   let history = (recentResult.data ?? []) as RoomPlanningHistory[];
   // A stale thermometer is still evidence. Extend only when its observation is
   // outside the normal read; age never disqualifies a room or means idle time.
@@ -509,14 +564,14 @@ export async function captureRoomPlanningState(
     model.heat_pump_run && runs.has(model.key) ? { ...model, heat_pump_run: { ...model.heat_pump_run, run: runs.get(model.key)! } } : model) };
   const { zones, warnings } = roomPlanningZones(snapshot, initializedRooms, {
     schedules, temperature_c: temperature, temperature_observation: observations, recent_heat_w: recent, stored_heat_c: stored,
-    passive_heat_c_per_h: given, doorway_boundary_c: boundaries,
+    passive_heat_c_per_h: given, doorway_boundary_c: boundaries, targets: targetContexts,
   });
   // Silent degradation is worse than none, so what was skipped is said out loud.
   if (warnings.length > 0) {
     console.info(`[ENERGY-OPTIMISATION] ${warnings.length} of ${rooms.length} rooms not comfort-forecast: ` +
       warnings.map(warning => warning.message).join("; "));
   }
-  return { ...snapshot, thermal_zones: zones, planning_warnings: mergePlanningWarnings(snapshot.planning_warnings, historyWarnings, warnings) };
+  return { ...snapshot, thermal_zones: zones, planning_warnings: mergePlanningWarnings(snapshot.planning_warnings, historyWarnings, targetNotes, warnings) };
 }
 
 /** Complete the durable observation stage before native room preparation. */
