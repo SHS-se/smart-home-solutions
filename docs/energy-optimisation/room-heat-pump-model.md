@@ -131,10 +131,16 @@ history at their own setting, written up beside the replay:
 - One warming per kWh whatever the load; a unit working hard has a lower COP.
 - A room beside a heat pump room is still credited with the heat pump's usual
   hours, not this plan's.
-- The Home Assistant app still carries out heat for a setpoint unit by setting it
-  1 to 2 °C above its own reading (the 27 November contract). Decision 1 needs the
-  app changed to Heat at the unit's own setting and Off before a heat pump is put
-  under control. Both units are in verification, so nothing is executed yet.
+- The Home Assistant app carries out decision 1 from integration 0.9.0-beta.282
+  and app 0.1.0-beta.248 (5 December 2026): a room heating device whose load type
+  is Inverter is switched between Heat and Off, and its temperature setting is
+  never written. Before that the app set every thermostat, heat pumps included,
+  1 to 2 °C above or below its own reading (the 27 November contract), which is
+  what it did to both units in the night of 5 December. Floor and other
+  resistive thermostats still follow that contract.
+- The app's room floor and room override switch a heat pump by the room
+  thermometer with a 0.25 °C deadband and no minimum run. The plan's own runs
+  are not affected, but a room resting at its floor can be switched often.
 - The search is in TypeScript, beside the native room kernel, so the shape can be
   revised without a kernel build. If it stays, it belongs in the kernel.
 - The planner bench has no rooms, so it neither scores nor needs the start figure.
