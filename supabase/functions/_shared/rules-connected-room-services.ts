@@ -260,6 +260,7 @@ function compileNetwork(
         start_stored_heat_c: room.zone.start_stored_heat_c ?? 0,
         thermostats: [],
         interval_heaters: room.interval_heaters,
+        interval_initial_heating: room.interval_initial_heating,
         quarters: room.quarters,
       },
     })),

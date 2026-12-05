@@ -1084,3 +1084,27 @@ The ownership is:
   the earlier learner is removed. `tests/superseded-room-capture.fixture.ts`
   keeps the earlier capture for their own checks and nothing else.
 
+
+## Finite room control targets (5 December 2026)
+
+The existing native room kernel owns member hysteresis, admission and thermal
+projection. Interval search includes actual floor heat and member latches; its
+selected trace compiles and replays a finite shared goal on the existing tenth
+grid. Projection memoization and equivalent-latch reuse must be bit-identical
+to uncached/full-latch search. The learned single heat-pump search uses the same
+room demand predicate, its existing learned draw and 0.75 kWh start preference.
+Run-following mixed rooms replay sequentially with each actual preceding latch
+to keep run age, electricity, delayed heat and published goals aligned.
+
+`rules-room-services` carries those goals through `rules-planner` as per-slot
+`room_control_targets`, separately from configured `room_targets`. The app
+projects both and the gateway's pure room-demand resolver is shared by execution
+and capacity resumption. Number exposes the effective goal/override; native
+equipment settings remain separate. The producer's separate field permits
+producer-first deployment; the new consumer requires a fresh finite-goal plan
+and holds only a room with missing instructions. No compatibility target is
+synthesized from native temperatures or a prediction endpoint.
+
+Current room-rest capture continues to strip retired network models. Connected
+room-rest forcing follows this same scalar path; this change does not reactivate
+the earlier learner or network planner.

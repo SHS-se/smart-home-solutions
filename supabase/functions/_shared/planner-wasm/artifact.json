@@ -1,7 +1,7 @@
 {
   "abi": 18,
-  "wasm_sha256": "a2b79dbf8f0bfb8cbf2a177915fb8a24e9ab76e106464de04bfa97ba951a857e",
-  "source_sha256": "ce9993e57f5140d590ddbc287699a64bec8937ebcbae482016b94ea4edcc1cff",
+  "wasm_sha256": "d4a31cfd41c566b679642afcf331bd9c5d3510d716efb92bd49658e5614dee68",
+  "source_sha256": "60512e44e0bbfb1baf224a926f8e3726c4f3e27fcfb61edf716420ba80fd76dc",
   "rust": "1.99.0",
   "target": "wasm32-unknown-unknown",
   "profile": "release",

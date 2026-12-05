@@ -176,3 +176,26 @@ Deno.test("a heat pump room without a learned draw is planned exactly as before"
   assertEquals(malformed.power, without.power);
   assert(without.heating_model_use!.synthetic_room.electrical.synthetic_relay.every(span => span.source.kind !== "heat_pump_response"));
 });
+
+Deno.test("finite heat-pump goals reproduce floor starts, learned draw and economic preheat", () => {
+  const quarters = day(i => i % 96 < 16 ? .1 : 3).map(q => ({...q, room_floor_c:q.required_c, room_floor_maximum_w:5000}));
+  const plan = planHeatPumpRoom(16.8, false, quarters, strong);
+  assert(plan.room_targets_c!.some((goal,i) => quarters[i].room_floor_c === 17 && goal > 17 && goal !== 21));
+  let temperature = 16.8, before = false, starts = 0;
+  for (let i=0;i<quarters.length;i++) {
+    const q=quarters[i], draw=heatPumpDrawW(strong,temperature,q.outdoor_c);
+    const goal=plan.heating[i]?plan.room_targets_c![i]:q.room_floor_c;
+    assertAlmostEquals(plan.draw_w[i],draw,1e-9);
+    const decay=Math.pow(q.decay,1/15),share=(1-decay)/(1-q.decay);
+    let powered=0;
+    for(let k=0;k<15;k++) {
+      const on=temperature<goal+(before?.25:0);
+      if(on&&!before) starts++;
+      powered+=Number(on); before=on;
+      temperature=decay*temperature+share*(q.offset_c+q.gain_c_per_w*(on?draw:0));
+    }
+    assertAlmostEquals(plan.temperature_c[i],temperature,1e-9);
+    assertAlmostEquals(plan.power_w[i],draw*powered/15,1e-9);
+  }
+  assertEquals(plan.starts,starts);
+});

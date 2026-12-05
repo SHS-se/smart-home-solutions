@@ -889,6 +889,9 @@ fn plans(network: &SearchIntent, program: &Program) -> Vec<Plan> {
             relays_on: program.relays_on[r].clone(),
             targets_c: vec![vec![]; network.hours.len()],
             room_targets_c: network.literal[r].room_targets_c.clone(),
+            interval_power_w: Vec::new(),
+            interval_heating: Vec::new(),
+            interval_stored_heat_c: Vec::new(),
             power_w: room
                 .quarters
                 .iter()
@@ -3345,12 +3348,15 @@ mod tests {
             .map(|node| room_network::Room {
                 node,
                 input: RoomInput {
+                    interval_initial_heating: None,
                     start_c: 20.,
                     start_stored_heat_c: 0.,
                     thermostats: vec![],
                     interval_heaters: Some(vec![IntervalHeaterPower::Fixed { on_w: 1000. }]),
                     quarters: (0..slots)
                         .map(|_| Quarter {
+                            room_floor_c: None,
+                            room_floor_maximum_w: None,
                             physics: Interval {
                                 hours: 0.25,
                                 steps: 15,

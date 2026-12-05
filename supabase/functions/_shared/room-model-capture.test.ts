@@ -181,7 +181,7 @@ Deno.test("a connected room's forecast forms the temperature the room exchanges 
       get_energy_doorway_probes: body => { assertEquals([body.p_room_keys, body.p_from], [[key], null]); return probes; },
     }, calls);
     const result = await captureRoomPlanningState(db, "synthetic-customer", "synthetic-home", prepared.snapshot, prepared.rooms, prepared.rest);
-    return { zone: result.thermal_zones![0], warnings: (result.planning_warnings ?? []).filter(warning => warning.scope === key), calls };
+    return { snapshot:result, zone: result.thermal_zones![0], warnings: (result.planning_warnings ?? []).filter(warning => warning.scope === key), calls };
   };
   const fit = (references: StoredRoomRest["peer_references"]) => capture([storedFit(key, model, references)], { names: { library: "Library", store: "Unheated store" } });
   const reading = (c: number) => [{ room_key: key, other_key: "library", room_source: "a", other_source: "b", quarters: [[at - QUARTER, c]] }];
@@ -197,6 +197,12 @@ Deno.test("a connected room's forecast forms the temperature the room exchanges 
   assert(Math.abs(peerAhead - 18.6) < 1.2, `a day ahead the connected room is near its reference, not held at 21: ${peerAhead}`);
   assert(followed.zone.model, "the room is planned from its model");
   assertEquals(followed.warnings.filter(warning => warning.code.startsWith("room_connected")), []);
+  assertEquals(followed.snapshot.room_network, undefined, "current connected room-rest planning does not revive the retired response network");
+  assertEquals(followed.snapshot.room_network_capture, undefined);
+  const controlled = prepareRoomServices(followed.snapshot);
+  assert(controlled.control_targets?.[key],"current connected room-rest planning publishes a finite control goal");
+  assertEquals(controlled.control_targets![key].length,96);
+  assert(controlled.control_targets![key].every((goal,i)=>goal>=followed.snapshot.room_targets!.slots[i][key].target_c));
 
   // No reading of its own thermometer: the connected room's room temperature stands in; with neither, its reference alone.
   const fromRoom = await run(fit({ library: reference, store: null }), [], 4, 22);
@@ -672,6 +678,7 @@ Deno.test('configured targets survive model-free summer capture, full publicatio
   const published = first.plans.priority.slots;
   for (const slot of published) {
     assertEquals(slot.room_targets![keys[0]], {mode:'high-temp',target_c:21});
+    assertEquals(slot.room_control_targets![keys[0]],21);
     assertEquals(slot.device_commands![prepared.rooms[0].device_keys[0]], {type:'heating_schedule',heating:false});
   }
   captured.captured_at = captured.slots[1].start;
@@ -680,4 +687,5 @@ Deno.test('configured targets survive model-free summer capture, full publicatio
   assertEquals(later.plans.priority.slots[0].start,captured.slots[1].start);
   assertEquals(later.plans.priority.slots[0].room_targets, captured.room_targets!.slots[1]);
   assertEquals(later.room_members,first.room_members);
+  assertEquals(later.plans.priority.slots[0].room_control_targets, published[1].room_control_targets);
 });

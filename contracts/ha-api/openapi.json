@@ -1930,6 +1930,13 @@
             "additionalProperties": {
               "$ref": "#/components/schemas/RoomTarget"
             }
+          },
+          "room_control_targets": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "number"
+            },
+            "description": "Finite shared room-controller targets, including economic preheating, distinct from configured floors and native equipment settings."
           }
         },
         "additionalProperties": true

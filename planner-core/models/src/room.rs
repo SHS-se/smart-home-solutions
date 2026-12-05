@@ -106,6 +106,37 @@ impl Projection {
             target_trace: vec![TargetTrace::EMPTY; count],
         }
     }
+    /// Smallest tenth-degree goal reproducing every selected member's requested heat.
+    /// Floor-only members are deliberately not constraints on economic preheat.
+    pub fn room_goal(&self, opportunities: usize, floor: f64) -> Option<f64> {
+        let accepts = |goal: f64| {
+            self.target_trace
+                .iter()
+                .enumerate()
+                .all(|(j, trace)| opportunities & (1 << j) == 0 || trace.accepts(goal, true))
+        };
+        if accepts(floor) {
+            return Some(floor);
+        }
+        let mut lower = floor;
+        for (j, trace) in self.target_trace.iter().enumerate() {
+            if opportunities & (1 << j) == 0 {
+                continue;
+            }
+            if trace.seen & 2 != 0 {
+                lower = lower.max(trace.readings[1]);
+            }
+            if trace.seen & 8 != 0 {
+                lower = lower.max(trace.readings[3] - 0.25);
+            }
+        }
+        let mut goal = ((lower * 10.).floor() + 1.) / 10.;
+        // Check the actual predicate, including its floating-point addition order.
+        if !accepts(goal) {
+            goal += 0.1;
+        }
+        (goal.is_finite() && accepts(goal)).then_some(goal)
+    }
     /// Only valid after project_traced and for unchanged initial state,
     /// interval, thermostats and relay power. The caller owns that scope.
     pub fn reproduces_targets(
@@ -171,6 +202,37 @@ pub fn project_traced(
     out.target_trace.fill(TargetTrace::EMPTY);
     project_dispatch::<true>(q, thermostats, initial, targets, relay, out);
 }
+/// Project room policy with the same latch, admission and thermal kernel.
+/// `forced` is used only while compiling economic opportunities; finite replay
+/// uses zero and the compiled goal, with identical admission priority.
+pub fn project_room_control_untraced(
+    q: &Interval,
+    controls: &[Thermostat],
+    initial: State,
+    targets: &[f64],
+    forced: usize,
+    out: &mut Projection,
+) {
+    project_kernel::<_, false, true, false>(q, controls.iter(), initial, targets, 0., out, forced);
+}
+
+pub fn project_room_control(
+    q: &Interval,
+    controls: &[Thermostat],
+    initial: State,
+    targets: &[f64],
+    forced: usize,
+    out: &mut Projection,
+) {
+    out.target_trace.fill(TargetTrace::EMPTY);
+    project_kernel::<_, true, true, false>(q, controls.iter(), initial, targets, 0., out, forced);
+    for (j, trace) in out.target_trace.iter_mut().enumerate() {
+        if forced & (1 << j) != 0 {
+            trace.observe(out.state.temperature, out.state.mask & (1 << j) != 0, true);
+        }
+    }
+}
+
 fn project_dispatch<const TRACE: bool>(
     q: &Interval,
     thermostats: &[Thermostat],
@@ -183,10 +245,10 @@ fn project_dispatch<const TRACE: bool>(
     // inner loop; both cases compile from the same minute physics below.
     match (thermostats, q.relay_budget_w.is_some()) {
         ([single], false) => {
-            project_kernel::<_, TRACE, false, true>(q, [single], initial, targets, relay, out)
+            project_kernel::<_, TRACE, false, true>(q, [single], initial, targets, relay, out, 0)
         }
         ([single], true) => {
-            project_kernel::<_, TRACE, true, true>(q, [single], initial, targets, relay, out)
+            project_kernel::<_, TRACE, true, true>(q, [single], initial, targets, relay, out, 0)
         }
         (_, false) => project_kernel::<_, TRACE, false, false>(
             q,
@@ -195,6 +257,7 @@ fn project_dispatch<const TRACE: bool>(
             targets,
             relay,
             out,
+            0,
         ),
         (_, true) => project_kernel::<_, TRACE, true, false>(
             q,
@@ -203,6 +266,7 @@ fn project_dispatch<const TRACE: bool>(
             targets,
             relay,
             out,
+            0,
         ),
     }
 }
@@ -213,6 +277,7 @@ fn project_kernel<'a, I, const TRACE: bool, const ROOM_RELAYS: bool, const SINGL
     targets: &[f64],
     relay: f64,
     out: &mut Projection,
+    forced: usize,
 ) where
     I: IntoIterator<Item = &'a Thermostat> + Clone,
 {
@@ -237,7 +302,8 @@ fn project_kernel<'a, I, const TRACE: bool, const ROOM_RELAYS: bool, const SINGL
         for (j, t) in thermostats.clone().into_iter().enumerate() {
             let own = out.state.temperature + t.sensor_offset_c;
             let previous = out.state.mask & (1 << j) != 0;
-            let on = heating_on(own, targets[j], previous, ROOM_RELAYS && t.relay);
+            let on = forced & (1 << j) != 0
+                || heating_on(own, targets[j], previous, ROOM_RELAYS && t.relay);
             if TRACE {
                 out.target_trace[j].observe(own, previous, on);
             }
@@ -326,6 +392,93 @@ mod tests {
         project(&q, &[], initial, &[], 0., &mut out);
         assert_eq!(out.state.stored_heat, initial.stored_heat);
         assert_eq!(out.state.temperature, initial.temperature);
+    }
+
+    #[test]
+    fn inverse_room_goal_replays_floor_latches_peaks_and_capacity() {
+        // Independent synthetic two-heater room, including a delayed heat store.
+        let controls = vec![
+            Thermostat {
+                minimum_c: 0.,
+                maximum_c: 0.,
+                step_c: 0.1,
+                power_w: 600.,
+                reservation_w: None,
+                sensor_offset_c: 0.,
+                hvac_action: "idle".into(),
+                relay: true
+            };
+            2
+        ];
+        let q = Interval {
+            hours: 0.25,
+            steps: 15,
+            memory_scale: None,
+            relay_budget_w: Some(1200.),
+            step: Transition {
+                decay: 0.98,
+                offset_c: 0.3,
+                gain_c_per_w: 0.0001,
+                stored_heat_release: 0.12,
+                stored_heat_gain_c_per_w: 0.,
+                carry: 0.5,
+            },
+        };
+        for start in [17., 18.1, 21.] {
+            for previous in 0..4 {
+                for opportunities in 0..4 {
+                    for budget in [600., 1200.] {
+                        let q = Interval {
+                            relay_budget_w: Some(budget),
+                            ..q
+                        };
+                        let initial = State {
+                            temperature: start,
+                            stored_heat: 4.,
+                            mask: previous,
+                        };
+                        let mut proposed = Projection::new(2);
+                        project_room_control(
+                            &q,
+                            &controls,
+                            initial,
+                            &[18.; 2],
+                            opportunities,
+                            &mut proposed,
+                        );
+                        let goal = proposed.room_goal(opportunities, 18.).unwrap();
+                        let targets: Vec<_> = (0..2)
+                            .map(|j| {
+                                if opportunities & (1 << j) != 0 {
+                                    goal
+                                } else {
+                                    18.
+                                }
+                            })
+                            .collect();
+                        let mut replay = Projection::new(2);
+                        project_room_control(&q, &controls, initial, &targets, 0, &mut replay);
+                        assert_eq!(replay.power, proposed.power);
+                        assert_eq!(replay.state.temperature, proposed.state.temperature);
+                        assert_eq!(replay.state.mask, proposed.state.mask);
+                        assert!(replay.peak <= budget);
+                        assert!(goal >= 18.);
+                        if goal > 18. {
+                            let lower: Vec<_> = (0..2)
+                                .map(|j| {
+                                    if opportunities & (1 << j) != 0 {
+                                        goal - 0.1
+                                    } else {
+                                        18.
+                                    }
+                                })
+                                .collect();
+                            assert!(!proposed.reproduces_targets(&lower, &controls, true));
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

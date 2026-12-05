@@ -5,7 +5,7 @@ import { learnHeatPumpStartup, type HeatPumpInterval } from "./device-learning/h
 import { advanceRun, HEAT_PUMP_STARTUP_METHOD, heatPumpRunAfter, heatPumpRunDrawAt, plannedRunHoursW, readHeatPumpRunBands, runHours, RUNNING_HOUR, STEADY_RUN,
   type HeatPumpRunDraw } from "./planner/heat-pump-draw.ts";
 import { roomHeater, roomHeaterRunDraw } from "./planner/room-heater.ts";
-import { followRunDraws, programmeDraws } from "./room-scheduling-inputs.ts";
+import { compileRoomSchedule, followRunDraws, programmeDraws } from "./room-scheduling-inputs.ts";
 import { prepareRoomServices } from "./rules-room-services.ts";
 
 const HOUR = 3_600_000;
@@ -186,4 +186,56 @@ Deno.test("a second search that cannot be made keeps the first programme, carrie
   });
   // An idle quarter carries what it would draw if it were turned on.
   assertEquals(programmeDraws(heaters, outdoor, [[false], [false]]).map(draws => draws[0].watts), [2000, 2000]);
+});
+
+Deno.test('run-following room control recompiles goals and prices floor-driven heat with its actual latches', async()=>{
+  const {planRoomHeating}=await import('./room-heating-schedule.ts');
+  const s=heatPumpHome({age_quarters:null,idle_quarters:4}),zone=s.thermal_zones![0];
+  zone.start_temperature_c=17;
+  s.room_targets={members:{[zone.key]:zone.device_keys},slots:s.slots.map(()=>({[zone.key]:{mode:'low-temp',target_c:18}}))};
+  const compiled=compileRoomSchedule(s,zone,s.device_models,[],s.slots.map(()=>2500),s.slots.map(()=>0),undefined,{commands:{},power:{},room_power:{},temperature:{},unplanned_temperature:{},unplanned_power:{},warnings:[]});
+  assertEquals(compiled.quarters[0].room_floor_maximum_w,2000,'floor admission includes learned startup draw, not only steady draw');
+  const heaters=[roomHeater(s.device_models[0])!],outdoor=Array(8).fill(10);
+  const step=(hours:number)=>({decay:Math.exp(-.03*hours),offset_c:10*(1-Math.exp(-.03*hours)),stored_heat_release:0,
+    gain_c_per_w:.001/.03*(1-Math.exp(-.03*hours)),stored_heat_gain_c_per_w:0,carry:0});
+  const opportunities=[false,true,true,false,true,true,true,true];
+  const quarters=opportunities.map(on=>({hours:.25,steps:15,step:step(.25/15),transition:step(.25),required_c:18,maximum_c:25,
+    room_floor_c:18,room_floor_maximum_w:2500,room_target:{preferred_c:18,fixed_c:null,fixed_switches:[]},
+    maximum_w:2500,relay_w:[500],fixed_relays:[on],fixed_targets_c:[],import_sek_per_kwh:1,export_sek_per_kwh:0,surplus_w:0}));
+  const interval_heaters=[{kind:'inverter' as const}],interval_initial_heating=[false];
+  const first=planRoomHeating(17,[],quarters,0,undefined,interval_heaters,interval_initial_heating);
+  assertEquals(first.relays_on[0],[false]); assertEquals(first.interval_heating![0],[true]);
+  const result=followRunDraws(zone,{quarters,heaters,outdoor,interval_heaters,interval_initial_heating},first,q=>planRoomHeating(17,[],q,0,undefined,interval_heaters,interval_initial_heating));
+  assertEquals(result.plan.relays_on,first.relays_on);
+  assert(result.plan.interval_power_w![0][0]>0);
+  assert(result.plan.room_targets_c!.some((goal,i)=>goal!==first.room_targets_c![i]),'changed draw needs newly compiled control goals');
+  const ownDraws=programmeDraws(heaters,outdoor,result.plan.interval_heating!);
+  assertEquals(result.quarters.map(q=>q.relay_w),ownDraws.map(row=>row.map(draw=>draw.watts)));
+  let temperature=17,on=false;
+  for(let i=0;i<quarters.length;i++) {
+    const q=result.quarters[i],target=opportunities[i]?result.plan.room_targets_c![i]:18;
+    let energy=0;
+    for(let k=0;k<15;k++) {
+      on=temperature<target+(on?.25:0); const watts=on?q.relay_w[0]:0;
+      energy+=watts/60; temperature=q.step.decay*temperature+q.step.offset_c+q.step.gain_c_per_w*watts;
+    }
+    assertAlmostEquals(result.plan.temperature_c[i],temperature,1e-9);
+    assertAlmostEquals(result.plan.interval_power_w![i][0],energy/.25,1e-9);
+  }
+});
+
+Deno.test('a compiled mixed room admits learned startup floor heat above its initial steady draw',()=>{
+  const s=heatPumpHome({age_quarters:null,idle_quarters:4}),zone=s.thermal_zones![0];
+  zone.start_temperature_c=17;
+  const pump=s.device_models[0];
+  const relay={...pump,key:'synthetic_auxiliary',name:'Synthetic auxiliary',control_type:'switch_schedule' as const,
+    load_type:'fixed_full_load' as const,active_power_w:100,heat_pump_run:undefined,thermostat:undefined,relay_on:false};
+  s.device_models.push(relay);zone.device_keys.push(relay.key);zone.maximum_power_w_by_slot.fill(0);
+  s.room_targets={members:{[zone.key]:zone.device_keys},slots:s.slots.map(()=>({[zone.key]:{mode:'low-temp',target_c:18}}))};
+  const found=prepareRoomServices(s,[],s.slots.map(()=>5000));
+  assertEquals(found.commands[pump.key][0],{type:'heating_schedule',heating:false});
+  assertEquals(found.commands[relay.key][0],{type:'switch_schedule',on_seconds:0});
+  assertAlmostEquals(found.power[pump.key][0],2000,1e-9);
+  assertAlmostEquals(found.power[relay.key][0],100,1e-9);
+  assertEquals(found.control_targets![zone.key][0],18);
 });

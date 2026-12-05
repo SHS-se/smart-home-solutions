@@ -13,7 +13,8 @@ import {
   isThermostat,
   type ThermostatInput,
 } from "./planner/thermostat.ts";
-import type { RoomHeatingPlan, RoomQuarter } from "./room-heating-schedule.ts";
+import { planRoomHeating } from "./room-heating-schedule.ts";
+import type { IntervalHeaterPower, RoomHeatingPlan, RoomQuarter } from "./room-heating-schedule.ts";
 import type {
   Member,
   Retained,
@@ -90,14 +91,14 @@ export function compileRoomSchedule(
   const model = zone.model!, n = snapshot.slots.length;
   const outdoor = roomOutdoorSeries(snapshot);
   if (!outdoor) throw new Error("Room weather has no observed or forecast basis");
-  const shared = snapshot.schema_version >= 12;
+  const shared = snapshot.schema_version >= 12 || snapshot.room_targets !== undefined;
   const heaters = controlled.map(member => {
     const contract = roomHeater(member);
     if (!contract) throw new Error(`${member.name}: no supported room heating contract`);
     return contract;
   });
-  // Native temperature settings are controller-owned. All planning inputs are
-  // interval-constant heat, including Setpoint equipment.
+  // Native settings belong to the equipment adapter; inverter settings remain
+  // owner-controlled. Search chooses economic heat opportunities for the room.
   const electricalUse = controlled.map(() => [] as HeatingModelSource[]);
   const clock = roomPlanClock(snapshot);
   const quarters: RoomQuarter[] = snapshot.slots.map((_slot, i) => {
@@ -135,6 +136,8 @@ export function compileRoomSchedule(
         ...conditions,
         hours: steps ? hours / steps : 0,
       }),
+      ...(snapshot.room_targets?.slots[i]?.[zone.key] ? {room_floor_c: snapshot.room_targets.slots[i][zone.key].target_c,
+        room_floor_maximum_w: Math.max(0, Math.min(remaining[i], heaters.reduce((sum,heater)=>sum + Math.max(...Array.from({length:RUNNING_HOUR+1},(_,hour)=>roomHeaterRunDraw(heater,conditions.outdoor_c,hour).watts)),0)))} : {}),
       required_c: Math.max(
         zone.comfort_min_c[i],
         zone.comfort_min_c[i + 1] ?? zone.comfort_min_c[i],
@@ -144,7 +147,7 @@ export function compileRoomSchedule(
       relay_w: runningPower.map(draw => draw.watts),
       fixed_relays: controlled.map((member, j) => roomHeaterState(heaters[j], retained[i]?.device_commands?.[member.key]) ?? null),
       fixed_targets_c: [],
-      ...(shared ? { room_target: { preferred_c: zone.target_c[i], fixed_c: null, fixed_switches: [] } } : {}),
+      ...(shared ? { room_target: { preferred_c: zone.target_c[i], fixed_c: retained[i]?.room_control_targets?.[zone.key] ?? null, fixed_switches: [] } } : {}),
       import_sek_per_kwh: prices?.import_sek_per_kwh[i] ?? 1,
       export_sek_per_kwh: prices?.export_sek_per_kwh[i] ?? 1,
       surplus_w: surplus[i],
@@ -161,7 +164,11 @@ export function compileRoomSchedule(
       ),
     };
   }
-  return { quarters, controlled, heaters, outdoor, interval_heaters: heaters.map(heater =>
+  return { quarters, controlled, heaters, outdoor,
+    interval_initial_heating: controlled.map(member => member.control_type === "switch_schedule" ? member.relay_on === true
+      : member.load_type === "inverter" ? member.thermostat?.hvac_action !== "off" && member.thermostat != null
+      : member.thermostat?.hvac_action === "heating"),
+    interval_heaters: heaters.map(heater =>
     heater.power.kind === "fixed" ? {kind: "fixed" as const, on_w: heater.power.on_w} : {kind: "inverter" as const}) };
 }
 
@@ -213,10 +220,10 @@ export function projectProgramme(zone: Zone, quarters: readonly RoomQuarter[], p
  * and comfort always belong to the published programme. Nothing here can fail
  * a plan: a second search that cannot be made keeps the first programme.
  */
-export function followRunDraws(zone: Zone, compiled: { quarters: RoomQuarter[]; heaters: readonly RoomHeater[]; outdoor: readonly (number | null)[] },
+export function followRunDraws(zone: Zone, compiled: { quarters: RoomQuarter[]; heaters: readonly RoomHeater[]; outdoor: readonly (number | null)[]; interval_heaters?: IntervalHeaterPower[]; interval_initial_heating?: boolean[] },
   first: RoomHeatingPlan, search: (quarters: RoomQuarter[]) => RoomHeatingPlan): { quarters: RoomQuarter[]; plan: RoomHeatingPlan; draws: RunDraw[][] } {
   const { heaters, outdoor } = compiled;
-  const implied = programmeDraws(heaters, outdoor, first.relays_on);
+  const implied = programmeDraws(heaters, outdoor, first.interval_heating ?? first.relays_on);
   const differs = (quarters: readonly RoomQuarter[], draws: readonly RunDraw[][], on?: readonly (readonly boolean[])[]) =>
     quarters.some((quarter, i) => quarter.relay_w.some((watts, j) => (!on || on[i][j]) && watts !== draws[i][j].watts));
   // No quarter draws anything but its steady figure: the first search already stands.
@@ -229,9 +236,29 @@ export function followRunDraws(zone: Zone, compiled: { quarters: RoomQuarter[]; 
   } catch (error) {
     console.warn("[ROOM-SCHEDULE] run-following search not made; the first programme is kept", zone.key, error instanceof Error ? error.message : String(error));
   }
-  const draws = searched ? programmeDraws(heaters, outdoor, plan.relays_on) : implied;
+  if (compiled.quarters.some(q => q.room_floor_c !== undefined)) {
+    // Draw and floor latches affect each other. Replay causally, one quarter at
+    // a time, so each run age comes from the actual preceding latch, not an
+    // earlier search's programme. Fully fixed native rows use the direct kernel.
+    const runs = heaters.map(roomHeaterRun), quarters: RoomQuarter[] = [], draws: RunDraw[][] = [];
+    const result: RoomHeatingPlan = {power_w:[], thermostat_w:[], targets_c:[], relays_on:[], temperature_c:[], shortfall_c:[],
+      room_targets_c:[], interval_power_w:[], interval_heating:[], interval_stored_heat_c:[]};
+    let temperature = zone.start_temperature_c!, stored = zone.start_stored_heat_c ?? 0;
+    let previous = compiled.interval_initial_heating!;
+    for (let i = 0; i < compiled.quarters.length; i++) {
+      const draw = heaters.map((heater,j) => roomHeaterRunDraw(heater,outdoor[i],runHour(runs[j])));
+      const q = {...compiled.quarters[i], relay_w:draw.map(d=>d.watts), fixed_relays:plan.relays_on[i]};
+      const row = planRoomHeating(temperature, [], [q], stored, undefined, compiled.interval_heaters, previous);
+      for (const key of Object.keys(result) as (keyof RoomHeatingPlan)[]) (result[key] as unknown[]).push(row[key]![0]);
+      temperature = row.temperature_c[0]; stored = row.interval_stored_heat_c![0]; previous = row.interval_heating![0];
+      previous.forEach((on,j) => { runs[j] = advanceRun(runs[j],on); });
+      quarters.push(q); draws.push(draw);
+    }
+    return {quarters, draws, plan:result};
+  }
+  const draws = searched ? programmeDraws(heaters, outdoor, plan.interval_heating ?? plan.relays_on) : implied;
   const quarters = withDraws(compiled.quarters, draws);
-  return { quarters, draws, plan: searched && !differs(labelled, draws, plan.relays_on) ? plan : projectProgramme(zone, quarters, plan) };
+  return { quarters, draws, plan: searched && !differs(labelled, draws, plan.interval_power_w?.map(row=>row.map(w=>w>0)) ?? plan.relays_on) ? plan : projectProgramme(zone, quarters, plan) };
 }
 
 export function storeRoomCommands(
@@ -250,7 +277,7 @@ export function storeRoomCommands(
       const heating = plan.relays_on[i][index];
       const held = retained[i]?.device_commands?.[member.key];
       result.commands[member.key].push(roomHeaterState(heater, held) !== undefined ? held! : roomHeaterCommand(heater, heating));
-      result.power[member.key].push(heating ? quarters[i].relay_w[index] : 0);
+      result.power[member.key].push(plan.interval_power_w?.[i]?.[index] ?? (heating ? quarters[i].relay_w[index] : 0));
     }
   }
 }

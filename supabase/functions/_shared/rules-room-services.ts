@@ -22,6 +22,7 @@ import type { PlanningTrace } from "./planning-trace.ts";
 
 export interface RoomServices {
   commands: Record<string, DeviceCommand[]>;
+  control_targets?: Record<string, number[]>;
   power: Record<string, number[]>;
   room_power: Record<string, number[]>;
   temperature: Record<string, Array<number | null>>;
@@ -110,7 +111,7 @@ function advanceRoomPreparation(inputs: RoomPlanningInputs,
   };
   let networkPlans = previous?.network_plans;
   const disabled = new Set(previous?.network_disabled_keys ?? []);
-  const shared = snapshot.schema_version >= 12;
+  const shared = snapshot.schema_version >= 12 || snapshot.room_targets !== undefined;
   const remaining = headroom?.slice() ?? snapshot.slots.map(() => Infinity);
   const surplus = prices?.surplus_w.map(w => Math.max(0, w)) ?? snapshot.slots.map(() => 0);
   // Reconstruct the budgets in the same subtraction order as a local solve.
@@ -223,7 +224,7 @@ function advanceRoomPreparation(inputs: RoomPlanningInputs,
 
 export type Zone = NonNullable<OptimisationSnapshot["thermal_zones"]>[number];
 export type Member = OptimisationSnapshot["device_models"][number];
-export type Retained = Array<{ device_commands?: Record<string, DeviceCommand>; device_loads_w?: Record<string, number> }>;
+export type Retained = Array<{ device_commands?: Record<string, DeviceCommand>; device_loads_w?: Record<string, number>; room_control_targets?: Record<string, number> }>;
 
 
 const shortfall = (zone: Zone, quarters: number) => planningWarning("comfort_shortfall", zone.key,
@@ -238,7 +239,7 @@ function scheduleRoom(snapshot: OptimisationSnapshot, zone: Zone, members: Membe
   const compiled = compileRoomSchedule(snapshot, zone, [...members, ...relays], retained, remaining, surplus, prices, result);
   const { controlled, heaters, outdoor, interval_heaters } = compiled;
   const search = (quarters: typeof compiled.quarters) =>
-    planRoomHeating(zone.start_temperature_c!, [], quarters, zone.start_stored_heat_c ?? 0, trace, interval_heaters);
+    planRoomHeating(zone.start_temperature_c!, [], quarters, zone.start_stored_heat_c ?? 0, trace, interval_heaters, compiled.interval_initial_heating);
   // A room heated only by a heat pump with a learned draw is planned by its own search
   // (room-heat-pump-model.md, "Heat pump runs"; subject to change).
   const pump = heatPumpRoomQuarters(zone, compiled, retained, remaining, surplus, prices);
@@ -253,6 +254,7 @@ function scheduleRoom(snapshot: OptimisationSnapshot, zone: Zone, members: Membe
       [member.key, heatingModelRuns(followed.draws.map(draws => electricalSource(member, draws[j].weather, draws[j].run)))]));
   }
   storeRoomCommands(result, controlled, retained, plan, quarters);
+  if (plan.interval_power_w && plan.room_targets_c) (result.control_targets ??= {})[zone.key] = plan.room_targets_c;
   let misses = 0, previousC = zone.start_temperature_c!;
   let unplanned: ThermostatRoomState = { temperature_c: zone.start_temperature_c!, stored_heat_c: zone.start_stored_heat_c ?? 0, heating_mask: 0 };
   // Left to its thermostat the unit starts and stops on its own schedule, so its runs are its own too.
@@ -300,6 +302,7 @@ function heatPumpRoomQuarters(zone: Zone, compiled: Compiled, retained: Retained
     const ceiling = zone.maximum_power_w_by_slot[i];
     return { hours: q.hours, decay: q.transition.decay, offset_c: q.transition.offset_c, gain_c_per_w: q.transition.gain_c_per_w,
       outdoor_c: outdoor[i], required_c: q.required_c,
+      ...(q.room_floor_c !== undefined ? {room_floor_c:q.room_floor_c, room_floor_maximum_w:Math.max(0,Math.min(remaining[i],most)), fixed_goal_c:q.room_target?.fixed_c ?? undefined} : {}),
       // A ceiling of zero is the summer lockout and stays zero.
       maximum_w: Math.max(0, Math.min(ceiling > 0 ? Math.max(ceiling, most) : 0, remaining[i])),
       fixed: roomHeaterState(heaters[0], retained[i]?.device_commands?.[controlled[0].key]) ?? null,
@@ -314,13 +317,15 @@ function scheduleHeatPumpRoom(snapshot: OptimisationSnapshot, zone: Zone, pump: 
   const n = snapshot.slots.length, { controlled, heaters } = compiled;
   // Where the unit stood at capture, from the room's metered quarters; nothing known is taken as heating,
   // so the first quarter is never charged a start it may not make.
-  const before = roomHeaterRun(heaters[0]).age_quarters !== null;
+  const before = compiled.quarters[0]?.room_floor_c !== undefined ? compiled.interval_initial_heating[0] : roomHeaterRun(heaters[0]).age_quarters !== null;
   const found = planHeatPumpRoom(zone.start_temperature_c!, before, pump.quarters, pump.response);
   // Each quarter carries what the unit would draw in it, heating or not, as every room's quarters do.
   const quarters = compiled.quarters.map((quarter, i) => ({ ...quarter, relay_w: [found.draw_w[i]] }));
   const plan: RoomHeatingPlan = { power_w: found.power_w, thermostat_w: found.power_w.map(() => []), targets_c: found.power_w.map(() => []),
-    relays_on: found.heating.map(on => [on]), temperature_c: found.temperature_c, shortfall_c: found.shortfall_c };
+    relays_on: found.heating.map(on => [on]), temperature_c: found.temperature_c, shortfall_c: found.shortfall_c,
+    ...(found.room_targets_c ? {room_targets_c:found.room_targets_c, interval_power_w:found.power_w.map(watts=>[watts])} : {}) };
   storeRoomCommands(result, controlled, retained, plan, quarters);
+  if (plan.interval_power_w && plan.room_targets_c) (result.control_targets ??= {})[zone.key] = plan.room_targets_c;
   const use = result.heating_model_use?.[zone.key];
   if (use) use.electrical = { [controlled[0].key]: heatingModelRuns(quarters.map(() => ({ kind: "heat_pump_response" as const, revision: zone.model_source && "revision" in zone.model_source ? zone.model_source.revision : null }))) };
   const baseline = heatPumpRoomBaseline(zone.start_temperature_c!, pump.quarters, zone.target_c, pump.response);
@@ -341,6 +346,7 @@ function scheduleHeatPumpRoom(snapshot: OptimisationSnapshot, zone: Zone, pump: 
 function prepareEmpiricalRoom(snapshot: OptimisationSnapshot, zone: Zone, retained: Retained,
   remaining: number[], surplus: number[], result: RoomServices, unconfirmedPeerHeat = false) {
   if (result.mean_temperature) delete result.mean_temperature[zone.key];
+  if (result.control_targets) delete result.control_targets[zone.key];
   const n=snapshot.slots.length;
   const members=snapshot.device_models.filter(member=>zone.device_keys.includes(member.key));
   const limitedFit=roomResponseEvidenceLimited(zone.model_warnings);

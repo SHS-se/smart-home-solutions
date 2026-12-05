@@ -71,6 +71,7 @@ export interface NativeRoomNetworkInput {
         start_stored_heat_c: number;
         thermostats: readonly RoomThermostat[];
         interval_heaters?: IntervalHeaterPower[];
+        interval_initial_heating?: boolean[];
         quarters: RoomQuarter[];
       };
     }

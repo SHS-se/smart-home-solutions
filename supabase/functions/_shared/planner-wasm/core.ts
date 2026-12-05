@@ -148,6 +148,9 @@ const roomPlan = z.object({
     targets_c: z.number().finite().array().array(), relays_on: z.boolean().array().array(),
     temperature_c: z.number().finite().array(), shortfall_c: z.number().finite().array(),
     room_targets_c: z.number().finite().array().optional(),
+    interval_power_w: z.number().finite().array().array().optional(),
+    interval_heating: z.boolean().array().array().optional(),
+    interval_stored_heat_c: z.number().array().optional(),
 });
 const roomNetworkProjection = z.object({plans:roomPlan.array(),temperature_c:z.number().finite().array().array(),mean_temperature_c:z.number().finite().array().array()});
 const roomNetworkProposalOutcome = z.discriminatedUnion("kind",[
@@ -426,7 +429,7 @@ function createPlanner(module: WebAssembly.Module, reuseProjections: boolean, mo
       validateNetworkCoverage(input.network,outcome.plan);
       return outcome.plan;
     },
-    room(input: { start_c: number; start_stored_heat_c: number; thermostats: readonly RoomThermostat[]; quarters: RoomQuarter[]; interval_heaters?: IntervalHeaterPower[] }, trace?: PlanningTrace): RoomHeatingPlan {
+    room(input: { start_c: number; start_stored_heat_c: number; thermostats: readonly RoomThermostat[]; quarters: RoomQuarter[]; interval_heaters?: IntervalHeaterPower[]; interval_initial_heating?: boolean[] }, trace?: PlanningTrace): RoomHeatingPlan {
       const { outcome } = invoke(input, "planner_room", value => roomOutcome.parse(value), trace);
       if (outcome.kind === "failed") throw new Error(outcome.issue);
       const plan = outcome.plan as RoomHeatingPlan;

@@ -2,7 +2,8 @@
 //! match the former TypeScript search; ingestion no longer pays for its JS heap.
 use serde::{Deserialize, Serialize};
 use shs_planner_models::room::{
-    project, project_traced, temperature, Interval, Projection, State, Thermostat, Transition,
+    project, project_room_control, project_room_control_untraced, project_traced, temperature,
+    Interval, Projection, State, Thermostat, Transition,
 };
 
 #[derive(Clone, Deserialize)]
@@ -21,6 +22,8 @@ pub struct Quarter {
     pub(crate) export_sek_per_kwh: f64,
     pub(crate) surplus_w: f64,
     pub(crate) room_target: Option<RoomTarget>,
+    pub(crate) room_floor_c: Option<f64>,
+    pub(crate) room_floor_maximum_w: Option<f64>,
 }
 #[derive(Clone, Deserialize)]
 pub(crate) struct RoomTarget {
@@ -62,6 +65,7 @@ pub struct Input {
     pub(crate) thermostats: Vec<Thermostat>,
     pub(crate) quarters: Vec<Quarter>,
     pub(crate) interval_heaters: Option<Vec<IntervalHeaterPower>>,
+    pub(crate) interval_initial_heating: Option<Vec<bool>>,
 }
 #[derive(Clone, Default, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Plan {
@@ -73,6 +77,12 @@ pub struct Plan {
     pub(crate) shortfall_c: Vec<f64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) room_targets_c: Vec<f64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) interval_power_w: Vec<Vec<f64>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) interval_heating: Vec<Vec<bool>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) interval_stored_heat_c: Vec<f64>,
 }
 // A kernel contains exact physical outcomes, not choices or scores. Only
 // adjacent, bit-identical quarter physics share it. The 32 MiB payload budget
@@ -141,6 +151,11 @@ fn physics_key(q: &Quarter) -> Vec<u64> {
         q.transition.carry.to_bits(),
         q.transition.stored_heat_gain_c_per_w.to_bits(),
     ];
+    key.push(q.room_floor_c.map_or(u64::MAX, f64::to_bits));
+    if q.room_floor_c.is_some() {
+        key.push(q.maximum_w.to_bits());
+        key.push(q.room_floor_maximum_w.map_or(u64::MAX, f64::to_bits));
+    }
     key.extend(q.relay_w.iter().map(|w| w.to_bits()));
     if let Some(power) = &q.thermostat_power_w {
         key.push(power.len() as u64);
@@ -252,7 +267,11 @@ fn score(
         committed_peak,
         committed_next,
     } = bounds;
-    if peak > q.maximum_w.max(committed_peak) + 1e-6
+    if peak
+        > q.room_floor_maximum_w
+            .unwrap_or(q.maximum_w)
+            .max(committed_peak)
+            + 1e-6
         || q.transition.carry == 0. && next > q.maximum_c.max(passive).max(committed_next) + 1e-9
     {
         return None;
@@ -316,8 +335,231 @@ struct Choice {
     relays: Vec<bool>,
     state: State,
     thermostat_w: Vec<f64>,
+    interval_power_w: Vec<f64>,
 }
+struct Continuation<'a> {
+    table: Option<&'a [f64]>,
+    grid: &'a Grid,
+    memo: &'a mut ProjectionMemo,
+    unreached: &'a mut bool,
+}
+struct IntervalSearch {
+    controls: Vec<Thermostat>,
+    targets: Vec<f64>,
+    projection: Projection,
+    replay: Projection,
+}
+impl IntervalSearch {
+    fn new(count: usize) -> Self {
+        Self {
+            controls: (0..count)
+                .map(|_| Thermostat {
+                    minimum_c: 0.,
+                    maximum_c: 0.,
+                    step_c: 0.1,
+                    power_w: 0.,
+                    reservation_w: None,
+                    sensor_offset_c: 0.,
+                    hvac_action: "idle".into(),
+                    relay: true,
+                })
+                .collect(),
+            targets: vec![0.; count],
+            projection: Projection::new(count),
+            replay: Projection::new(count),
+        }
+    }
+    fn choose(
+        &mut self,
+        initial: State,
+        q: &Quarter,
+        opportunities: &[RelayChoice],
+        continuation: Continuation<'_>,
+        mut output: Option<&mut Choice>,
+    ) -> Result<f64, String> {
+        let Continuation {
+            table,
+            grid,
+            memo,
+            unreached,
+        } = continuation;
+        let row_index = memo.cursor;
+        if memo.replay && output.is_none() {
+            if let Some(row) = memo.rows.get(row_index).copied().flatten() {
+                let mut best = f64::INFINITY;
+                for action in &memo.actions[row.start..row.end] {
+                    if let Some(value) = score(
+                        q,
+                        row.bounds,
+                        action.next,
+                        action.peak,
+                        action.watts,
+                        action.future.read(table),
+                    ) {
+                        *unreached |= value.is_nan();
+                        if best == f64::INFINITY || value < best {
+                            best = value;
+                        }
+                    }
+                }
+                return if best == f64::INFINITY {
+                    Err("No room heating opportunity fits the configured headroom".into())
+                } else {
+                    Ok(best)
+                };
+            }
+        }
+        let capture = memo.enabled && !memo.replay && output.is_none();
+        let memo_start = memo.actions.len();
+        let memo_limit = memo.payload_limit / std::mem::size_of::<CachedAction>();
+        let mut memo_complete = capture;
+        let floor = q.room_floor_c.expect("room control floor");
+        let physics = Interval {
+            relay_budget_w: Some(q.room_floor_maximum_w.unwrap_or(q.maximum_w)),
+            ..q.physics
+        };
+        self.targets.fill(floor);
+        for (control, power) in self.controls.iter_mut().zip(&q.relay_w) {
+            control.power_w = *power;
+        }
+        let passive = temperature(q.transition, initial, 0.);
+        let bounds = RoomBounds {
+            passive,
+            committed_peak: 0.,
+            committed_next: passive,
+        };
+        let mut best = f64::INFINITY;
+        let mut best_watts = f64::INFINITY;
+        for opportunity in opportunities {
+            if opportunity.watts > q.maximum_w + 1e-6
+                && opportunity
+                    .on
+                    .iter()
+                    .enumerate()
+                    .any(|(j, on)| *on && q.fixed_relays[j] != Some(true))
+            {
+                continue;
+            }
+            let mask = opportunity
+                .on
+                .iter()
+                .enumerate()
+                .fold(0, |mask, (j, on)| mask | (usize::from(*on) << j));
+            let retained = q
+                .room_target
+                .as_ref()
+                .and_then(|room| room.fixed_c)
+                .filter(|_| mask != 0)
+                .map(|goal| goal.max(floor));
+            for (j, target) in self.targets.iter_mut().enumerate() {
+                *target = if opportunity.on[j] {
+                    retained.unwrap_or(floor)
+                } else {
+                    floor
+                };
+            }
+            let project = if output.is_some() {
+                project_room_control
+            } else {
+                project_room_control_untraced
+            };
+            project(
+                &physics,
+                &self.controls,
+                initial,
+                &self.targets,
+                if retained.is_some() { 0 } else { mask },
+                &mut self.projection,
+            );
+            let watts = self.projection.power.iter().sum();
+            let action = CachedAction {
+                next: self.projection.state.temperature,
+                peak: self.projection.peak,
+                watts,
+                future: grid.lookup(self.projection.state),
+            };
+            if capture {
+                if memo.actions.len() < memo_limit {
+                    memo.actions.push(action);
+                } else {
+                    memo_complete = false;
+                }
+            }
+            if let Some(value) = score(
+                q,
+                bounds,
+                action.next,
+                action.peak,
+                watts,
+                action.future.read(table),
+            ) {
+                *unreached |= value.is_nan();
+                if best == f64::INFINITY
+                    || value < best - 1e-9
+                    || (value - best).abs() <= 1e-9 && watts < best_watts
+                {
+                    best = value;
+                    best_watts = watts;
+                    if let Some(out) = output.as_deref_mut() {
+                        let goal = retained
+                            .or_else(|| self.projection.room_goal(mask, floor))
+                            .ok_or("Room control trace has no finite goal")?;
+                        let targets: Vec<_> = opportunity
+                            .on
+                            .iter()
+                            .map(|on| if *on { goal } else { floor })
+                            .collect();
+                        project_room_control(
+                            &physics,
+                            &self.controls,
+                            initial,
+                            &targets,
+                            0,
+                            &mut self.replay,
+                        );
+                        if self.replay.state.temperature != self.projection.state.temperature
+                            || self.replay.state.stored_heat != self.projection.state.stored_heat
+                            || self.replay.state.mask != self.projection.state.mask
+                            || self.replay.power != self.projection.power
+                        {
+                            return Err(
+                                "Room control goal does not reproduce its heating trace".into()
+                            );
+                        }
+                        out.room_target_c = goal;
+                        out.score = value;
+                        out.watts = watts;
+                        out.state = self.projection.state;
+                        out.relays.clone_from(&opportunity.on);
+                        out.interval_power_w.clone_from(&self.projection.power);
+                    }
+                }
+            }
+        }
+        if capture {
+            if memo.rows.len() <= row_index {
+                memo.rows.resize(row_index + 1, None);
+            }
+            if memo_complete {
+                memo.rows[row_index] = Some(CachedRow {
+                    start: memo_start,
+                    end: memo.actions.len(),
+                    bounds,
+                });
+            } else {
+                memo.actions.truncate(memo_start);
+            }
+        }
+        if best == f64::INFINITY {
+            Err("No room heating opportunity fits the configured headroom".into())
+        } else {
+            Ok(best)
+        }
+    }
+}
+
 struct Search<'a> {
+    interval: Option<IntervalSearch>,
     memo: ProjectionMemo,
     thermostats: &'a [Thermostat],
     projection: Projection,
@@ -367,6 +609,7 @@ impl<'a> Search<'a> {
             .map(|v| v.len() * std::mem::size_of::<f64>())
             .sum::<usize>();
         Self {
+            interval: None,
             memo: ProjectionMemo {
                 payload_limit: payload_limit.saturating_sub(target_bytes),
                 ..ProjectionMemo::default()
@@ -391,6 +634,23 @@ impl<'a> Search<'a> {
         grid: &Grid,
         mut output: Option<&mut Choice>,
     ) -> Result<f64, String> {
+        if q.room_floor_c.is_some() {
+            return self
+                .interval
+                .get_or_insert_with(|| IntervalSearch::new(q.relay_w.len()))
+                .choose(
+                    initial,
+                    q,
+                    relays,
+                    Continuation {
+                        table,
+                        grid,
+                        memo: &mut self.memo,
+                        unreached: &mut self.unreached,
+                    },
+                    output,
+                );
+        }
         let room = if SHARED { q.room_target.as_ref() } else { None };
         let memo_row = self.memo.cursor;
         if self.memo.replay && output.is_none() {
@@ -646,6 +906,20 @@ fn relay_choices(q: &Quarter) -> Vec<RelayChoice> {
 impl Input {
     pub(crate) fn validate_interval_power(&self) -> Result<(), String> {
         if let Some(heaters) = &self.interval_heaters {
+            if self.quarters.iter().any(|q| q.room_floor_c.is_some())
+                && (self
+                    .quarters
+                    .iter()
+                    .any(|q| q.room_floor_c.is_none_or(|floor| !floor.is_finite()))
+                    || self
+                        .interval_initial_heating
+                        .as_ref()
+                        .is_none_or(|states| states.len() != heaters.len()))
+            {
+                return Err(
+                    "Room control floors and latches must cover their interval heaters".into(),
+                );
+            }
             if !self.thermostats.is_empty() {
                 return Err("Interval heating cannot contain native thermostat targets".into());
             }
@@ -738,22 +1012,39 @@ fn reachable_rows(input: &Input, grid: &Grid, top: f64) -> Option<Vec<Option<(us
     Some(rows)
 }
 fn plan_with_memo_budget(input: &Input, payload_limit: usize) -> Result<Plan, String> {
+    // A fully retained programme has no choices: replay its exact room kernel.
+    if !input.quarters.is_empty()
+        && input
+            .quarters
+            .iter()
+            .all(|q| q.room_floor_c.is_some() && q.fixed_relays.iter().all(Option::is_some))
+    {
+        if let Some(plan) = interval_reference(input) {
+            return Ok(plan);
+        }
+    }
     // Only the rows the plan can read are searched. Should a read ever fall
     // outside them, the whole table is computed instead, as it always was.
-    if let Some(plan) = plan_rows(input, payload_limit, true)? {
+    if let Some(plan) = plan_rows(input, payload_limit, true, true)? {
         return Ok(plan);
     }
-    plan_rows(input, payload_limit, false)?
+    plan_rows(input, payload_limit, false, true)?
         .ok_or_else(|| "Room search read a table cell it never computed".into())
 }
 /// `Ok(None)` when `restrict` left out a cell that the plan then read.
-fn plan_rows(input: &Input, payload_limit: usize, restrict: bool) -> Result<Option<Plan>, String> {
+fn plan_rows(
+    input: &Input,
+    payload_limit: usize,
+    restrict: bool,
+    reuse_latches: bool,
+) -> Result<Option<Plan>, String> {
     let Input {
         start_c,
         start_stored_heat_c,
         thermostats,
         quarters,
         interval_heaters: _,
+        interval_initial_heating,
     } = input;
     input.validate_interval_power()?;
     if quarters.iter().any(|q| {
@@ -812,6 +1103,12 @@ fn plan_rows(input: &Input, payload_limit: usize, restrict: bool) -> Result<Opti
     } else {
         0.05
     };
+    let controlled = quarters.iter().all(|q| q.room_floor_c.is_some()) && !quarters.is_empty();
+    let latch_count = if controlled {
+        input.interval_heaters.as_ref().map_or(0, Vec::len)
+    } else {
+        thermostats.len()
+    };
     let grid = Grid {
         low,
         step,
@@ -823,7 +1120,7 @@ fn plan_rows(input: &Input, payload_limit: usize, restrict: bool) -> Result<Opti
         },
         points,
         masks: 1usize
-            .checked_shl(thermostats.len() as u32)
+            .checked_shl(latch_count as u32)
             .ok_or("Room latch grid size overflow")?,
     };
     let size = grid
@@ -874,7 +1171,44 @@ fn plan_rows(input: &Input, payload_limit: usize, restrict: bool) -> Result<Opti
         };
         for t in rows.map_or(0..0, |(from, to)| from..to + 1) {
             for d in 0..points {
+                let q = &quarters[i];
+                let temperature = low + t as f64 * step;
+                // Outside the floor deadband, the first admitted step erases
+                // initial latches. Reuse only with a proof that admission cannot
+                // distinguish them; retained finite goals have their own band.
+                let same_latches = reuse_latches
+                    && q.physics.steps > 0
+                    && q.room_floor_c.is_some_and(|floor| {
+                        let budget = q.room_floor_maximum_w.unwrap_or(q.maximum_w);
+                        let all_fit = q.relay_w.iter().sum::<f64>() <= budget + 1e-6;
+                        let retained_fit = q
+                            .relay_w
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(j, w)| (q.fixed_relays[j] == Some(true)).then_some(*w))
+                            .sum::<f64>()
+                            <= budget + 1e-6;
+                        let no_floor_memory =
+                            temperature >= floor + 0.25 || temperature < floor && all_fit;
+                        let goal_clear =
+                            q.room_target
+                                .as_ref()
+                                .and_then(|r| r.fixed_c)
+                                .is_none_or(|goal| {
+                                    temperature >= goal.max(floor) + 0.25
+                                        || temperature < goal.max(floor)
+                                });
+                        no_floor_memory
+                            && goal_clear
+                            && retained_fit
+                            && q.maximum_w <= budget + 1e-6
+                    });
                 for mask in 0..grid.masks {
+                    if mask > 0 && same_latches {
+                        table[(t * points + d) * grid.masks + mask] =
+                            table[(t * points + d) * grid.masks];
+                        continue;
+                    }
                     search.memo.cursor = (t * points + d) * grid.masks + mask;
                     let state = State {
                         temperature: low + t as f64 * step,
@@ -900,12 +1234,21 @@ fn plan_rows(input: &Input, payload_limit: usize, restrict: bool) -> Result<Opti
     let mut state = State {
         temperature: *start_c,
         stored_heat: *start_stored_heat_c,
-        mask: thermostats
-            .iter()
-            .enumerate()
-            .filter(|(_, t)| t.hvac_action == "heating")
-            .map(|(j, _)| 1 << j)
-            .sum(),
+        mask: if controlled {
+            interval_initial_heating.as_ref().map_or(0, |states| {
+                states
+                    .iter()
+                    .enumerate()
+                    .fold(0, |mask, (j, on)| mask | (usize::from(*on) << j))
+            })
+        } else {
+            thermostats
+                .iter()
+                .enumerate()
+                .filter(|(_, t)| t.hvac_action == "heating")
+                .map(|(j, _)| 1 << j)
+                .sum()
+        },
     };
     for (i, q) in quarters.iter().enumerate() {
         search.thermostats = quarter_thermostats[i].as_deref().unwrap_or(thermostats);
@@ -917,6 +1260,7 @@ fn plan_rows(input: &Input, payload_limit: usize, restrict: bool) -> Result<Opti
             relays: vec![false; q.relay_w.len()],
             state,
             thermostat_w: vec![0.; thermostats.len()],
+            interval_power_w: Vec::new(),
         };
         let next = if i + 1 == quarters.len() {
             None
@@ -930,6 +1274,15 @@ fn plan_rows(input: &Input, payload_limit: usize, restrict: bool) -> Result<Opti
         }
         result.power_w.push(out.watts);
         result.thermostat_w.push(out.thermostat_w);
+        if controlled {
+            result.interval_stored_heat_c.push(out.state.stored_heat);
+            result.interval_power_w.push(out.interval_power_w);
+            result.interval_heating.push(
+                (0..latch_count)
+                    .map(|j| out.state.mask & (1 << j) != 0)
+                    .collect(),
+            );
+        }
         result.targets_c.push(out.targets);
         if q.room_target.is_some() {
             result.room_targets_c.push(out.room_target_c);
@@ -944,7 +1297,14 @@ fn plan_rows(input: &Input, payload_limit: usize, restrict: bool) -> Result<Opti
     if reachable.is_some() && search.unreached {
         return Ok(None);
     }
-    if quarters.iter().all(|q| q.room_target.is_some()) && !quarters.is_empty() {
+    if controlled {
+        if let Some(reference) = interval_reference(input) {
+            if !dominates_reference(input, &result, &reference) {
+                result = reference;
+            }
+        }
+    }
+    if !controlled && quarters.iter().all(|q| q.room_target.is_some()) && !quarters.is_empty() {
         if let Some(reference) = literal_schedule(input, &quarter_thermostats) {
             if !dominates_reference(input, &result, &reference) {
                 result = reference;
@@ -952,6 +1312,83 @@ fn plan_rows(input: &Input, payload_limit: usize, restrict: bool) -> Result<Opti
         }
     }
     Ok(Some(result))
+}
+
+/// Current floor policy is the reference for finite interval room controls.
+fn interval_reference(input: &Input) -> Option<Plan> {
+    let count = input.interval_heaters.as_ref()?.len();
+    let mut state = State {
+        temperature: input.start_c,
+        stored_heat: input.start_stored_heat_c,
+        mask: input
+            .interval_initial_heating
+            .as_ref()?
+            .iter()
+            .enumerate()
+            .fold(0, |mask, (j, on)| mask | (usize::from(*on) << j)),
+    };
+    let grid = Grid {
+        low: 0.,
+        step: 1.,
+        temperatures: 2,
+        stored_heat_step: 0.,
+        points: 1,
+        masks: 1 << count,
+    };
+    let mut work = IntervalSearch::new(count);
+    let mut result = Plan::default();
+    for q in &input.quarters {
+        let on: Vec<_> = q
+            .fixed_relays
+            .iter()
+            .map(|fixed| fixed.unwrap_or(false))
+            .collect();
+        let watts = on
+            .iter()
+            .zip(&q.relay_w)
+            .filter_map(|(on, w)| on.then_some(*w))
+            .sum();
+        let opportunity = RelayChoice { on, watts };
+        let mut out = Choice {
+            room_target_c: 0.,
+            score: 0.,
+            watts: 0.,
+            targets: vec![],
+            relays: vec![false; count],
+            state,
+            thermostat_w: vec![],
+            interval_power_w: vec![],
+        };
+        work.choose(
+            state,
+            q,
+            &[opportunity],
+            Continuation {
+                table: None,
+                grid: &grid,
+                memo: &mut ProjectionMemo::default(),
+                unreached: &mut false,
+            },
+            Some(&mut out),
+        )
+        .ok()?;
+        state = out.state;
+        result.power_w.push(out.watts);
+        result.thermostat_w.push(vec![]);
+        result.targets_c.push(vec![]);
+        result.relays_on.push(out.relays);
+        result.room_targets_c.push(out.room_target_c);
+        result.interval_stored_heat_c.push(out.state.stored_heat);
+        result.interval_power_w.push(out.interval_power_w);
+        result
+            .interval_heating
+            .push((0..count).map(|j| state.mask & (1 << j) != 0).collect());
+        result.temperature_c.push(state.temperature);
+        result
+            .shortfall_c
+            .push((q.required_c - state.temperature).max(0.));
+    }
+    Some(result)
 }
 
 /// Replay literal comfort targets through the same actuator kernel as search.
@@ -1087,7 +1524,7 @@ pub(crate) fn dominates_reference(input: &Input, proposal: &Plan, reference: &Pl
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Outcome {
-    Planned { plan: Plan },
+    Planned { plan: Box<Plan> },
     Failed { issue: String },
 }
 pub fn plan_json(bytes: &[u8]) -> Vec<u8> {
@@ -1095,7 +1532,9 @@ pub fn plan_json(bytes: &[u8]) -> Vec<u8> {
         .map_err(|e| format!("Invalid room input: {e}"))
         .and_then(|input| plan(&input));
     let outcome = match result {
-        Ok(plan) => Outcome::Planned { plan },
+        Ok(plan) => Outcome::Planned {
+            plan: Box::new(plan),
+        },
         Err(issue) => Outcome::Failed { issue },
     };
     serde_json::to_vec(&outcome).expect("finite room plan")
@@ -1104,6 +1543,32 @@ pub fn plan_json(bytes: &[u8]) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finite_room_policy_memo_and_latch_reuse_are_exact() {
+        let step = serde_json::json!({"decay":0.995,"offset_c":0.08,"stored_heat_release":0.05,
+            "gain_c_per_w":0.00002,"stored_heat_gain_c_per_w":0.00001,"carry":0.9});
+        for start in [17.9, 18.1, 18.4, 21.1] {
+            for budget in [600., 1000.] {
+                let quarters: Vec<_> = (0..6).map(|i| serde_json::json!({"hours":0.25,"steps":15,
+                    "step":step,"transition":step,"required_c":18.,"maximum_c":25.,
+                    "maximum_w":budget,"relay_w":[400.,600.],"fixed_relays":[null,null],"fixed_targets_c":[],
+                    "import_sek_per_kwh":if i<3 {0.1} else {3.},"export_sek_per_kwh":0.,"surplus_w":0.,
+                    "room_floor_c":18.,"room_floor_maximum_w":budget,
+                    "room_target":{"preferred_c":18.,"fixed_c":null,"fixed_switches":[]}})).collect();
+                let input: Input = serde_json::from_value(serde_json::json!({"start_c":start,"start_stored_heat_c":2.,
+                    "thermostats":[],"quarters":quarters,"interval_heaters":[{"kind":"fixed","on_w":400.},{"kind":"fixed","on_w":600.}],
+                    "interval_initial_heating":[true,false]})).unwrap();
+                let full = plan_rows(&input, 0, false, false).unwrap().unwrap();
+                for bytes in [0, 32 * 1024 * 1024] {
+                    assert_eq!(
+                        plan_rows(&input, bytes, false, true).unwrap().unwrap(),
+                        full
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn preserves_original_room_commands_and_physics() {
@@ -1148,9 +1613,9 @@ mod tests {
         .unwrap();
         for vector in vectors.as_array().unwrap() {
             let input: Input = serde_json::from_value(vector["input"].clone()).unwrap();
-            let full = plan_rows(&input, 32 * 1024 * 1024, false).unwrap();
+            let full = plan_rows(&input, 32 * 1024 * 1024, false, true).unwrap();
             for bytes in [0, 32 * 1024 * 1024] {
-                let restricted = plan_rows(&input, bytes, true).unwrap();
+                let restricted = plan_rows(&input, bytes, true, true).unwrap();
                 assert!(
                     restricted.is_some(),
                     "{} read a cell outside its reachable rows",
@@ -1199,8 +1664,8 @@ mod tests {
         input.quarters[0].transition.carry *= 2.;
         assert!(input.quarters[0].transition.carry > 1.);
         assert_ne!(physics_key(&input.quarters[0]), key);
-        let full = plan_rows(&input, 0, false).unwrap();
-        let restricted = plan_rows(&input, 32 * 1024 * 1024, true).unwrap();
+        let full = plan_rows(&input, 0, false, true).unwrap();
+        let restricted = plan_rows(&input, 32 * 1024 * 1024, true, true).unwrap();
         assert!(restricted.is_some());
         assert_eq!(restricted, full);
     }

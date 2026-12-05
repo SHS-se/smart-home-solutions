@@ -573,7 +573,9 @@ function scenario(input: PreparedRulesInput, commands: NativeCommand[], quarters
       boiler_permitted: retainedBoiler?.boiler_permitted ?? input.boiler_permitted[i],
       ...(input.boiler_services.length || input.continuity.boiler_evidence_missing ? { boiler_battery_allowed: input.boiler_battery_allowed[i] } : {}),
       ev_w: q.ev_w + retainedPower("ev"), room_heating_w: Object.fromEntries(Object.entries(input.rooms.room_power).map(([key, values]) => [key, values[i]])), device_loads_w: loads, device_commands: commandMap(input, command, i),
-      ...(snapshot.room_targets ? {room_targets: snapshot.room_targets.slots[i]} : {}),
+      ...(snapshot.room_targets ? {room_targets: snapshot.room_targets.slots[i],
+        room_control_targets: Object.fromEntries(Object.entries(snapshot.room_targets.slots[i]).map(([key, floor]) =>
+          [key, Math.max(floor.target_c, input.rooms.control_targets?.[key]?.[i] ?? floor.target_c)]))} : {}),
       ev_target_current_a: retainedEv?.ev_target_current_a ?? command.ev_amps, ev_min_current_a: retainedEv?.ev_min_current_a ?? locked?.ev_min_current_a ?? 0, ev_max_current_a: retainedEv?.ev_max_current_a ?? locked?.ev_max_current_a ?? (f.ev_available ? p.charger?.max_current_a ?? 0 : 0),
       ev_soc: p.car && q.ev_kwh !== null ? q.ev_kwh / p.car.capacity_kwh : null, ev_connected: !!snapshot.ev_battery?.connected,
       ...(p.car && f.ev_usage_kw !== undefined ? { ev_usage_estimate_kwh: f.ev_usage_kw * hours,

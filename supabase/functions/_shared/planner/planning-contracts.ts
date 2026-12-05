@@ -589,6 +589,8 @@ export interface QuarterDecisionDiagnostic {
 
 export interface PlannedSlot {
   room_targets?: Record<string, RoomTarget>;
+  /** Finite shared room-controller goal, independently of native equipment settings. */
+  room_control_targets?: Record<string, number>;
   /** Installation overhead already included in total load_w. */
   battery_idle_w?: number;
   /** Forecast charging assumes a future cable connection; telemetry stays truthful. */
