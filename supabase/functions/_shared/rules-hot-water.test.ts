@@ -6,6 +6,7 @@ import { SOLVER_BASE64 } from './planner-wasm/solver-bytes.ts';
 import { resolveRulePolicy } from './planner-wasm/rule-policy.ts';
 import { addHotWater, completeRulesCandidates } from './rules-hot-water.ts';
 import { cpuPlanningInput } from '../../../tests/planner-handler-cpu.fixture.ts';
+import { actionablePlanningWarnings } from './planner/planning-warnings.ts';
 const core = createWasmPlanner(Uint8Array.from(atob(SOLVER_BASE64), c => c.charCodeAt(0)));
 Deno.test('water adds one projection and no further solves on the 72-hour household', () => {
   const p = cpuPlanningInput(); const native = core.solve(p.problem).outcome; assert(native.kind === 'selected');
@@ -142,4 +143,45 @@ Deno.test('water that does not fit keeps the household plan and says so', () => 
   assertEquals(unchanged.input.boiler_permitted, p.boiler_permitted);
   assert(unchanged.input.snapshot.planning_warnings?.some(w => w.code === 'hot_water_exceeds_equipment_limits' &&
     w.message.includes('shared_grid_limit')));
+});
+Deno.test('in a vacation the household plan carries the suspended boiler and its reheating run, and says so once', () => {
+  const base = cpuPlanningInput();
+  const native = core.solve(base.problem).outcome; assert(native.kind === 'selected');
+  const starts = base.snapshot.slots.map(slot => slot.start), n = starts.length;
+  // Away since last month, home 60 hours into the plan: hot water may resume 12 hours in.
+  const end = new Date(Date.parse(starts[0]) + 60 * 3_600_000).toISOString();
+  const away = { ...base, snapshot: { ...base.snapshot, vacation: { revision: 2, enabled: true, start: '2026-01-01T00:00:00Z', end } } };
+  const planned = addHotWater(core, away, native.selection);
+  const resume = starts.findIndex(start => Date.parse(start) >= Date.parse(end) - 48 * 3_600_000);
+  const first = planned.input.boiler_permitted.indexOf(true);
+  assert(first >= resume && Date.parse(starts[first]) < Date.parse(end), `the run starts inside the 48 hours, at quarter ${first}`);
+  assert(planned.input.boiler_w.slice(0, first).every(watts => watts === 0), 'no heating before it');
+  // One run of about five hours at the boiler's running power.
+  const power = Math.max(...planned.input.boiler_rated_w);
+  const heated = planned.input.boiler_w.slice(first, first + 20);
+  assert(heated.every(watts => Math.abs(watts - power) < 1e-6), JSON.stringify(heated));
+  assertEquals(Object.values(planned.input.boiler_shortfall_minutes).filter(minutes => minutes > 0), []);
+  // The household plan is the one that was solved, replayed with this water.
+  const replay = core.project(planned.input.problem, planned.selection.commands).outcome;
+  assert(replay.kind === 'projected'); assertEquals(replay.quarters, planned.selection.quarters);
+  // Said once, as a routine note that names nothing to act on.
+  const notes = planned.input.snapshot.planning_warnings!.filter(warning => warning.code === 'vacation_hot_water');
+  assertEquals(notes.length, 1);
+  assert(/off for the vacation, then reheated from .+ for about 5 hours\.$/.test(notes[0].message), notes[0].message);
+  assertEquals(actionablePlanningWarnings(notes), []);
+
+  // Deep in a vacation with no end set: off throughout, nothing short, the same household plan.
+  const open = addHotWater(core, { ...base, snapshot: { ...base.snapshot, vacation: { revision: 3, enabled: true, start: null, end: null } } }, native.selection);
+  assertEquals(open.input.boiler_permitted, Array(n).fill(false));
+  assert(open.input.boiler_w.every(watts => watts === 0));
+  assert(open.input.snapshot.planning_warnings!.some(warning => warning.code === 'vacation_hot_water' && warning.message.endsWith('off for the vacation.')));
+
+  // No vacation, one switched off and one that cannot be read: the schedule and the notes are what they were.
+  const plain = addHotWater(core, base, native.selection);
+  for (const vacation of [{ revision: 4, enabled: false, start: null, end }, { enabled: true, start: end, end: starts[0] }, 'on']) {
+    const same = addHotWater(core, { ...base, snapshot: { ...base.snapshot, vacation } }, native.selection);
+    assertEquals(same.input.boiler_permitted, plain.input.boiler_permitted);
+    assertEquals(same.input.boiler_w, plain.input.boiler_w);
+    assertEquals((same.input.snapshot.planning_warnings ?? []).filter(warning => warning.code.startsWith('vacation')), []);
+  }
 });

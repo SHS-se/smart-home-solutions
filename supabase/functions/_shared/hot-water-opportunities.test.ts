@@ -1,5 +1,5 @@
 import { assertEquals, assertAlmostEquals, assert } from '@std/assert';
-import { scheduleHotWater, WATER_MAX_GAP_MINUTES } from './hot-water-opportunities.ts';
+import { scheduleHotWater, VACATION_COLD_AFTER_DAYS, VACATION_RECOVERY_HOURS, VACATION_RESUME_HOURS, WATER_MAX_GAP_MINUTES } from './hot-water-opportunities.ts';
 const input = (start = '2026-10-14T00:00:00Z', count = 96) => {
   const starts = Array.from({ length: count }, (_, i) => new Date(Date.parse(start) + i * 900000).toISOString());
   return { starts, timezone: 'UTC', hours: starts.map(() => .25),
@@ -171,4 +171,152 @@ Deno.test('a gap closes only where the heater heats, not at a cheap quarter on a
   assert(w.permitted[48] && w.expected_w[48] >= 50, 'closed at 14:30, the first quarter that heats');
   const heated = w.expected_w.flatMap((watts, i) => watts >= 50 ? [i] : []);
   assertEquals(heated[0] * 15 <= WATER_MAX_GAP_MINUTES, true);
+});
+
+// Hot water in a vacation (docs/energy-optimisation/vacation-mode.md). Three synthetic days from
+// midnight UTC, a 3 kW boiler and a flat price unless a test sets one.
+const DAY = 96, HOUR_MS = 3_600_000;
+const away = (from: number, until: number, count = 3 * DAY) => Array.from({ length: count }, (_, i) => i >= from && i < until);
+const vacationInput = (endIndex: number | null, offDays: number | null = 30, fromIndex = 0) => {
+  const p = input('2026-12-20T00:00:00Z', 3 * DAY);
+  p.import_price = p.starts.map(() => 1);
+  const end_ms = endIndex === null ? null : Date.parse(p.starts[0]) + endIndex * 900_000;
+  const resume = end_ms === null ? null : end_ms - VACATION_RESUME_HOURS * HOUR_MS;
+  return { ...p, vacation: { away: away(fromIndex, endIndex ?? 3 * DAY), end_ms,
+    start_ms: offDays === null || resume === null ? null : resume - offDays * 24 * HOUR_MS } };
+};
+const run = (from: number, quarters: number) => Array.from({ length: quarters }, (_, i) => from + i);
+
+Deno.test('deep in a vacation the boiler gets no permission and no day is short of anything', () => {
+  for (const p of [vacationInput(null), vacationInput(100 * DAY)]) {
+    p.previous_permissions = ['2026-11-25T03:00:00.000Z'];
+    const w = scheduleHotWater(p);
+    assertEquals(permittedAt(w), []);
+    assert(w.expected_w.every(watts => watts === 0));
+    assertEquals(Object.values(w.shortfall_minutes), [0, 0, 0]);
+    assertEquals(w.vacation, { suspended: p.starts.map(() => true), recovery: null });
+  }
+});
+
+Deno.test('the tank is reheated once in the last 48 hours, in the best five hours, and the ordinary rules follow it', () => {
+  // The vacation ends 60 hours into the plan, so hot water may resume 12 hours in. Electricity is
+  // cheapest from 10:00 to 16:00 on the second day, clear of the peak hours.
+  const p = vacationInput(240);
+  for (let i = DAY + 40; i < DAY + 64; i++) p.import_price[i] = .1;
+  const w = scheduleHotWater(p);
+  assertEquals(VACATION_RECOVERY_HOURS, 5);
+  assertEquals(w.vacation!.recovery, { start: p.starts[DAY + 40], hours: 5 });
+  // Off until the run, through the 36 hours of the window before it as well.
+  assertEquals(permittedAt(w).filter(i => i < DAY + 40), []);
+  assertEquals(w.vacation!.suspended.flatMap((yes, i) => yes ? [i] : []), run(0, DAY + 40));
+  // One run of five hours at running power: the 15 kWh a tank at room temperature is taken to need.
+  assertEquals(permittedAt(w).filter(i => i < DAY + 60), run(DAY + 40, 20));
+  assertEquals(w.expected_w.slice(DAY + 40, DAY + 60), Array(20).fill(3000));
+  assert(w.expected_w.slice(0, DAY + 40).every(watts => watts === 0));
+  // Then the ordinary schedule: never 12 hours without permission, the daily allowance, and nothing short.
+  assert(longestGap({ permitted: w.permitted.slice(DAY + 40) }) <= WATER_MAX_GAP_MINUTES);
+  assert(permittedAt(w).filter(i => i >= 2 * DAY).length * 15 >= 150);
+  assertEquals(Object.values(w.shortfall_minutes), [0, 0, 0]);
+  // Nobody is home until the end: the only heat before it is the run. Water is drawn again after it.
+  assertAlmostEquals(w.expected_w.slice(0, 240).reduce((sum, watts) => sum + watts / 4, 0), 15_000);
+  assert(w.expected_w.slice(240).some(watts => watts > 0));
+});
+
+Deno.test('the reheating run keeps the preferences of every run: clear of large loads and the peak hours before price', () => {
+  const p = vacationInput(240);
+  // Cheapest of all across the evening peak of the first day inside the window, and while the car charges.
+  for (let i = 72; i < 96; i++) p.import_price[i] = .01;
+  for (let i = DAY + 8; i < DAY + 20; i++) { p.import_price[i] = .01; p.large_load_w[i] = 7000; }
+  for (let i = DAY + 40; i < DAY + 64; i++) p.import_price[i] = .1;
+  const w = scheduleHotWater(p);
+  assertEquals(w.vacation!.recovery!.start, p.starts[DAY + 40]);
+});
+
+Deno.test('a tank off for half a week is taken to be half as cold, and a vacation within the 48 hours suspends nothing', () => {
+  const half = scheduleHotWater(vacationInput(240, VACATION_COLD_AFTER_DAYS / 2));
+  assertEquals(half.vacation!.recovery!.hours, 2.5);
+  assertEquals(half.expected_w.filter(watts => watts === 3000).length, 10);
+  // How long it has been off is not known when the vacation began "from now": taken to be fully cold.
+  assertEquals(scheduleHotWater(vacationInput(240, null)).vacation!.recovery!.hours, 5);
+  // A weekend away: 36 hours in all. No water is drawn, the allowance and the 12-hour rule go on.
+  const p = vacationInput(160, null, 16);
+  p.vacation.start_ms = Date.parse(p.starts[16]);
+  const weekend = scheduleHotWater(p);
+  assertEquals(weekend.vacation, { suspended: p.starts.map(() => false), recovery: null });
+  assert(permittedAt(weekend).filter(i => i >= DAY && i < 160).length * 15 >= 150, 'the allowance of the day away');
+  assert(weekend.expected_w.slice(48, 160).every(watts => watts === 0), 'no water is drawn, so nothing is heated');
+  assertEquals(Object.values(weekend.shortfall_minutes), [0, 0, 0]);
+});
+
+Deno.test('a replan during the run continues it, and one after it is back on the ordinary rules', () => {
+  // The plan starts 14 hours into the window; the run began two hours ago.
+  const during = vacationInput(136);
+  during.previous_permissions = run(0, 8).map(i => new Date(Date.parse(during.starts[0]) - (8 - i) * 900_000).toISOString());
+  const w = scheduleHotWater(during);
+  assertEquals(w.vacation!.recovery, { start: during.starts[0], hours: 3 });
+  assertEquals(w.expected_w.slice(0, 13), [...Array(12).fill(3000), 0]);
+  assertEquals(w.vacation!.suspended.some(Boolean), false);
+  // Five hours of permission inside the window: the tank is taken to be hot again.
+  const after = vacationInput(136);
+  after.previous_permissions = run(0, 20).map(i => new Date(Date.parse(after.starts[0]) - (30 - i) * 900_000).toISOString());
+  const done = scheduleHotWater(after);
+  assertEquals(done.vacation, { suspended: after.starts.map(() => false), recovery: null });
+  assert(permittedAt(done).filter(i => i < DAY).length * 15 >= 150, 'the daily allowance again');
+  assert(done.expected_w.slice(0, 136).every(watts => watts === 0), 'nobody is home to draw water');
+  assertEquals(Object.values(done.shortfall_minutes), [0, 0, 0]);
+});
+
+Deno.test('a committed start of the run is kept, and the run goes on from it', () => {
+  const p = vacationInput(240);
+  for (let i = DAY + 40; i < DAY + 64; i++) p.import_price[i] = .1;
+  const locked: typeof p.locked = [];
+  for (const i of run(60, 4)) (locked as unknown[])[i] = { start: p.starts[i], boiler_permitted: true, boiler_expected_w: 3000 };
+  const w = scheduleHotWater({ ...p, locked });
+  assertEquals(w.vacation!.recovery!.start, p.starts[60]);
+  assertEquals(w.expected_w.slice(60, 81), [...Array(20).fill(3000), 0]);
+  assertEquals(permittedAt(w).filter(i => i < 60), []);
+});
+
+Deno.test('where no stretch can hold the run in one piece the boiler is back on its ordinary rules with the heat owed', () => {
+  // The house can spare the boiler's 3 kW for four hours in every eight: never five together.
+  const p = vacationInput(240);
+  p.available_w = p.starts.map((_s, i) => Math.floor(i / 16) % 2 === 0 ? 10_000 : 1000);
+  const w = scheduleHotWater(p);
+  assertEquals(w.vacation!.recovery, { start: p.starts[48], hours: 5 });
+  assertEquals(permittedAt(w).filter(i => i < 48), []);
+  assertEquals(w.vacation!.suspended.flatMap((yes, i) => yes ? [i] : []), run(0, 48));
+  // The ordinary rules do not start a run that must finish through an obstruction either, so nothing
+  // is fabricated: no quarter is planned beyond what the house can spare, and the days say they are short.
+  assert(w.expected_w.every((watts, i) => watts <= p.available_w[i] + 1e-6));
+  assert(Object.values(w.shortfall_minutes).every(minutes => minutes > 0));
+});
+
+Deno.test('a plan that does not reach the end of the vacation leaves the run to a later plan that does', () => {
+  // The window opens two hours before the plan ends: no five hours of it can be seen yet.
+  const p = vacationInput(3 * DAY - 8 + 192);
+  const w = scheduleHotWater(p);
+  assertEquals(w.vacation, { suspended: p.starts.map(() => true), recovery: null });
+  assertEquals(permittedAt(w), []);
+  assertEquals(Object.values(w.shortfall_minutes), [0, 0, 0]);
+});
+
+Deno.test('the morning of the day of leaving is an ordinary morning', () => {
+  // Leaving at 10:00 on the first day for a month.
+  const p = vacationInput(100 * DAY, 30, 40);
+  const w = scheduleHotWater(p);
+  const morning = permittedAt(w).filter(i => i < 40);
+  assert(morning.length * 15 >= 150, 'the daily allowance, before leaving');
+  assertEquals(permittedAt(w).filter(i => i >= 40), []);
+  assert(w.expected_w.slice(0, 40).some(watts => watts > 0), 'the night\'s water is heated');
+  assert(w.expected_w.slice(40).every(watts => watts === 0));
+  assertEquals(Object.values(w.shortfall_minutes), [0, 0, 0]);
+});
+
+Deno.test('with no vacation the schedule is what it was', () => {
+  const p = input('2026-12-20T00:00:00Z', 3 * DAY);
+  const plain = scheduleHotWater(p);
+  for (const vacation of [undefined, null, { away: p.starts.map(() => false), start_ms: null, end_ms: null }]) {
+    const { vacation: _said, ...same } = scheduleHotWater({ ...p, vacation });
+    assertEquals(same, plain);
+  }
 });

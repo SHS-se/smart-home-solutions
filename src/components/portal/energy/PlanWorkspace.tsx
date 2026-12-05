@@ -2,7 +2,7 @@ import { parseDeviceColours } from '@/lib/energy-shift/device-colours';
 import ReplanControls from './ReplanControls';
 import { isTestEnvironment } from '@/lib/environment';
 import MeasurementIssuesAlert from './MeasurementIssuesAlert';
-import PlanningNotesButton from './PlanningNotesButton';
+import PlanningNotesButton, { VacationNotesButton } from './PlanningNotesButton';
 import AccuracyButtons from './AccuracyButtons';
 import { AccuracyReportCache, type AccuracyReportDelta } from '../../../../supabase/functions/_shared/forecast-accuracy-sync';
 import type { AccuracyReport } from '../../../../supabase/functions/_shared/forecast-accuracy';
@@ -519,6 +519,7 @@ const PlanWorkspace: React.FC<PlanWorkspaceProps> = ({ section, customerId, home
           <PlanningNotesButton warnings={current?.plan.planning_warnings ?? []}
             scopeNames={planningScopeNames}
             charted={current?.plan ? controlledRooms(current.plan).map(room => room.key) : []} />
+          <VacationNotesButton warnings={current?.plan.planning_warnings ?? []} />
         </div>
         <span className="inline-flex items-center gap-2 text-xs text-muted-foreground" aria-label={t('Home Assistant-anslutning', 'Home Assistant connection')}>
           <span aria-hidden="true" className={`h-2 w-2 rounded-full ${activeConnection?.last_seen_at && clock-Date.parse(activeConnection.last_seen_at)<3_600_000 ? 'bg-emerald-600' : 'bg-red-600'}`} />

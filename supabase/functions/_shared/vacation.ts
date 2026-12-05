@@ -38,6 +38,15 @@ export function readVacation(value: unknown): { vacation: Vacation | null; probl
   return { vacation: { start_ms: start, end_ms: end }, problem: null };
 }
 
+/** A moment as a planning note states it, in the home's own time. */
+export function vacationStamp(ms: number, timezone: string): string {
+  try {
+    return new Intl.DateTimeFormat("en-GB", { timeZone: timezone, day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date(ms));
+  } catch {
+    return new Date(ms).toISOString();
+  }
+}
+
 /**
  * Which quarters are inside the vacation, by their start. The quarter the end
  * falls in is still vacation, so the first quarter of ordinary comfort is the

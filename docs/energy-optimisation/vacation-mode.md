@@ -21,9 +21,15 @@ open and is listed at the end.
   setting, the last day's dew point per room (`room-dew-point.ts`, read by
   `capture_energy_room_dew_points`) and its use in the targets.
 
-Not built yet: hot water in a vacation, the floors that outlive the plan, the
-charts and planning notes marking the vacation period, and the learning
-exclusions.
+- *Hot water.* No permission from the vacation's start until 48 hours before
+  its end, one reheating run in the best five hours of those 48, then the
+  ordinary schedule (`scheduleHotWater`).
+- *Saying so.* Two routine notes and one quiet control in the Plan tab's status
+  row.
+
+Not built yet: the floors that outlive the plan (the owner asked on 5 December
+what they are; to be confirmed with him before it is built), a mark on the
+charts, the same control in the app, and labelling away days for the forecasts.
 
 ## What the owner asked for (5 December 2026)
 
@@ -80,6 +86,14 @@ at frost protection. He replaced it the same day (decision 4).
     temperature cards keep the same size. This applies wherever a room is in
     Off mode, not only in a vacation. See "Dew point protection" below; its
     figures are starting values and subject to change.
+11. **Setback and the dew point are independent** (21:06). Only Off follows the
+    dew point; Setback is left as the household set it even where the
+    protection figure is above it.
+12. **The reheating run** (21:06): "assuming the tank gets all the way down to
+    16C it will take about 5 hours to heat it back up to 60C. So the planner
+    should look for the best time to do that within the 48hr window. Once that
+    is done then it should return to the normal schedule."
+13. **Vacation markings are kept discreet** (21:06).
 
 ## What already exists and is reused
 
@@ -208,11 +222,9 @@ Details, all starting values:
   frost, whose dew point is far below zero, is still frost protected.
 - **Never above the room's Comfort temperature**, so protection cannot ask for
   more than the room is ever heated to.
-- **Only Off follows the dew point.** Setback and Comfort are the household's
-  own figures and are left as they are, even where the protection figure is
-  above Setback: the owner asked for the Off temperature to become dew point
-  protection, and nothing else. Whether a Setback below the figure should be
-  raised to it is a question for him, not yet asked.
+- **Only Off follows the dew point** (decision 11). Setback and Comfort are the
+  household's own figures and are left as they are, even where the protection
+  figure is above Setback.
 - **To a tenth of a degree**, as every other room target is.
 - **Not in the summer lockout.** June to August no room is heated and the Off
   temperature alone is held, as before: warm damp summer air would otherwise
@@ -244,23 +256,44 @@ above any frost setting in every room measured (figures with the owner, not
 here). It is expected to fall once the house is empty; how far is not known
 until it is measured.
 
-### Hot water
+### Hot water (built 5 December 2026)
+
+`scheduleHotWater` in `hot-water-opportunities.ts`, given the vacation by
+`waterVacation` in `rules-hot-water.ts`.
 
 - From the vacation's start until 48 hours before its end the boiler gets no
   permission. The 150-minute daily allowance and the 12-hour rule are both
   suspended for those quarters (decision 6; the 12-hour rule is the owner's
-  requirement of 21 October 2026, suspended on his decision).
+  requirement of 21 October 2026, suspended on his decision). A day the boiler
+  is off for throughout is short of nothing.
 - No water is drawn in an empty house, so the boiler's forecast draw is zero
-  inside the vacation.
-- In the last 48 hours the normal allowance and the 12-hour rule apply again,
-  and the tank starts with a recovery deficit: the energy to bring it from
-  about room temperature back to full. The first run is placed where that whole
-  run is cheapest inside the 48 hours and fits the household's headroom, using
-  the day-run selection that exists. The app's existing rule finishes a run
-  that has started, so the tank is heated through even if the estimate is short;
-  the estimate decides where the run is put and what the household plan counts
-  on.
-- The size of that deficit is the open point below.
+  inside the vacation, the last 48 hours included.
+- Inside the last 48 hours the boiler stays off until one reheating run
+  (decision 12). The owner's figure: a tank that has fallen to about 16 °C
+  takes about 5 hours to bring back to 60 °C. The run is 5 hours at the
+  boiler's running power, placed where the whole run is best inside the 48
+  hours by the preferences every hot-water run is chosen by: clear of large
+  loads, of the peak hours and of busy quarters, then cheapest. It must fit the
+  household's headroom and end before the vacation does.
+- After that run the ordinary schedule applies again: the daily allowance and
+  the 12-hour rule.
+- The tank is taken to be that cold after a week without heating, and in
+  proportion before: a tank off for half a week is planned 2.5 hours. A
+  starting value of ours, not the owner's; a vacation that began "from now"
+  has no known length and is taken as a full week. A vacation no longer than
+  the 48 hours suspends nothing.
+- The app finishes a run that has started whatever was planned, so the tank is
+  heated through even if the figure is short; the figure decides where the run
+  is put and what the household plan counts on.
+- A new plan made during the run continues it for what is left of the five
+  hours, counted from the permission already given inside the 48 hours; one
+  made after it is on the ordinary schedule. A committed start is kept.
+- A plan that does not yet reach the vacation's end leaves the run to a later
+  plan that does. Where no stretch of the 48 hours can hold the run in one
+  piece, the boiler is back on its ordinary rules for the 48 hours with the
+  heat owed; those rules do not start a run that must finish through an
+  obstruction either, so the days then say they are short. Nothing throws and
+  the boiler is never left out of a plan.
 
 ### Coming home
 
@@ -269,12 +302,20 @@ backwards from the first Comfort deadline, so recovery starts before the end,
 as early as each room needs, at whatever the price is: comfort stays first.
 "End" therefore means "the house is back to normal by then".
 
-### The plan says so
+### The plan says so, discreetly (decision 13; built 5 December 2026)
 
-The plan carries the vacation it was made under, so the website Plan chart and
-the app's Schedule chart mark the period and a planning note names what is held
-at frost protection. Both charts and the shared consumer fixtures change in the
-same delivery.
+The owner asked for vacation markings to be kept discreet. A vacation is what
+the household asked for, so it is never a warning, a count or a banner.
+
+- Two routine notes travel with the plan: `vacation_mode` names the rooms held
+  in Off mode and when it ends; `vacation_hot_water` names the boiler and says
+  when it is reheated. Both codes are routine in `planner/planning-warnings.ts`,
+  so they are not among the planning notes and raise nothing to act on.
+- On the website's Plan tab they sit behind one quiet control in the status
+  row, "Vacation mode", with no count and no warning colour
+  (`VacationNotesButton`).
+- Not built: a mark on the charts themselves, and the same control in the app's
+  Schedule view. The charts already show each room's Off-mode target.
 
 ### Floors that outlive the plan (decision 8)
 
@@ -311,17 +352,27 @@ entry and tests, in the same change that builds it.
 - Planner CPU: rooms run the searches they run today with a flatter target; the
   resolver is arithmetic. `deno task test:planner-handler-cpu` is still run.
 
-### Learning
+### Learning (not built; the owner's question, 5 December 2026)
 
-Vacation days are not ordinary days. After the first build:
+The owner asked why learning should be disabled during a vacation, since there
+might be interesting things to learn, and whether the reason is the recency
+weighting. It is, and nothing needs disabling.
 
-- Record each vacation as an `absence` period automatically.
-- Leave vacation days out of the boiler's daily consumption forecast, the
-  household base-load profile and the hours a connected room's heater usually
-  runs. Without this the first plans after a long vacation expect an empty
-  house.
-- Keep them in the room models: an unoccupied house cooling to a floor is good
-  evidence of its physics.
+- The app's base-load forecast, and the daily totals it sizes services from,
+  are recency-weighted with a half-life of 14 days
+  (`BASE_LOAD_RECENCY_HALFLIFE_DAYS` in `shs_core/optimisation.py`). After four
+  weeks away about three quarters of the weight is on empty-house days, so the
+  first plans after coming home expect an empty house: too little base load and
+  almost no hot water.
+- The problem is only that away days stand in for home days. The proposal is to
+  label them, not to drop them: a forecast for a day at home is learned from
+  days at home, and a forecast for a day away from days away. The second is new
+  knowledge, of the kind the owner means: what the house draws when empty, how
+  fast each room cools to its floor, how far the dew point falls.
+- Physics is learned from every day as it is. The room models, the heat pumps'
+  draw and the pool do not depend on anyone being home.
+- The vacation record already says which days were which. Not yet decided or
+  built.
 
 ## Order of work
 
@@ -348,13 +399,12 @@ bundles `shs_core`, so its version is bumped too).
 
 ## Still open
 
-**How long the boiler's recovery run is planned as.** The owner rejected a
-tank-size figure in the home profile (5 December 2026): size with an assumed
-temperature is not a useful estimate. Proposed instead: plan one run in the
-cheapest stretch of the last 48 hours, as long as the longest run the boiler's
-own meter has recorded, and six hours until a recovery has been measured. The
-app finishes a started run whatever was planned, so the figure only decides
-where the run is put and what the household plan counts on. Not yet decided.
+1. **The floors that outlive the plan** are decided (decision 8) and not built.
+   The owner asked what they are; build after he has confirmed it is what he
+   meant.
+2. **Learning from away days**: the proposal under "Learning" above.
+3. **The week** after which a tank is taken to be fully cold is our starting
+   value, not the owner's.
 
 ## Superseded
 

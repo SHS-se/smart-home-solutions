@@ -2218,6 +2218,33 @@ test.describe('requesting a replan', () => {
     await expect(notes).toHaveCount(0);
   });
 
+  test('a vacation is one quiet control in the status row, not a planning note or a banner', async ({page})=>{
+    // Synthetic notes, as the planner words them.
+    replan.publishedPlan={...PLAN,planning_warnings:[
+      {code:'vacation_mode',scope:'home',severity:'warning',
+        message:'Vacation mode until 28 Dec, 18:00: Synthetic hall, Synthetic study are held in Off mode whatever the Comfort routine says.',
+        consequence:'Each room is warmed again in time for its first Comfort period after the vacation ends.'},
+      {code:'vacation_hot_water',scope:'boiler',severity:'warning',
+        message:'Synthetic boiler: off for the vacation, then reheated from 27 Dec, 02:00 for about 5 hours.',
+        consequence:'After that run the daily allowance and the 12-hour rule apply again.'}]};
+    await page.goto('/portal/energy-modeling?tab=plan');
+    const vacation=page.getByTestId('plan-status-row').getByTestId('vacation-notes');
+    await expect(vacation).toHaveText(/Vacation mode|Semesterläge/);
+    // It is what the household asked for: no count, no planning note, no replan recommendation.
+    await expect(page.getByTestId('planning-notes')).toHaveCount(0);
+    await expect(page.getByTestId('replan-recommendations')).toHaveCount(0);
+    await vacation.click();
+    const notes=page.getByTestId('vacation-notes-list').getByRole('listitem');
+    await expect(notes).toHaveCount(2);
+    await expect(notes.nth(0)).toContainText('Synthetic hall, Synthetic study are held in Off mode');
+    await expect(notes.nth(1)).toContainText('reheated from 27 Dec, 02:00 for about 5 hours');
+    await page.keyboard.press('Escape');
+    await expect(vacation).toBeFocused();
+    await expect(page.getByRole('button',{name:replanButton})).toBeEnabled();
+    replan.publishedPlan={...PLAN,planning_warnings:[]};await page.reload();
+    await expect(page.getByTestId('vacation-notes')).toHaveCount(0);
+  });
+
   test('planning notes identify each affected room and its connected rooms without forecasts or measurements', async ({page}) => {
     // Independently generated synthetic room identities; no projection or history
     // exists for these rooms. The app's mappings still identify every note.

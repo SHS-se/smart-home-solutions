@@ -147,8 +147,12 @@ Deno.test("a vacation puts every room in Off mode for its quarters, in what is p
     assertEquals(away.room_targets!.slots.map(slot => slot[key]),
       Array.from({ length: n }, (_, i) => i <= 96 ? { mode: "off", target_c: 16 } : { mode: "high-temp", target_c: 21 }));
   }
-  // A vacation is what the household asked for, not a warning: nothing about it is raised for them to act on.
-  assertEquals(away.planning_warnings!.filter(warning => warning.code.startsWith("vacation")), []);
+  // Said once, naming the rooms. It is what the household asked for, so it is a routine note and not a warning.
+  const notes = away.planning_warnings!.filter(warning => warning.code.startsWith("vacation"));
+  assertEquals(notes.map(note => [note.code, note.scope]), [["vacation_mode", "home"]]);
+  assert(notes[0].message.startsWith("Vacation mode until "), notes[0].message);
+  for (const room of prepared.rooms) assert(notes[0].message.includes(room.name), notes[0].message);
+  assertEquals(actionablePlanningWarnings(notes), []);
   // A room on vacation is still planned from its model: it is a room with a lower target, not a room left out.
   const services = prepareRoomServices(away);
   assertEquals(Object.keys(services.temperature).sort(), [...keys].sort());

@@ -9,7 +9,7 @@
     "generation": 1,
     "mode": "controlling",
     "scope_revision": "fixture-whole-house",
-    "model_revision": "sha256:b7a14c41793b938d2d91948f520a379d021e560d117eddf37618bd859ff1575e",
+    "model_revision": "sha256:2af4f02e2dbbe9d46f0b1d91a518b9df942f74162a7d2a0f218e745bf2d72fd0",
     "energy_basis": "stored_energy_mwh",
     "capacity_mwh": 18080000,
     "minimum_mwh": 904000,

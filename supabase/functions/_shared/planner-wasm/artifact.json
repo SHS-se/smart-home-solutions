@@ -1,7 +1,7 @@
 {
   "abi": 18,
   "wasm_sha256": "58dae0a3ecf5bedb60a43b16aa2b3ff4b8043cb4ad0d942ec4aa7fa7b1a992fd",
-  "source_sha256": "1c9259531447ecd2c68d8b011eb261283e3d56dc5ff95bd5ffcdd1f047e9961f",
+  "source_sha256": "c09cf8472576f06708844be2b51ff592f50fccfd2434ee2ee593190a3bc975d2",
   "rust": "1.99.0",
   "target": "wasm32-unknown-unknown",
   "profile": "release",
@@ -135,6 +135,7 @@
     "supabase/functions/_shared/rules-pool-service.ts",
     "supabase/functions/_shared/rules-room-services.ts",
     "supabase/functions/_shared/rules-service-continuity.ts",
-    "supabase/functions/_shared/time-zone-formatter.ts"
+    "supabase/functions/_shared/time-zone-formatter.ts",
+    "supabase/functions/_shared/vacation.ts"
   ]
 }

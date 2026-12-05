@@ -1,6 +1,6 @@
 import type { ConnectedRoomPlanningNode } from "./planner/models/room/network.ts";
 import { compileRoomTargets, type RoomTargetContext } from "./room-targets.ts";
-import { readVacation, vacationQuarters } from "./vacation.ts";
+import { readVacation, vacationQuarters, vacationStamp } from "./vacation.ts";
 import { readRoomDewPoints } from "./room-dew-point.ts";
 import { roomOutdoorSeries } from "./room-outdoor.ts";
 import { connectedRoomForecastIdentity } from "./room-network-contract.ts";
@@ -247,9 +247,9 @@ export function prepareRoomModels(
  * vacation; a room whose humidity is missing is held at its Off temperature;
  * each is said in a note that names what it is about.
  *
- * A vacation in force and a room held above its dew point are what the household
- * asked for, and are not notes: a note here is a warning to act on. The plan's
- * own `room_targets` carry the mode and the figure for every quarter.
+ * A vacation in force is said in one routine note that names the rooms. A room
+ * held above its dew point is not said per plan: the Comfort editor shows the
+ * figure, and the plan's `room_targets` carry it for every quarter.
  */
 export function roomTargetContexts(snapshot: OptimisationSnapshot, rooms: readonly { key: string; name: string }[],
   schedules: ReadonlyMap<string, unknown>, dew: { data: unknown; error: unknown }, capturedMs: number,
@@ -262,6 +262,14 @@ export function roomTargetContexts(snapshot: OptimisationSnapshot, rooms: readon
   if (problem) {
     notes.push(planningWarning("vacation_unreadable", "home", `Vacation mode could not be read: ${problem}.`,
       "The home is planned as if no vacation were set. Set the vacation again in Home Assistant."));
+  } else if (vacation && quarters && scheduled.length) {
+    // A routine note, not a warning: it is what the household asked for (planning-warnings.ts).
+    const until = vacation.end_ms !== null ? `until ${vacationStamp(vacation.end_ms, snapshot.timezone)}` : "until it is switched off";
+    const from = vacation.start_ms !== null && vacation.start_ms > capturedMs ? `from ${vacationStamp(vacation.start_ms, snapshot.timezone)} ` : "";
+    notes.push(planningWarning("vacation_mode", "home",
+      `Vacation mode ${from}${until}: ${scheduled.map(room => room.name).join(", ")} ${scheduled.length === 1 ? "is" : "are"} held in Off mode whatever the Comfort routine says.`,
+      vacation.end_ms !== null ? "Each room is warmed again in time for its first Comfort period after the vacation ends."
+        : "The Comfort routine applies again when vacation mode is switched off."));
   }
   const protectedRooms = scheduled.filter(room => (schedules.get(room.key) as ZoneComfortSchedule).off_above_dew_point === true);
   const dewPoints = readRoomDewPoints(dew.data, capturedMs);

@@ -2,12 +2,20 @@ import type { createWasmPlanner, NativeQuarter, SolveOutcome } from "./planner-w
 import { proportionalSupply } from "./battery-supply.ts";
 import type { NativeCommand } from "./planner-wasm/ready-problem.ts";
 import type { PreparedRulesInput } from "./rules-planner.ts";
-import { scheduleHotWater } from "./hot-water-opportunities.ts";
+import { scheduleHotWater, type WaterVacation } from "./hot-water-opportunities.ts";
+import { readVacation, vacationQuarters, vacationStamp } from "./vacation.ts";
 import { nativeOwnerHeld } from "./rules-commitments.ts";
 import { chargeDcPower, dischargeDcPower, outputPower } from './planner/battery-conversion.ts';
 import { mergePlanningWarnings, planningWarning } from './planner/planning-warnings.ts';
 
 type Selection = Extract<SolveOutcome, { kind: "selected" }>["selection"];
+
+/** The household's vacation as hot water reads it; null when none of it is in the plan or it cannot be read. */
+export function waterVacation(snapshot: PreparedRulesInput["snapshot"]): WaterVacation | null {
+  const { vacation } = readVacation(snapshot.vacation);
+  const away = vacationQuarters(snapshot.slots.map(slot => slot.start), vacation);
+  return vacation && away ? { away, start_ms: vacation.start_ms, end_ms: vacation.end_ms } : null;
+}
 
 /** Complete the bounded native shortlist before selecting published commands.
  * A failed optional challenger cannot discard an already valid household plan. */
@@ -145,6 +153,28 @@ function withWaterWarning(input: PreparedRulesInput, issue: string, consequence:
     planningWarning("hot_water_exceeds_equipment_limits", "boiler", `Hot-water heating did not fit the equipment limits: ${issue}.`, consequence)]) } };
 }
 
+/**
+ * What a vacation does to hot water in this plan, as one routine note that names the boiler.
+ * It is what the household asked for, so it is not a warning (planning-warnings.ts).
+ */
+function withVacationNote(input: PreparedRulesInput, water: ReturnType<typeof scheduleHotWater>): PreparedRulesInput {
+  const said = water.vacation;
+  if (!said || !(said.recovery || said.suspended.some(Boolean))) return input;
+  const names = input.members.boiler.map(member => input.snapshot.device_models.find(model => model.key === member.key)?.name)
+    .filter((name): name is string => typeof name === "string" && name.length > 0);
+  const boiler = names.length ? names.join(", ") : "Hot water";
+  const run = said.recovery
+    ? `reheated from ${vacationStamp(Date.parse(said.recovery.start), input.snapshot.timezone)} for about ${Math.round(said.recovery.hours * 10) / 10} hours`
+    : null;
+  const message = said.suspended.some(Boolean)
+    ? `${boiler}: off for the vacation${run ? `, then ${run}` : ""}.`
+    : `${boiler}: ${run} before the vacation ends.`;
+  return { ...input, snapshot: { ...input.snapshot, planning_warnings: mergePlanningWarnings(input.snapshot.planning_warnings, [
+    planningWarning("vacation_hot_water", "boiler", message,
+      run ? "After that run the daily allowance and the 12-hour rule apply again."
+        : "The daily allowance and the 12-hour rule are suspended until 48 hours before the vacation ends.")]) } };
+}
+
 function projectHotWater(core: Pick<ReturnType<typeof createWasmPlanner>, "complete">, input: PreparedRulesInput,
   native: Selection, opportunities: boolean): { input: PreparedRulesInput; selection: Selection } | { issue: string } {
   const p = input.problem;
@@ -169,7 +199,7 @@ function projectHotWater(core: Pick<ReturnType<typeof createWasmPlanner>, "compl
       other_house_w: other, import_price: p.slots.map(s => s.import_price), export_price: p.slots.map(s => s.export_price),
       solar_w: p.slots.map(s => s.solar_w), large_load_w: native.quarters.map(q => q.pool_w + q.ev_w + q.charge_w),
       available_w: native.quarters.map((_q, i) => hotWaterHeadroomW(input, native, i)),
-      locked, previous_permissions: input.boiler_permission_starts });
+      locked, previous_permissions: input.boiler_permission_starts, vacation: waterVacation(input.snapshot) });
   } catch (error) {
     return { issue: error instanceof Error ? error.message : String(error) };
   }
@@ -177,7 +207,7 @@ function projectHotWater(core: Pick<ReturnType<typeof createWasmPlanner>, "compl
   for (let i = 0; i < input.locked_slots.length; i++) batteryAllowed[i] = input.boiler_battery_allowed[i];
   for (const key of Object.keys(input.fixed_slots)) { const i=Number(key); batteryAllowed[i]=input.boiler_battery_allowed[i]; }
   const problem = { ...p, slots: p.slots.map((s, i) => ({ ...s, base_w: s.base_w - input.boiler_w[i] + water.expected_w[i] })) };
-  const updated = { ...input, problem, boiler_w: water.expected_w, boiler_rated_w: water.rated_w, boiler_permitted: water.permitted,
+  const updated = { ...withVacationNote(input, water), problem, boiler_w: water.expected_w, boiler_rated_w: water.rated_w, boiler_permitted: water.permitted,
     boiler_battery_allowed: batteryAllowed, boiler_permission_starts: water.permission_starts,
     boiler_shortfall_minutes: water.shortfall_minutes };
   const commands = waterBatteryCommands(updated, native.commands, native.quarters);

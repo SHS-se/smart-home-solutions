@@ -477,3 +477,12 @@ no vacation; a room whose humidity is missing, or dew points that cannot be
 read, mean the Off temperature. Each is a planning note that names what it is
 about, and none takes a room out of a plan or fails one. See
 [vacation mode](vacation-mode.md).
+
+Hot water in a vacation (owner, 5 December 2026): the boiler gets no permission
+from the vacation's start until 48 hours before its end, and the 150-minute
+daily allowance and the 12-hour rule (21 October 2026) are suspended with it.
+Inside the 48 hours it stays off until one reheating run of about five hours,
+placed where the whole run is best, and the ordinary rules apply from that run
+on. A run that cannot be placed in one piece puts the boiler back on its
+ordinary rules with the heat owed; nothing throws and the boiler is never left
+out of a plan.

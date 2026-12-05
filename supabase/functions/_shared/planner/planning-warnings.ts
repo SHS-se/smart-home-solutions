@@ -19,6 +19,8 @@ const ROUTINE_LEARNING_CODES = new Set([
   "room_model_pending", "room_connected_colder", "room_sun_estimate", "room_surroundings_estimate",
   // A heat pump room's forecast is outside the outdoor temperatures its warming per kWh was measured in.
   "room_heater_outdoor_range",
+  // A vacation the household set: what the plan does for it, said so that the plan explains itself. Nothing to act on.
+  "vacation_mode", "vacation_hot_water",
 ]);
 
 export function actionablePlanningWarnings(warnings: readonly PlanningWarning[]): PlanningWarning[] {

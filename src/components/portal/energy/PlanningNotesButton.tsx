@@ -49,3 +49,35 @@ export default function PlanningNotesButton({ warnings, charted, scopeNames }: {
     </Dialog>
   </>;
 }
+
+const VACATION_CODES = new Set(['vacation_mode', 'vacation_hot_water']);
+
+/**
+ * A vacation the household set, kept discreet: one quiet control in the status
+ * row, no count and no warning colour, with what the plan does for it behind
+ * it. It is what they asked for, so it is not among the planning notes.
+ */
+export function VacationNotesButton({ warnings }: { warnings: readonly PlanningWarning[] }) {
+  const { t } = useLanguage();
+  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement | null>(null);
+  const notes = warnings.filter(warning => VACATION_CODES.has(warning.code));
+  if (!notes.length) return null;
+  const label = t('Semesterläge', 'Vacation mode');
+  return <>
+    <Button ref={trigger} variant="ghost" size="sm" className="text-xs text-muted-foreground"
+      data-testid="vacation-notes" onClick={() => setOpen(true)}>{label}</Button>
+    <Dialog open={open} onOpenChange={setOpen}>
+      <DialogContent className="max-h-[calc(100dvh-2rem)] max-w-md overflow-y-auto" aria-describedby={undefined}
+        onCloseAutoFocus={event => { event.preventDefault(); trigger.current?.focus(); }}>
+        <DialogHeader><DialogTitle>{label}</DialogTitle></DialogHeader>
+        <ul className="divide-y" data-testid="vacation-notes-list">
+          {notes.map(warning => <li key={`${warning.scope}:${warning.code}`} className="py-2 text-sm">
+            <span className="font-medium">{warning.message}</span>{' '}
+            <span className="text-muted-foreground">{warning.consequence}</span>
+          </li>)}
+        </ul>
+      </DialogContent>
+    </Dialog>
+  </>;
+}
