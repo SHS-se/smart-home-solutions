@@ -92,3 +92,33 @@ Deno.test('finite controller goals survive full plan assembly and retained time 
   assertEquals(next.plans.priority.slots[0].start,slots[1].start);
   assertEquals(next.plans.priority.slots[0].room_control_targets,slots[1].room_control_targets);
 });
+
+Deno.test('mandatory floor hysteresis remains plannable at the comfort ceiling',async()=>{
+  const {planRoomHeating}=await import('./room-heating-schedule.ts');
+  // Synthetic heater: one minute can overshoot the floor; every permitted
+  // programme must keep the existing floor latch rather than reject the room.
+  const step={decay:1,offset_c:0,stored_heat_release:0,gain_c_per_w:.0002,stored_heat_gain_c_per_w:0,carry:0};
+  const quarter={hours:.25,steps:15,step,transition:{...step,gain_c_per_w:.003},required_c:21,maximum_c:21,
+    room_floor_c:21,room_floor_maximum_w:1000,room_target:{preferred_c:21,fixed_c:null,fixed_switches:[]},
+    maximum_w:1000,relay_w:[1000],fixed_relays:[null],fixed_targets_c:[],import_sek_per_kwh:1,export_sek_per_kwh:0,surplus_w:0};
+  for(const start of [20.9,21.1]) for(const before of [false,true]) for(const budget of [500,1000]) {
+    const q={...quarter,room_floor_maximum_w:budget};
+    const plan=planRoomHeating(start,[],[q,q],0,undefined,[{kind:'fixed',on_w:1000}],[before]);
+    assertEquals(plan.relays_on,[[false],[false]]);
+    assertEquals(plan.room_targets_c,[21,21]);
+    assert(plan.temperature_c[0]>=start);
+    assert(plan.temperature_c[0]<=21.5);
+    assert(plan.power_w.every(w=>w<=budget));
+  }
+  const retained={...quarter,fixed_relays:[true],room_target:{...quarter.room_target,fixed_c:23}};
+  const held=planRoomHeating(22.9,[],[retained],0,undefined,[{kind:'fixed',on_w:1000}],[true]);
+  assertEquals(held.room_targets_c,[23]);
+  assertEquals(held.relays_on,[[true]]);
+  assert(held.temperature_c[0]>23 && held.temperature_c[0]<23.5);
+  const s=home(),zone=s.thermal_zones![0];
+  zone.comfort_max_c.fill(21);
+  const room=prepareRoomServices(s);
+  assertEquals(room.control_targets![zone.key].length,s.slots.length);
+  assert(room.control_targets![zone.key].every((goal,i)=>goal>=zone.target_c[i]));
+  assertEquals(room.commands.synthetic_relay.length,s.slots.length);
+});

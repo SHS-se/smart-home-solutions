@@ -423,10 +423,41 @@ impl IntervalSearch {
             control.power_w = *power;
         }
         let passive = temperature(q.transition, initial, 0.);
+        // Floor hysteresis and retained opportunities are mandatory demand.
+        // Their minute-step overshoot is not optional economic preheating, so
+        // use their actual trace as the committed bound, as native targets do.
+        let committed_mask = q.fixed_relays.iter().enumerate().fold(0, |mask, (j, on)| {
+            mask | (usize::from(*on == Some(true)) << j)
+        });
+        let committed_goal = q
+            .room_target
+            .as_ref()
+            .and_then(|room| room.fixed_c)
+            .filter(|_| committed_mask != 0)
+            .map(|goal| goal.max(floor));
+        for (j, target) in self.targets.iter_mut().enumerate() {
+            *target = if committed_mask & (1 << j) != 0 {
+                committed_goal.unwrap_or(floor)
+            } else {
+                floor
+            };
+        }
+        project_room_control_untraced(
+            &physics,
+            &self.controls,
+            initial,
+            &self.targets,
+            if committed_goal.is_some() {
+                0
+            } else {
+                committed_mask
+            },
+            &mut self.replay,
+        );
         let bounds = RoomBounds {
             passive,
-            committed_peak: 0.,
-            committed_next: passive,
+            committed_peak: self.replay.peak,
+            committed_next: self.replay.state.temperature,
         };
         let mut best = f64::INFINITY;
         let mut best_watts = f64::INFINITY;
