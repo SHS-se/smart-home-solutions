@@ -50,7 +50,8 @@ export default function PlanningNotesButton({ warnings, charted, scopeNames }: {
   </>;
 }
 
-const VACATION_CODES = new Set(['vacation_mode', 'vacation_hot_water']);
+// What the plan does for a vacation, and (from the app) which days a day at home is forecast from after one.
+const VACATION_CODES = new Set(['vacation_mode', 'vacation_hot_water', 'home_days_forecast']);
 
 /**
  * A vacation the household set, kept discreet: one quiet control in the status

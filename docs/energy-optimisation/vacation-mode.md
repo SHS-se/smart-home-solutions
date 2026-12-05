@@ -2,8 +2,8 @@
 
 Status: **design decided by the owner on 5 December 2026, and built in part
 the same day** ("yes go ahead and build it now"). "What is built" below says
-which parts; the rest is designed here and not yet built. One point is still
-open and is listed at the end.
+which parts; the rest is designed here and not yet built. What is still open
+is listed at the end.
 
 ## What is built (5 December 2026)
 
@@ -26,10 +26,13 @@ open and is listed at the end.
   ordinary schedule (`scheduleHotWater`).
 - *Saying so.* Two routine notes and one quiet control in the Plan tab's status
   row.
+- *Days at home.* A day at home is forecast from days at home (decision 15):
+  the app labels the quarters measured while the home was empty and remembers
+  the last days at home before it, and the demand level here is read the same
+  way. See "Learning" below.
 
-Not built yet: the floors that outlive the plan (the owner asked on 5 December
-what they are; to be confirmed with him before it is built), a mark on the
-charts, the same control in the app, and labelling away days for the forecasts.
+Not built: a mark on the charts and the same control in the app. The floors
+that outlive the plan are not being built (decision 14).
 
 ## What the owner asked for (5 December 2026)
 
@@ -94,6 +97,19 @@ at frost protection. He replaced it the same day (decision 4).
     should look for the best time to do that within the 48hr window. Once that
     is done then it should return to the normal schedule."
 13. **Vacation markings are kept discreet** (21:06).
+14. **Planning continues through a vacation** (22:08): "Planning needs to
+    continue in vacation mode so the plan should not expire." Asked what the
+    floors that outlive an expired plan were, this was his answer. It is how
+    the system already behaves: a vacation changes what a plan asks for, never
+    whether or how often one is made, so the plan is renewed on the ordinary
+    timer for as long as the house and the website can reach each other. The
+    app-side floors of decision 8 are therefore **not built**. What is left is
+    an outage longer than a plan's 72 hours, where every device holds the last
+    setting it was sent, as at any other time. To be raised again only if he
+    asks for it.
+15. **Away days are labelled** (22:08): "labelling the days away is a good idea
+    so that we can avoid undercasting after returning from vacation." Built the
+    same evening; see "Learning".
 
 ## What already exists and is reused
 
@@ -317,28 +333,21 @@ the household asked for, so it is never a warning, a count or a banner.
 - Not built: a mark on the charts themselves, and the same control in the app's
   Schedule view. The charts already show each room's Off-mode target.
 
-### Floors that outlive the plan (decision 8)
+### Floors that outlive the plan (decision 8; not built, see decision 14)
 
-Today an expired or missing plan holds the last setting SHS sent and the app
-stops holding room floors
-([control continuity](https://github.com/SHS-se/shs-ha-integration/blob/main/docs/control-continuity.md)).
-On a long absence, a website or connection outage longer than the plan's 72
-hours would leave the house without frost protection. So, for vacation only:
+A plan covers 72 hours and is renewed on the ordinary timer throughout a
+vacation, so it does not expire while the house and the website can reach each
+other. If they cannot for longer than that, an expired or missing plan holds
+the last setting SHS sent every device
+([control continuity](https://github.com/SHS-se/shs-ha-integration/blob/main/docs/control-continuity.md)):
+a heater last switched off stays off.
 
-- Each plan made under a vacation gives the app every room's vacation
-  temperature. The app keeps them durably with its vacation record.
-- While the app's own record says the vacation is active and there is no
-  current plan, the app goes on holding each room at that temperature from the
-  room's thermometers, for devices in Controlling, with the usual import
-  admission. Nothing else is written: the boiler, the pool, the battery and the
-  car hold their last setting as today.
-- A room whose thermometers cannot form a temperature holds its settings, as
-  today.
-- When the vacation ends with no plan, the floors stop and the ordinary rule
-  applies again.
-
-This is written into the app's control-continuity document, with its History
-entry and tests, in the same change that builds it.
+The design that was considered, and is not built: each plan made under a
+vacation would give the app every room's vacation temperature, and the app
+would go on holding it from the room's thermometers while its own record said
+the vacation was active and there was no current plan. It changes when the app
+writes without a plan, so it needs the owner's explicit requirement in those
+terms, and his answer (decision 14) was about planning continuing.
 
 ### What must not go wrong
 
@@ -352,27 +361,65 @@ entry and tests, in the same change that builds it.
 - Planner CPU: rooms run the searches they run today with a flatter target; the
   resolver is arithmetic. `deno task test:planner-handler-cpu` is still run.
 
-### Learning (not built; the owner's question, 5 December 2026)
+### Learning (decision 15; built 5 December 2026)
 
 The owner asked why learning should be disabled during a vacation, since there
 might be interesting things to learn, and whether the reason is the recency
-weighting. It is, and nothing needs disabling.
+weighting. It is, and nothing is disabled. Away days are labelled instead.
 
-- The app's base-load forecast, and the daily totals it sizes services from,
-  are recency-weighted with a half-life of 14 days
-  (`BASE_LOAD_RECENCY_HALFLIFE_DAYS` in `shs_core/optimisation.py`). After four
-  weeks away about three quarters of the weight is on empty-house days, so the
-  first plans after coming home expect an empty house: too little base load and
-  almost no hot water.
-- The problem is only that away days stand in for home days. The proposal is to
-  label them, not to drop them: a forecast for a day at home is learned from
-  days at home, and a forecast for a day away from days away. The second is new
-  knowledge, of the kind the owner means: what the house draws when empty, how
-  fast each room cools to its floor, how far the dew point falls.
-- Physics is learned from every day as it is. The room models, the heat pumps'
-  draw and the pool do not depend on anyone being home.
-- The vacation record already says which days were which. Not yet decided or
-  built.
+What goes wrong without the label:
+
+- Home Assistant keeps quarter-resolution energy for about ten days, and that
+  window is all the app learns the base load, each device's profile and the hot
+  water's daily energy from, weighted towards the newest days
+  (`BASE_LOAD_RECENCY_HALFLIFE_DAYS` in the app's `shs_core/optimisation.py`).
+  After a vacation longer than ten days every quarter in it is an empty
+  house's: the first plans at home expect an empty house and almost no hot
+  water. A label alone cannot fix that, because by then Home Assistant no
+  longer has a single day at home to learn from.
+- The level this planner corrects the base-load forecast by
+  (`planner/demand-outlook.ts`) is learned from what recent days drew against
+  their forecast. Early in a vacation the house draws far less than forecast,
+  and that ratio would be applied to the household when it is back.
+
+What is built, in the app (`shs_core/home_days.py`):
+
+- The vacation record remembers the stretches it was in force (`away`), so the
+  app knows which quarters are an empty house's.
+- **A quarter at home is forecast from quarters at home only.** The clock that
+  ages them stands still while the home is empty, so the day before leaving
+  counts as yesterday on the day of coming home.
+- **The last ten days at home are remembered** when a vacation begins, in one
+  small record for the house, because Home Assistant will have forgotten them.
+  Each new day at home replaces the oldest remembered one; after ten days at
+  home nothing is remembered any more.
+- **A quarter inside the vacation is forecast as it always was**, from the last
+  ten days as they were: the house as it has been, which after a few days is
+  the empty house. So a plan made two days before the end forecasts an empty
+  house until the end and a household at home after it.
+- This covers the base load, every device's expected draw, and the hot water's
+  daily energy. The hot water figure is always the day-at-home one: inside a
+  vacation the hot water is switched off by the planner, not forecast away.
+- A routine note, `home_days_forecast`, says how many days were left out and
+  how many are remembered. It sits behind the same quiet "Vacation mode"
+  control in the Plan tab.
+
+And here:
+
+- The record in a snapshot carries `away`. `awayDays` (`vacation.ts`) gives the
+  local days any part of which the home was empty.
+- A quarter at home is levelled from the days at home among the demand
+  evidence; a quarter inside the vacation from all of it, as before
+  (`rules-planner.ts`). With fewer than five days at home in the evidence the
+  forecast for a day at home is planned as given.
+
+Nothing changes for a home that has not been on vacation: with no stretch in
+the record and nothing remembered, both sides read their evidence exactly as
+before.
+
+Physics is learned from every day as it is. The room models, the heat pumps'
+draw and the pool do not depend on anyone being home, and cold rooms say how
+each room loses heat.
 
 ## Order of work
 
@@ -381,8 +428,7 @@ weighting. It is, and nothing needs disabling.
 2. Rooms at their Off temperature, coming home, and the plan and both charts
    marking the vacation.
 3. Hot water: suspension, the 48-hour resumption and the recovery run.
-4. Floors that outlive the plan, in the app.
-5. Learning exclusions.
+4. Days at home: the labels, the remembered days and the demand level.
 
 Website first on `dev`, then the integration and app (manifest bump; the app
 bundles `shs_core`, so its version is bumped too).
@@ -394,17 +440,24 @@ bundles `shs_core`, so its version is bumped too).
   ([heat pump runs](room-heat-pump-model.md)). A plan heats ahead of the floor
   in cheap quarters, but a room that does rest on its floor can be switched
   often. To be watched on the first vacation.
-- The household's base load is forecast as if the house were occupied until the
-  learning step is built.
+- The first days of a vacation are forecast from the house as it has been,
+  which is still mostly the household at home: the base load is overstated
+  until the empty days outweigh them. That is the direction that cannot leave
+  the battery short.
+- The day of leaving and the day of coming home are neither a day at home nor
+  an empty day for the demand level, and are left out of the days at home.
+- A vacation that begins while the app is stopped is remembered from the first
+  plan after it starts again; days Home Assistant has already forgotten by then
+  are not recovered.
 
 ## Still open
 
-1. **The floors that outlive the plan** are decided (decision 8) and not built.
-   The owner asked what they are; build after he has confirmed it is what he
-   meant.
-2. **Learning from away days**: the proposal under "Learning" above.
-3. **The week** after which a tank is taken to be fully cold is our starting
+1. **The week** after which a tank is taken to be fully cold is our starting
    value, not the owner's.
+2. **A mark on the charts** and the same quiet control in the app's Schedule
+   view.
+3. **An outage longer than 72 hours during a vacation** holds the last settings
+   (decision 14). Not being built unless the owner asks for it.
 
 ## Superseded
 

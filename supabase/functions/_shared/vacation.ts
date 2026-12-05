@@ -8,7 +8,13 @@
  *
  * A record that cannot be read is no vacation, and says why. It never fails a
  * plan and never takes anything out of one.
+ *
+ * The app also sends `away`: the stretches the home was empty, as pairs of ISO
+ * moments, the one in force ending at the capture. A day at home is forecast
+ * from days at home, so the evidence of those days is read apart.
  */
+
+import { localDay } from "./planner-wasm/calendar.ts";
 
 export interface Vacation {
   /** Null: it has already started. */
@@ -59,4 +65,38 @@ export function vacationQuarters(starts: readonly string[], vacation: Vacation |
     return Number.isFinite(at) && (vacation.start_ms === null || at >= vacation.start_ms) && (vacation.end_ms === null || at < vacation.end_ms);
   });
   return inside.some(Boolean) ? inside : null;
+}
+
+/** The stretches the app says the home was empty, as [from, until) in ms. One that cannot be read is left out. */
+export function readAway(value: unknown): Array<[number, number]> {
+  const away = value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>).away : null;
+  if (!Array.isArray(away)) return [];
+  return away.flatMap((pair): Array<[number, number]> => {
+    if (!Array.isArray(pair) || pair.length !== 2 || typeof pair[0] !== "string" || typeof pair[1] !== "string") return [];
+    const from = Date.parse(pair[0]), until = Date.parse(pair[1]);
+    return Number.isFinite(from) && Number.isFinite(until) && from < until ? [[from, until]] : [];
+  });
+}
+
+const STEP_MS = 6 * 3_600_000;
+/** How far back a stretch can matter: a little more than the demand evidence reaches (planner/demand-outlook.ts). */
+export const AWAY_EVIDENCE_WINDOW_MS = 30 * 86_400_000;
+
+/**
+ * The local days, YYYY-MM-DD, any part of which the home was empty, no earlier
+ * than `sinceMs`. The day of leaving and the day of coming home are among them:
+ * neither is a whole day at home. Empty when the days cannot be worked out.
+ */
+export function awayDays(away: ReadonlyArray<readonly [number, number]>, timezone: string, sinceMs: number): Set<string> {
+  const days = new Set<string>();
+  try {
+    for (const [from, until] of away) {
+      // The last moment inside the stretch, not the one it ends on: coming home at midnight leaves that day whole.
+      for (let at = Math.max(from, sinceMs); at < until; at += STEP_MS) days.add(localDay(at, timezone));
+      if (until - 1 >= sinceMs) days.add(localDay(until - 1, timezone));
+    }
+  } catch {
+    return new Set();
+  }
+  return days;
 }

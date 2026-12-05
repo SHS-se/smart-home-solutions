@@ -1,6 +1,6 @@
 // Synthetic records and quarters; no household's vacation.
 import { assertEquals } from "@std/assert";
-import { readVacation, vacationQuarters } from "./vacation.ts";
+import { awayDays, readAway, readVacation, vacationQuarters } from "./vacation.ts";
 
 const QUARTERS = ["2026-12-20T08:45:00Z", "2026-12-20T09:00:00Z", "2026-12-20T09:15:00Z", "2026-12-20T09:30:00Z"];
 const at = (iso: string) => Date.parse(iso);
@@ -44,4 +44,28 @@ Deno.test("a record that cannot be read is no vacation and says what was wrong",
     [{ enabled: true, start: "2026-12-21T09:00:00Z", end: "2026-12-20T09:00:00Z" }, "the vacation ends before it starts"],
   ];
   for (const [value, problem] of cases) assertEquals(readVacation(value), { vacation: null, problem });
+});
+
+Deno.test("the stretches the home was empty are read, and one that cannot be read is left out", () => {
+  const away = [["2026-11-02T08:00:00+00:00", "2026-11-23T08:00:00+00:00"], ["2026-11-30T00:00:00Z", "2026-11-29T00:00:00Z"],
+    ["never", "2026-12-01T00:00:00Z"], [1, 2], "2026-12-01"];
+  assertEquals(readAway({ revision: 4, enabled: false, start: null, end: null, away }),
+    [[at("2026-11-02T08:00:00Z"), at("2026-11-23T08:00:00Z")]]);
+  // A record from an app that does not say, and no record at all.
+  for (const value of [undefined, null, "on", [], { enabled: false }, { enabled: true, away: "always" }]) assertEquals(readAway(value), []);
+});
+
+Deno.test("a day any part of which the home was empty is not a day at home, in the home's own days", () => {
+  // Left at 23:30 local on the 2nd, home at 00:00 local on the 5th.
+  const away: Array<[number, number]> = [[at("2026-11-02T22:30:00Z"), at("2026-11-04T23:00:00Z")]];
+  assertEquals([...awayDays(away, "Europe/Stockholm", 0)].sort(), ["2026-11-02", "2026-11-03", "2026-11-04"]);
+  // The same moments in another home's days.
+  assertEquals([...awayDays(away, "UTC", 0)].sort(), ["2026-11-02", "2026-11-03", "2026-11-04"]);
+  assertEquals([...awayDays([[at("2026-11-02T22:30:00Z"), at("2026-11-05T00:30:00Z")]], "UTC", 0)].sort(),
+    ["2026-11-02", "2026-11-03", "2026-11-04", "2026-11-05"]);
+  // Only as far back as the evidence reaches, and nothing at all for a zone that cannot be read.
+  assertEquals([...awayDays(away, "UTC", at("2026-11-04T06:00:00Z"))], ["2026-11-04"]);
+  assertEquals(awayDays(away, "UTC", at("2026-11-06T00:00:00Z")).size, 0);
+  assertEquals(awayDays(away, "Not/AZone", 0).size, 0);
+  assertEquals(awayDays([], "UTC", 0).size, 0);
 });

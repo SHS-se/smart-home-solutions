@@ -297,6 +297,41 @@ Deno.test("rules preparation levels only base load from matured evidence at loca
   assertEquals(prepare(s).base_w, p.base_w);
 });
 
+Deno.test("a day at home is levelled from days at home, and a quarter inside a vacation as it always was", () => {
+  // Synthetic: a house whose forecast ran a fifth short while lived in, then stood empty for six days
+  // drawing well under what was forecast for it.
+  const s = snapshot();
+  s.timezone = "UTC";
+  s.captured_at = "2026-08-20T12:00:00Z";
+  s.slots = s.slots.map((slot, i) => ({ ...slot, start: new Date(Date.parse(s.captured_at) + i * 900000).toISOString() }));
+  const home = Array.from({ length: 6 }, (_, i) => ({ day: `2026-08-${String(8 + i).padStart(2, "0")}`, forecast_kwh: 20, actual_kwh: 24 }));
+  const empty = Array.from({ length: 6 }, (_, i) => ({ day: `2026-08-${String(14 + i).padStart(2, "0")}`, forecast_kwh: 20, actual_kwh: 8 }));
+  s.demand_outlook = { days: [...home, ...empty] };
+  const forecast = s.slots[0].base_load_forecast_w;
+  // Read as it always was, the empty days pull the level to its floor.
+  const unlabelled = prepare(s).base_w;
+  assert(unlabelled.every(w => Math.abs(w - forecast * 0.75) < 1e-6));
+  // Home again since the morning: the six days at home before the vacation speak for a day at home.
+  const away = [["2026-08-14T07:00:00Z", "2026-08-20T07:00:00Z"]];
+  s.vacation = { revision: 6, enabled: false, start: "2026-08-14T07:00:00Z", end: "2026-08-20T07:00:00Z", away };
+  const back = prepare(s).base_w;
+  assert(back.every(w => w > forecast * 1.1 && w < forecast * 1.2));
+  // Still away, home in two hours: the quarters before the end are an empty house's, the rest a day at home.
+  s.vacation = { revision: 5, enabled: true, start: "2026-08-14T07:00:00Z", end: "2026-08-20T14:00:00Z",
+    away: [["2026-08-14T07:00:00Z", s.captured_at]] };
+  const returning = prepare(s).base_w;
+  assert(returning.slice(0, 8).every(w => Math.abs(w - forecast * 0.75) < 1e-6));
+  assert(returning.slice(8).every(w => w > forecast * 1.1 && w < forecast * 1.2));
+  // Too few days at home to say anything: the forecast for a day at home is planned as given.
+  s.demand_outlook = { days: [...home.slice(0, 3), ...empty] };
+  s.vacation = { revision: 6, enabled: false, start: null, end: null, away };
+  assert(prepare(s).base_w.every(w => w === forecast));
+  // A record whose stretches cannot be read is planned exactly as a home that never left.
+  s.demand_outlook = { days: [...home, ...empty] };
+  s.vacation = { revision: 6, enabled: false, start: null, end: null, away: [["then", "now"]] };
+  assertEquals(prepare(s).base_w, unlabelled);
+});
+
 Deno.test("passive external EV forecast remains an excluded part of native base consumption", () => {
   const s = snapshot();
   s.schema_version = 9;

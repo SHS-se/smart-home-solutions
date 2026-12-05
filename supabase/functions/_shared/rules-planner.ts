@@ -7,6 +7,7 @@ import { completeRulesCandidates } from "./rules-hot-water.ts";
 import { projectRulesBaseline } from "./rules-baseline.ts";
 import { POOL_START_COST_SEK, EV_CHANGE_PREFERENCE_SEK, BATTERY_CHANGE_PREFERENCE_SEK } from "./planner-wasm/cost-policy.ts";
 import { demandLevel } from "./planner/demand-outlook.ts";
+import { AWAY_EVIDENCE_WINDOW_MS, awayDays, readAway, readVacation, vacationQuarters } from "./vacation.ts";
 import { preparePoolService, type PoolService } from "./rules-pool-service.ts";
 import { prepareRoomServices, type RoomServices, type RoomPlanningInputs } from "./rules-room-services.ts";
 import { roomProjectionControl } from "./planner/models/room/control.ts";
@@ -339,8 +340,14 @@ export function prepareRulesPlanningBasis(input: RulesPlanningSource, reference:
   const exportValues = sellPrices.map(price => price ?? 0);
   // Reuse the same matured-home level correction as the main planner. No
   // demand margin or future measured load enters the prepared forecast.
-  const level = demandLevel(snapshot.demand_outlook?.days, localDay(snapshot.captured_at, snapshot.timezone));
-  const baseW = snapshot.slots.map(s => s.base_load_forecast_w * (level?.factor ?? 1));
+  const today = localDay(snapshot.captured_at, snapshot.timezone);
+  const level = demandLevel(snapshot.demand_outlook?.days, today);
+  // A day at home is levelled from days at home: how an empty house compared with its forecast says
+  // nothing about the household that is back. Quarters inside a vacation are levelled as they always were.
+  const emptied = awayDays(readAway(snapshot.vacation), snapshot.timezone, Date.parse(snapshot.captured_at) - AWAY_EVIDENCE_WINDOW_MS);
+  const homeLevel = emptied.size ? demandLevel(snapshot.demand_outlook?.days?.filter(day => !emptied.has(day.day)), today) : level;
+  const inVacation = emptied.size ? vacationQuarters(snapshot.slots.map(s => s.start), readVacation(snapshot.vacation).vacation) : null;
+  const baseW = snapshot.slots.map((s, i) => s.base_load_forecast_w * ((inVacation?.[i] ? level : homeLevel)?.factor ?? 1));
   const boilerW = snapshot.slots.map((_s, i) => boilerService.length ? retainedServices[i]?.boiler_expected_w ?? 0 : 0);
   const roomKeys=new Set(snapshot.thermal_zones?.flatMap(z=>z.device_keys)??[]);
   // Retained pool instructions already consume headroom before rooms are planned.

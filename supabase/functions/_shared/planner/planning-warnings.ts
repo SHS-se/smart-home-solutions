@@ -21,6 +21,8 @@ const ROUTINE_LEARNING_CODES = new Set([
   "room_heater_outdoor_range",
   // A vacation the household set: what the plan does for it, said so that the plan explains itself. Nothing to act on.
   "vacation_mode", "vacation_hot_water",
+  // From the app: a day at home is forecast from days at home, and which days those were.
+  "home_days_forecast",
 ]);
 
 export function actionablePlanningWarnings(warnings: readonly PlanningWarning[]): PlanningWarning[] {

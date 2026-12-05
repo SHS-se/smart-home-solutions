@@ -2241,6 +2241,16 @@ test.describe('requesting a replan', () => {
     await page.keyboard.press('Escape');
     await expect(vacation).toBeFocused();
     await expect(page.getByRole('button',{name:replanButton})).toBeEnabled();
+    // Home again: the same quiet control says which days the first plans at home are forecast from.
+    replan.publishedPlan={...PLAN,planning_warnings:[
+      {code:'home_days_forecast',scope:'home',severity:'warning',
+        message:'Base load, device profiles and hot water for the days at home are forecast from days at home, not from the empty house.',
+        consequence:'7 days measured during the vacation are left out of them; 7 days at home from before it are remembered until new days at home replace them.'}]};
+    await page.reload();
+    await expect(page.getByTestId('planning-notes')).toHaveCount(0);
+    await page.getByTestId('plan-status-row').getByTestId('vacation-notes').click();
+    await expect(page.getByTestId('vacation-notes-list').getByRole('listitem')).toHaveText(/7 days at home from before it are remembered/);
+    await page.keyboard.press('Escape');
     replan.publishedPlan={...PLAN,planning_warnings:[]};await page.reload();
     await expect(page.getByTestId('vacation-notes')).toHaveCount(0);
   });
