@@ -1,6 +1,9 @@
 import { assertEquals } from 'jsr:@std/assert@1';
 import { planRefreshError, readPlanRefresh } from './plan-refresh.ts';
 import { haRuntimeStatus, type HaRuntime } from './ha-runtime.ts';
+import { storedPlan } from '../../../supabase/functions/_shared/stored-plan.ts';
+import type { OptimisationPlan } from './contracts.ts';
+import { replayPlanSelection } from './plan-replay.ts';
 
 const now = Date.parse('2026-09-11T13:15:00Z');
 const runtime: HaRuntime = {
@@ -28,6 +31,33 @@ Deno.test('the portal reads format 12 and checks its mixed-mode structure', asyn
   assertEquals(readPlanRefresh({ ...metadata, plan }).current?.plan, plan);
   assertEquals(readPlanRefresh({ ...metadata, plan: { ...plan, operating_scope: undefined } }).unsupported, true);
   assertEquals(readPlanRefresh({ ...metadata, plan: { ...plan, execution_plan: null } }).unsupported, true);
+});
+
+Deno.test('the portal restores persisted execution copies before chart and replay consumers read the plan', async () => {
+  const fixture = JSON.parse(await Deno.readTextFile(new URL(
+    '../../../contracts/ha-api/fixtures/schema-10-mixed-mode-plan.json', import.meta.url,
+  ))).plan as OptimisationPlan;
+  const projection: NonNullable<OptimisationPlan['thermal_projection']> = {
+    source: 'synthetic_season_fixture', season: 'winter', slot_minutes: 15,
+    starts: [], outdoor_temperature_c: [], planned_total_power_w: [], unplanned_total_power_w: [], zones: [],
+  };
+  for (const sharedProjection of [true, false]) {
+    // Current plans share the projection; existing stored plans can have it only at the top level.
+    const generated: OptimisationPlan = { ...fixture, schema_version: 12, thermal_projection: projection,
+      execution_plan: { ...fixture.execution_plan!, ...(sharedProjection ? { thermal_projection: projection } : {}) } };
+    const persisted = JSON.parse(JSON.stringify(storedPlan(generated)));
+    assertEquals(persisted.execution_plan, undefined);
+    const refreshed = readPlanRefresh({ ...metadata, plan: persisted });
+    assertEquals(refreshed.current?.plan, generated, 'Storage encoding must not reach portal consumers');
+    assertEquals(refreshed.runtime, metadata);
+    const slot = generated.plans.priority.slots[1];
+    const replay = replayPlanSelection(refreshed.current!.plan, 'priority', slot.start);
+    const { thermal_projection: expectedProjection, ...expectedOutput } = generated;
+    assertEquals(replay.expected.planner_output, expectedOutput);
+    assertEquals(replay.expected.thermal_projection, expectedProjection);
+    assertEquals(replay.expected.selected_quarter, slot);
+    assertEquals(persisted.execution_plan, undefined, 'Reading does not mutate the cached database row');
+  }
 });
 
 Deno.test('an unreadable replacement is rejected while preserving fresh HA readiness', () => {
