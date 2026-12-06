@@ -10,6 +10,13 @@ const TOP_LEVEL_ONLY = ["schema_version", "operating_scope", "battery_execution"
 /** Storage metadata only: receipt delivery removes it before returning a plan. */
 type StoredPlan<T extends OptimisationPlan> = T & { stored_execution_plan_thermal_projection?: true };
 
+/**
+ * Marks a scenario whose schedule is exactly the executed one's. The rules
+ * planner's cost scenario is the selected schedule under another label, a
+ * second copy of about 1.5 MB in every stored plan (6 December 2026).
+ */
+const SAME_SLOTS = "stored_slots_from_priority";
+
 /** The execution plan a schema 9 plan's own top level describes. */
 export function derivedExecutionPlan(plan: OptimisationPlan): OptimisationPlan {
   const { stored_execution_plan_thermal_projection: _storage, ...published } = plan as StoredPlan<OptimisationPlan>;
@@ -31,6 +38,10 @@ export function derivedExecutionPlan(plan: OptimisationPlan): OptimisationPlan {
  * generated plan, never the stored form or its marker.
  */
 export function storedPlan<T extends OptimisationPlan>(plan: T): T {
+  return withSharedSlots(withoutExecutionCopy(plan));
+}
+
+function withoutExecutionCopy<T extends OptimisationPlan>(plan: T): T {
   if (plan.schema_version < 9 || !plan.execution_plan) return plan;
   const execution = derivedExecutionPlan(plan);
   const includesProjection = !sameJson(plan.execution_plan, execution);
@@ -40,8 +51,38 @@ export function storedPlan<T extends OptimisationPlan>(plan: T): T {
   return { ...stored, ...(includesProjection ? { stored_execution_plan_thermal_projection: true } : {}) } as T;
 }
 
-/** Restores the `execution_plan` that `storedPlan` left out. */
-export function expandStoredPlan<T extends OptimisationPlan>(plan: T): T {
+/**
+ * Leaves out a scenario's schedule that is exactly the executed one. Only the
+ * top level is stored once `execution_plan` is left out, so a plan that still
+ * carries its execution copy is stored as generated.
+ */
+function withSharedSlots<T extends OptimisationPlan>(plan: T): T {
+  if (plan.schema_version < 9 || plan.execution_plan || !plan.plans?.priority) return plan;
+  const priority = plan.plans.priority.slots;
+  let plans: Record<string, unknown> | null = null;
+  for (const [key, scenario] of Object.entries(plan.plans)) {
+    if (key === "priority" || !scenario || !Array.isArray(scenario.slots) || !sameJson(scenario.slots, priority)) continue;
+    const { slots: _shared, ...rest } = scenario;
+    plans = { ...(plans ?? plan.plans), [key]: { ...rest, [SAME_SLOTS]: true } };
+  }
+  return plans ? { ...plan, plans } as T : plan;
+}
+
+/** Restores the scenario schedules `storedPlan` shared with the executed one. */
+function withOwnSlots<T extends OptimisationPlan>(plan: T): T {
+  const scenarios = plan.plans as unknown as Record<string, Record<string, unknown>> | undefined;
+  if (!scenarios || !Object.values(scenarios).some((scenario) => scenario?.[SAME_SLOTS] === true)) return plan;
+  const plans = Object.fromEntries(Object.entries(scenarios).map(([key, scenario]) => {
+    if (scenario?.[SAME_SLOTS] !== true) return [key, scenario];
+    const { [SAME_SLOTS]: _marker, ...rest } = scenario;
+    return [key, { ...rest, slots: scenarios.priority?.slots }];
+  }));
+  return { ...plan, plans } as T;
+}
+
+/** Restores what `storedPlan` left out: shared scenario schedules, then the `execution_plan`. */
+export function expandStoredPlan<T extends OptimisationPlan>(stored: T): T {
+  const plan = withOwnSlots(stored);
   if (plan.schema_version < 9 || plan.execution_plan) return plan;
   const { stored_execution_plan_thermal_projection: includesProjection, ...published } = plan as StoredPlan<T>;
   return { ...published, execution_plan: { ...derivedExecutionPlan(plan),

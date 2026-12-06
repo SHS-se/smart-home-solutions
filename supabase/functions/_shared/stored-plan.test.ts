@@ -63,3 +63,25 @@ Deno.test("comparison follows serialized JSON, and older schemas are untouched",
   assertStrictEquals(expandStoredPlan(v8), v8);
   assertStrictEquals(expandStoredPlan(fixture), fixture);
 });
+
+Deno.test("a scenario with exactly the executed schedule is stored once and restored exactly", () => {
+  // The rules planner's cost scenario is the selected schedule under another label.
+  const plans = fixture.execution_plan!.plans;
+  const generated = { ...fixture, thermal_projection: thermalProjection,
+    plans: { ...fixture.plans, cost: { ...plans.cost, slots: plans.priority.slots } } } as OptimisationPlan;
+  generated.execution_plan = derivedExecutionPlan(generated);
+  const stored = storedPlan(generated);
+  const persisted = JSON.parse(JSON.stringify(stored)) as OptimisationPlan;
+  assert(!("slots" in persisted.plans.cost), "the copy is left out");
+  assert(Array.isArray(persisted.plans.baseline.slots), "a schedule of its own is kept");
+  assert(JSON.stringify(persisted).length < JSON.stringify(storedPlan({ ...generated,
+    plans: { ...generated.plans, cost: { ...generated.plans.cost, slots: [] } } } as OptimisationPlan)).length + 200);
+  assertEquals(expandStoredPlan(persisted), generated, "receipt recovery and the portal get the exact generated plan");
+  assert(isOptimisationPlan(persisted), "the portal accepts the stored form before restoring it");
+  assertEquals(storedPlan(expandStoredPlan(persisted)), persisted);
+  // A scenario whose schedule differs is stored as generated.
+  const differs = { ...generated, plans: { ...generated.plans,
+    cost: { ...generated.plans.cost, slots: generated.plans.cost.slots.slice(1) } } } as OptimisationPlan;
+  differs.execution_plan = derivedExecutionPlan(differs);
+  assertEquals(storedPlan(differs).plans.cost.slots, differs.plans.cost.slots);
+});
