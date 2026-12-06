@@ -34,7 +34,7 @@ export function storedPlan<T extends OptimisationPlan>(plan: T): T {
   if (plan.schema_version < 9 || !plan.execution_plan) return plan;
   const execution = derivedExecutionPlan(plan);
   const includesProjection = !sameJson(plan.execution_plan, execution);
-  if (includesProjection && (!Object.hasOwn(plan, "thermal_projection") ||
+  if (includesProjection && (!Object.prototype.hasOwnProperty.call(plan, "thermal_projection") ||
       !sameJson(plan.execution_plan, { ...execution, thermal_projection: plan.thermal_projection }))) return plan;
   const { execution_plan: _derived, ...stored } = plan;
   return { ...stored, ...(includesProjection ? { stored_execution_plan_thermal_projection: true } : {}) } as T;
@@ -62,7 +62,7 @@ function sameJson(a: unknown, b: unknown): boolean {
   const left = present(a as Record<string, unknown>);
   const right = present(b as Record<string, unknown>);
   return left.length === right.length &&
-    left.every((key) => Object.hasOwn(b, key) && sameJson((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
+    left.every((key) => Object.prototype.hasOwnProperty.call(b, key) && sameJson((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
 }
 
 const present = (value: Record<string, unknown>) =>
