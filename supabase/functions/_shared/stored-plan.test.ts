@@ -7,8 +7,13 @@ const fixture = JSON.parse(await Deno.readTextFile(
   new URL("../../../contracts/ha-api/fixtures/schema-9-mixed-mode-plan.json", import.meta.url),
 )).plan as OptimisationPlan;
 
+const thermalProjection: NonNullable<OptimisationPlan["thermal_projection"]> = {
+  source: "synthetic_season_fixture", season: "winter", slot_minutes: 15,
+  starts: [], outdoor_temperature_c: [], planned_total_power_w: [], unplanned_total_power_w: [], zones: [],
+};
+
 Deno.test("stored schema 9 plans leave out the execution copy and restore it exactly", () => {
-  const generated = { ...fixture, thermal_projection: { zones: [] } } as OptimisationPlan;
+  const generated = { ...fixture, thermal_projection: thermalProjection };
   assertEquals(derivedExecutionPlan(generated), fixture.execution_plan);
   const stored = storedPlan(generated);
   assert(!("execution_plan" in stored));
@@ -18,6 +23,26 @@ Deno.test("stored schema 9 plans leave out the execution copy and restore it exa
   assert(isOptimisationPlan(stored));
   assert(isOptimisationPlan(generated));
   assert(!isOptimisationPlan({ ...stored, execution_plan: { schema_version: 9 } }));
+});
+
+Deno.test("stored plans compact the thermal projection shared by the planner and execution copy losslessly", () => {
+  // Synthetic projection: the rules planner includes this in both copies before publication.
+  const generated = { ...fixture, thermal_projection: thermalProjection,
+    execution_plan: { ...fixture.execution_plan!, thermal_projection: thermalProjection } };
+  const stored = storedPlan(generated);
+  assert(!("execution_plan" in stored));
+  assert(JSON.stringify(stored).length < JSON.stringify(generated).length * 0.6);
+  const persisted = JSON.parse(JSON.stringify(stored)) as OptimisationPlan;
+  assertEquals(expandStoredPlan(persisted), generated, "Receipt recovery restores the exact generated plan");
+  assert(isOptimisationPlan(persisted), "The portal accepts the compact stored form");
+  assertEquals(storedPlan(expandStoredPlan(persisted)), persisted);
+});
+
+Deno.test("a different execution thermal projection is retained exactly", () => {
+  const generated = { ...fixture, thermal_projection: thermalProjection,
+    execution_plan: { ...fixture.execution_plan!, thermal_projection: { ...thermalProjection, season: "summer" as const } } };
+  assertStrictEquals(storedPlan(generated), generated);
+  assertStrictEquals(expandStoredPlan(generated), generated);
 });
 
 Deno.test("a divergent execution plan is stored unchanged", () => {
