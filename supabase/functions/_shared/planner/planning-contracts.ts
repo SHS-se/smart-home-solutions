@@ -516,7 +516,9 @@ export interface OptimisationSnapshot {
   thermal_zones?: ThermalZonePlanningInput[];
   room_targets?: RoomTargets;
   /**
-   * The household's vacation record as the app sent it: `{revision, enabled, start, end}`.
+   * The household's vacation record as the app sent it: `{revision, enabled, start, end}`, with
+   * `away` (the stretches the home was empty) and `changed` (switched on, off early or moved since
+   * this backend's last plan) from apps that send them.
    * Read with `readVacation` (vacation.ts); anything unreadable is no vacation.
    */
   vacation?: unknown;

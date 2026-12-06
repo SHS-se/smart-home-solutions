@@ -75,6 +75,16 @@ None of it is a settled requirement yet, and none of it is a validity constraint
    Economic OFF maintains the room floor; explicit overrides and capacity
    pauses retain their existing control. Inverter-only rooms publish the
    configured floor as their numeric room target. (Owner, 5 December 2026.)
+8. **A vacation change releases the held hour of an air conditioner.** Every
+   plan keeps the previous plan's commands for its first hour. Because a held
+   Heat run heats at the unit's own setting whatever the room's setpoint, the
+   TV room unit kept heating a 23 °C room for an hour after vacation mode was
+   switched on. When the app's vacation record says `changed` (switched on,
+   off early or moved since that backend's last plan), `compileCommitments`
+   releases every inverter heat-pump room heater from the held hour, so it
+   follows the new plan at once. Resistive heaters keep their hold: they stop
+   at the new setpoint whatever their held command. Pool, battery, car and hot
+   water are unchanged. (Owner, 6 December 2026: "Just do 1 for the aircons.")
 
 ### What is built
 

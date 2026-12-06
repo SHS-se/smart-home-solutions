@@ -67,6 +67,15 @@ export function vacationQuarters(starts: readonly string[], vacation: Vacation |
   return inside.some(Boolean) ? inside : null;
 }
 
+/**
+ * Whether vacation mode was switched on, switched off early or moved since the
+ * plan this backend last made. The app says so with the record it sends.
+ */
+export function vacationChanged(value: unknown): boolean {
+  return value !== null && typeof value === "object" && !Array.isArray(value) &&
+    (value as Record<string, unknown>).changed === true;
+}
+
 /** The stretches the app says the home was empty, as [from, until) in ms. One that cannot be read is left out. */
 export function readAway(value: unknown): Array<[number, number]> {
   const away = value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>).away : null;

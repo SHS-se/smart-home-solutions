@@ -1,6 +1,6 @@
 // Synthetic records and quarters; no household's vacation.
 import { assertEquals } from "@std/assert";
-import { awayDays, readAway, readVacation, vacationQuarters } from "./vacation.ts";
+import { awayDays, readAway, readVacation, vacationChanged, vacationQuarters } from "./vacation.ts";
 
 const QUARTERS = ["2026-12-20T08:45:00Z", "2026-12-20T09:00:00Z", "2026-12-20T09:15:00Z", "2026-12-20T09:30:00Z"];
 const at = (iso: string) => Date.parse(iso);
@@ -68,4 +68,10 @@ Deno.test("a day any part of which the home was empty is not a day at home, in t
   assertEquals(awayDays(away, "UTC", at("2026-11-06T00:00:00Z")).size, 0);
   assertEquals(awayDays(away, "Not/AZone", 0).size, 0);
   assertEquals(awayDays([], "UTC", 0).size, 0);
+});
+
+Deno.test("only a record the app marks as changed since the last plan is a change", () => {
+  assertEquals(vacationChanged({ revision: 4, enabled: true, start: null, end: null, changed: true }), true);
+  for (const value of [{ revision: 4, enabled: true, changed: false }, { revision: 4, enabled: true, changed: "yes" },
+    { revision: 4, enabled: true }, null, undefined, [], "changed"]) assertEquals(vacationChanged(value), false);
 });

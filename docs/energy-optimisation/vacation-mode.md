@@ -110,6 +110,14 @@ at frost protection. He replaced it the same day (decision 4).
 15. **Away days are labelled** (22:08): "labelling the days away is a good idea
     so that we can avoid undercasting after returning from vacation." Built the
     same evening; see "Learning".
+16. **The air conditioners follow a vacation change at once** (6 December 2026).
+    After switching on, the TV room aircon kept heating for the held first hour
+    of the previous plan. The app now marks the vacation record `changed` when
+    it was switched on, off early or moved since that backend's last plan, and
+    the planner releases only the air conditioners from the held hour; see
+    decision 8 in [the heat pump model](room-heat-pump-model.md). The quarter a
+    vacation starts in still counts as before the vacation; the owner did not
+    want that changed ("2 is not necessary").
 
 ## What already exists and is reused
 

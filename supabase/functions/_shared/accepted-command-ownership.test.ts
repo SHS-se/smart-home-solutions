@@ -80,3 +80,27 @@ Deno.test('battery exclusion and unusable SOC omit B planning holds without muta
   }
   assertEquals(reference,before);
 });
+
+Deno.test('a vacation change releases only the air conditioners from the held hour',()=>{
+  // Synthetic models and commands: one air conditioner, one resistive heater.
+  const snapshot=dispatchedEvSnapshot();snapshot.slots=snapshot.slots.slice(0,8);
+  const aircon={...snapshot.device_models[0],key:'synthetic_aircon',name:'Synthetic aircon',category:'heating',
+    control_type:'setpoint',load_type:'inverter',active_power_w:800,planning_service:undefined} as typeof snapshot.device_models[number];
+  const heater={...aircon,key:'synthetic_heater',name:'Synthetic heater',control_type:'switch_schedule',load_type:'fixed_full_load',active_power_w:1000} as typeof aircon;
+  snapshot.device_models=[...snapshot.device_models,aircon,heater];
+  const slots=snapshot.slots.slice(0,4).map(s=>({start:s.start,device_commands:{
+    synthetic_aircon:{type:'heating_schedule',heating:true},synthetic_heater:{type:'switch_schedule',on_seconds:900}}}));
+  const reference={plan_id:'synthetic-held',slots} as unknown as Parameters<typeof compileCommitments>[1];
+  const held=compileCommitments(snapshot,reference,null);
+  assert(held.retained.every(s=>s.device_commands?.synthetic_aircon&&s.device_commands?.synthetic_heater));
+  for(const vacation of [{revision:4,enabled:true,start:null,end:null,changed:true},{revision:5,enabled:false,start:null,end:null,changed:true}]) {
+    snapshot.vacation=vacation;
+    const c=compileCommitments(snapshot,reference,null);
+    assert(c.retained.every(s=>!s.device_commands?.synthetic_aircon),'the aircon follows the new plan at once');
+    assert(c.retained.every(s=>s.device_commands?.synthetic_heater),'heaters keep their hold');
+    assert(c.owners_by_slot.every(owners=>owners.includes('synthetic_aircon')&&!owners.includes('synthetic_heater')));
+  }
+  // A routine plan during a vacation holds as always.
+  snapshot.vacation={revision:5,enabled:true,start:null,end:null,changed:false};
+  assert(compileCommitments(snapshot,reference,null).retained.every(s=>s.device_commands?.synthetic_aircon));
+});

@@ -7,6 +7,7 @@ import type { PreparedRulesInput, PublishedCommandReference, PublishedCommandSlo
 
 import { poolElectricalDemand } from "./planner/models/pool/electrical.ts";
 import { planningWarning, type PlanningWarning } from "./planner/planning-warnings.ts";
+import { vacationChanged } from "./vacation.ts";
 
 export type RetainedCommandSlot = Partial<PublishedCommandSlot> & { start: string };
 const HOUR = 3_600_000, QUARTER = 900_000;
@@ -182,6 +183,17 @@ export function compileCommitments(snapshot: OptimisationSnapshot, reference: Pu
   // A delayed capture may follow the blocked source quarter. Its explicitly
   // requested repair still needs eligible destinations in the current held hour.
   for (const change of request?.changes ?? []) owners.add(change.owner);
+  // Vacation mode switched on or off is the household's own instruction. An air
+  // conditioner follows it at once instead of finishing a run the previous plan
+  // held: a planned run heats at the unit's own setting whatever the room's
+  // setpoint. Heaters keep their hold, since they switch on and off at their
+  // setpoint whatever their held command (owner decision, 6 December 2026).
+  if (vacationChanged(snapshot.vacation)) {
+    for (const model of snapshot.device_models) {
+      const heater = roomHeater(model);
+      if (heater?.power.kind === "inverter") owners.add(commandOwner(snapshot, model));
+    }
+  }
   const slotOwners = original.map((_slot, i) => new Set([...owners, ...missing[i]]));
   // Explicit measurement isolation removes only that owner's executable
   // planning requests. Raw accepted-reference provenance remains independent
