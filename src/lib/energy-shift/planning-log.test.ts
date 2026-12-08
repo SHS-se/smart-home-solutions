@@ -23,3 +23,23 @@ Deno.test('a planning run is recorded as a new plan, including an execution repl
   assertEquals(replan.title,'New plan · Accepted by home');
   assertStringIncludes(replan.text,'home battery can no longer reach the planned target');
 });
+Deno.test('a planning run says why its search stopped, and marks a search that never finished',()=>{
+  const run=(termination:string,score_sek:number)=>({termination,work_used:1400000000,work_grant:1520000000,evaluations:2500,score_sek});
+  const text=(search:unknown)=>planningLogText(entry({details:{search:search as never}}),en);
+  const finished=text({first:run('bounded_complete',-40),continuation:null});
+  assertEquals(finished.text,text(undefined).text);
+  assertStringIncludes(finished.detail,'The search finished: 92% of the work budget');
+  const adopted=text({first:run('grant_exhausted',-40),continuation:{...run('bounded_complete',-23.5),outcome:'adopted'}});
+  assertStringIncludes(adopted.text,'The search was continued and the plan improved by 16.50 kr.');
+  assertEquals(adopted.text.includes('work limit'),false);
+  assertStringIncludes(adopted.detail,'The search stopped at its work limit');
+  assertStringIncludes(adopted.detail,'The continuation finished');
+  const kept=text({first:run('grant_exhausted',-40),continuation:{...run('bounded_complete',-41),outcome:'kept_first'}});
+  assertStringIncludes(kept.text,'found no better plan.');
+  const unfinished=text({first:run('grant_exhausted',-40),continuation:{...run('grant_exhausted',-41),outcome:'kept_first'}});
+  assertStringIncludes(unfinished.text,'Search stopped at its work limit.');
+  const abandoned=text({first:run('grant_exhausted',-40),continuation:{outcome:'abandoned',detail:'an earlier continuation request did not finish'}});
+  assertStringIncludes(abandoned.text,'Search stopped at its work limit.');
+  assertStringIncludes(abandoned.detail,'the first plan is used');
+  assertEquals(text({first:{termination:'grant_exhausted'}}).text,text(undefined).text);
+});

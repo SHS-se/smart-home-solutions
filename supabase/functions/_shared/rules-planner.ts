@@ -27,7 +27,7 @@ import { carReadinessPolicy, connectionFromSnapshot } from "./planner-wasm/car-p
 import { batteryAcCeilings } from './planner/battery-conversion.ts';
 import type { ReadyRulePolicy } from "./planner-wasm/rule-policy.ts";
 import type { EnergyPlanningInput } from "./planner/planning-contracts.ts";
-import type { BaselinePlan, DutyCycleServiceInput, GeneratedPlan, OptimisationPlan, OptimisationResult, OptimisationSnapshot, PlannedSlot, PlanSummary } from "./planner/planning-contracts.ts";
+import type { BaselinePlan, DutyCycleServiceInput, GeneratedPlan, OptimisationPlan, OptimisationResult, OptimisationSnapshot, PlannedSlot, PlanSummary, PlanSearchRun, PlanSearchSummary } from "./planner/planning-contracts.ts";
 import { isolateMeasurements } from "./planner/measurement-isolation.ts";
 import { parseDeviceModels } from "./planner/device-models.ts";
 import { poolHeaters } from "./planner/pool-devices.ts";
@@ -630,10 +630,51 @@ function scenario(input: PreparedRulesInput, commands: NativeCommand[], quarters
 export interface SolvedRulesInput {
   input: PreparedRulesInput;
   selection: Extract<SolveOutcome, { kind: "selected" }>["selection"];
+  /** Absent only on a selection solved before search records existed. */
+  search?: PlanSearchSummary;
 }
 
 export function generateRulesPlan(input: PreparedRulesInput, trace?: PlanningTrace): OptimisationResult {
-  return assembleRulesPlan(solveRulesPlan(input, trace), trace);
+  return assembleRulesPlan(continueRulesSearch(solveRulesPlan(input, trace), trace), trace);
+}
+
+const searchRun = (selection: SolvedRulesInput["selection"], problem: ReadyProblem): PlanSearchRun => ({
+  termination: selection.termination, work_used: selection.work_used, work_grant: problem.work_grant,
+  evaluations: selection.evaluations, score_sek: selection.account.score_sek,
+});
+const searched = (input: PreparedRulesInput, selection: SolvedRulesInput["selection"]): SolvedRulesInput =>
+  ({ input, selection, search: { first: searchRun(selection, input.problem), continuation: null } });
+
+/** The second search differs from the first in this alone: one constructed
+ * finalist, so the whole remaining grant goes to one climb. */
+const CONTINUATION_FINALISTS = 1;
+
+/** A search that ran out of work gets exactly one continuation. */
+export function searchContinuationDue(solved: SolvedRulesInput): boolean {
+  return solved.search?.continuation === null && solved.search.first.termination === "grant_exhausted" &&
+    solved.input?.problem?.recipe?.finalists !== CONTINUATION_FINALISTS;
+}
+
+/** Keep the first selection and say why its continuation did not run to an end. */
+export function withoutSearchContinuation(solved: SolvedRulesInput, outcome: "failed" | "abandoned", detail: string): SolvedRulesInput {
+  return solved.search ? { ...solved, search: { first: solved.search.first, continuation: { outcome, detail: detail.slice(0, 300) } } } : solved;
+}
+
+/** Search the same frozen problem once more and keep the better-scoring plan.
+ * Deterministic. It never throws and never returns a worse selection: every
+ * failure keeps the first one, so a continuation cannot fail a plan. */
+export function continueRulesSearch(solved: SolvedRulesInput, trace?: PlanningTrace): SolvedRulesInput {
+  if (!searchContinuationDue(solved)) return solved;
+  try {
+    const problem: ReadyProblem = { ...solved.input.problem, recipe: { ...solved.input.problem.recipe, finalists: CONTINUATION_FINALISTS } };
+    const outcome = planningStage(trace, "solve_continuation", () => nativePlanner(trace).solve(problem, trace)).outcome;
+    if (outcome.kind === "failed") return withoutSearchContinuation(solved, "failed", outcome.issue);
+    const adopted = outcome.selection.account.score_sek - solved.selection.account.score_sek > solved.selection.minimum_gain_sek;
+    return { input: solved.input, selection: adopted ? outcome.selection : solved.selection,
+      search: { first: solved.search!.first, continuation: { ...searchRun(outcome.selection, problem), outcome: adopted ? "adopted" : "kept_first" } } };
+  } catch (error) {
+    return withoutSearchContinuation(solved, "failed", error instanceof Error ? error.message : String(error));
+  }
 }
 
 export function solveRulesPlan(input: PreparedRulesInput, trace?: PlanningTrace): SolvedRulesInput {
@@ -660,7 +701,7 @@ export function solveRulesPlan(input: PreparedRulesInput, trace?: PlanningTrace)
         const resized = projection.kind === 'projected' ? resizeRetainedCharge(input, projection.quarters) : null;
         if (resized) {
           const attempted = planningStage(trace, 'battery_commitment_resize', () => core.solve(resized.problem, trace)).outcome;
-          if (attempted.kind === 'selected') return {input: resized, selection: attempted.selection};
+          if (attempted.kind === 'selected') return searched(resized, attempted.selection);
         }
       }
     }
@@ -680,7 +721,7 @@ export function solveRulesPlan(input: PreparedRulesInput, trace?: PlanningTrace)
     }
     return infeasible(solved.issue);
   }
-  return { input, selection: solved.selection };
+  return searched(input, solved.selection);
 }
 
 /** Finish and publish one native selection. The baseline uses the same physics. */
@@ -835,7 +876,7 @@ export function assembleRulesPlan(solved: SolvedRulesInput, trace?: PlanningTrac
       ? "replaced_by_plan_execution_contract" : "rules_objective_has_no_conditional_money_projection",
   ] }, ...(input.rooms.heating_model_use ? { heating_model_use: {
     starts_at: snapshot.slots[0].start, rooms: input.rooms.heating_model_use,
-  } } : {}) };
+  } } : {}) , ...(solved.search ? { search: solved.search } : {}) };
   assembled?.();
   return result;
 }

@@ -267,7 +267,9 @@ export class PlanningJobs {
         // Which devices SHS was actually controlling when this plan was made. The
         // savings track record counts only months under control; nothing else records it.
         summary: { ...compactPlanSummary(generated), calculation_ms: Math.round(performance.now() - loadAt), planning_trigger: context.planning_trigger, planning_job_id: job.id, model_revisions: context.model_revisions, model_capture_status: context.model_capture_status, operating_modes: snapshot.operating_scope?.modes ?? null,
-          ...(planned.heating_model_use ? { heating_model_use: planned.heating_model_use } : {}) },
+          ...(planned.heating_model_use ? { heating_model_use: planned.heating_model_use } : {}),
+          // Why the household search stopped; the planning log shows it beside this run.
+          ...(planned.search ? { search: planned.search } : {}) },
         validation_errors: generated.validation_errors };
       for (const warning of generated.planning_warnings ?? []) {
         const evidence = {job_id:job.id,plan_id:generated.plan_id,...warning};

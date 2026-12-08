@@ -204,7 +204,8 @@ Deno.test("separate worker stages preserve mixed-room, household and hot-water o
     return await handleEnergyPlanningStep(new Request(url, init), connection.planningSecret);
   };
   const result = await generateRemoteRulesPlan(capture, connection, fetcher);
-  assertEquals(phases, ["prepare", "solve", "assemble"]);
+  // This synthetic household's first search runs out of work, so it continues once.
+  assertEquals(phases, ["prepare", "solve", "continue", "assemble"]);
   assertEquals(result, JSON.parse(JSON.stringify(expected)));
   assertEquals(capture, before);
 });
@@ -221,7 +222,7 @@ Deno.test("room preparation crosses request boundaries with exactly the same all
     return handleEnergyPlanningStep(new Request(url, init), connection.planningSecret);
   };
   const remote = await generateRemoteRulesPlan(capture, connection, fetcher);
-  assertEquals(calls, [["prepare", null], ["prepare", 1], ["solve", null], ["assemble", null]]);
+  assertEquals(calls, [["prepare", null], ["prepare", 1], ["solve", null], ["continue", null], ["assemble", null]]);
   assertEquals(remote, JSON.parse(JSON.stringify(executeRulesPlanning(capture))));
   assertEquals(capture, before);
 

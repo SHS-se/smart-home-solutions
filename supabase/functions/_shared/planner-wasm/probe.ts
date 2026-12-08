@@ -37,8 +37,8 @@ export function createPlannerProbe(
     if (body instanceof Response) return body;
     const raw = body.payload;
     if (raw && typeof raw === "object" && "mode" in raw && raw.mode === "handler") {
-      const payload = raw as { protocol?: number; stage?: "prepare" | "solve" | "assemble"; input?: unknown; room_progress?: unknown };
-      if (payload.protocol !== RULES_PLANNING_PROTOCOL || !payload.input || !["prepare", "solve", "assemble"].includes(payload.stage ?? "")) {
+      const payload = raw as { protocol?: number; stage?: "prepare" | "solve" | "continue" | "assemble"; input?: unknown; room_progress?: unknown };
+      if (payload.protocol !== RULES_PLANNING_PROTOCOL || !payload.input || !["prepare", "solve", "continue", "assemble"].includes(payload.stage ?? "")) {
         return Response.json({ error: "invalid_handler_probe" }, { status: 400 });
       }
       // Execute the production handler's complete path without database,

@@ -59,3 +59,13 @@ qualification exercises both directions of a delayed EV/battery handoff, plus
 retained uncertain effects after restart and dispatch-receipt ordering. No timers,
 minimum power, new hardware validity gates, departure deadlines or handback
 behavior are introduced.
+
+## Car preference raised to 0.5 kr (8 December 2026)
+
+Owner decision: the car should prefer fewer charging runs. The preference per
+requested EV setting change rises from 0.125 kr to 0.5 kr, so an extra run
+costs 1 kr. Its definition, accounting (`continuity_sek`) and the battery's
+0.125 kr are unchanged; no native change was needed. A recorded production
+case kept four charging runs at any search budget with 0.125 kr and plans one
+run at 0.5 kr. The evidence and the comparison of values are in
+[search budget, continuation and charging runs](search-continuation-2026-12.md#3-fewer-charging-runs-for-the-car).

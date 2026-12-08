@@ -1,7 +1,7 @@
 import { advanceOwnedPlanningWorker } from "./owned-planning-worker.ts";
 import type { OwnedPlanningOwner, OwnedPlanningAction } from "./owned-planning-contract.ts";
 import { classifyPlanningFailure, PlanningInputError, PlanningError } from "./planning-errors.ts";
-import { assembleRulesPlan, solveRulesPlan, type PreparedRulesInput, type SolvedRulesInput } from "./rules-planner.ts";
+import { assembleRulesPlan, continueRulesSearch, solveRulesPlan, type PreparedRulesInput, type SolvedRulesInput } from "./rules-planner.ts";
 import { RULES_MODEL_VERSION, RULES_PLANNING_PROTOCOL } from "./rules-planner-identity.ts";
 import { prepareCapturedRoomBatch } from "./rules-planning-execution.ts";
 import type { CapturedRulesInput } from "./rules-planning-capture.ts";
@@ -27,12 +27,12 @@ export async function handleEnergyPlanningStep(request: Request, planningSecret:
     read();
     if (new TextEncoder().encode(raw).byteLength > MAX_PLANNING_BODY_BYTES) return json({error:"request_too_large"},413);
     const body = trace.run("request_parse", () => {
-      try { return JSON.parse(raw) as {protocol:number} & ({stage:"owned";owner:OwnedPlanningOwner;action:OwnedPlanningAction} | {stage:"prepare";input:CapturedRulesInput;room_progress?:RoomPreparationProgress} | {stage:"solve";input:PreparedRulesInput} | {stage:"assemble";input:SolvedRulesInput}); }
+      try { return JSON.parse(raw) as {protocol:number} & ({stage:"owned";owner:OwnedPlanningOwner;action:OwnedPlanningAction} | {stage:"prepare";input:CapturedRulesInput;room_progress?:RoomPreparationProgress} | {stage:"solve";input:PreparedRulesInput} | {stage:"continue";input:SolvedRulesInput} | {stage:"assemble";input:SolvedRulesInput}); }
       catch (error) { if (error instanceof SyntaxError) throw new PlanningInputError(error.message); throw error; }
     });
     if (!body || typeof body !== "object") throw new PlanningInputError("Planning request must be an object");
     if (body.protocol !== RULES_PLANNING_PROTOCOL) return json({error:"planning_protocol_mismatch"},409);
-    if (body.stage !== "owned" && body.stage !== "prepare" && body.stage !== "solve" && body.stage !== "assemble") {
+    if (body.stage !== "owned" && body.stage !== "prepare" && body.stage !== "solve" && body.stage !== "continue" && body.stage !== "assemble") {
       return json({error:"planning_stage_required"},400);
     }
     if (body.stage === "owned") {
@@ -45,7 +45,7 @@ export async function handleEnergyPlanningStep(request: Request, planningSecret:
       if (!captureDatabase) throw new PlanningError("Planning source worker is not configured", "planner_not_configured", 503, "retry");
       return json({stage:"owned", ...await advanceOwnedPlanningWorker(captureDatabase(), owner, action, trace)});
     }
-    const model = body.stage === "assemble" ? body.input?.input : body.input;
+    const model = body.stage === "assemble" || body.stage === "continue" ? body.input?.input : body.input;
     const slots = body.stage === "prepare" ? body.input?.snapshot?.slots
       : body.stage === "solve" ? body.input?.problem?.slots : body.input?.input?.problem?.slots;
     if (!model || typeof model.model_version !== "string" || !Array.isArray(slots)) {
@@ -73,6 +73,14 @@ export async function handleEnergyPlanningStep(request: Request, planningSecret:
     if (!Array.isArray(selection?.commands) || selection.commands.length !== slots.length
         || !Array.isArray(selection.quarters) || selection.quarters.length !== slots.length) {
       throw new PlanningInputError("Plan assembly requires the native selection for every captured slot");
+    }
+    if (body.stage === "continue") {
+      // One further search of the same frozen problem, in its own CPU budget.
+      // It returns the first selection unchanged when it finds nothing better.
+      const solved = trace.run("plan_search_continuation", () => continueRulesSearch(body.input, trace), {
+        model_version: model.model_version, slots: slots.length,
+      });
+      return trace.run("response_encode", () => json({stage:"continue",solved}));
     }
     const started = performance.now();
     const result = trace.run("plan_generation", () => assembleRulesPlan(body.input, trace), {

@@ -77,6 +77,16 @@ async function planSample(recovery = false): Promise<Sample> {
     assertEquals(response.status, 200, JSON.stringify(body));
     solved = body.solved;
   });
+  // A search that ran out of work continues once in its own request, which
+  // must fit the same budget as the first. Both fixtures reach that request.
+  assertEquals(solved.search?.first.termination, "grant_exhausted", "CPU gate must exercise the search continuation request");
+  const continuation = await measure(async () => {
+    const response = await call("continue", solved);
+    const body = await response.json();
+    assertEquals(response.status, 200, JSON.stringify(body));
+    assert(body.solved.search.continuation?.termination, "CPU gate must complete the continued search");
+    solved = body.solved;
+  });
   const assembly = await measure(async () => {
     const response = await call("assemble", solved);
     const body = await response.json();
@@ -85,7 +95,7 @@ async function planSample(recovery = false): Promise<Sample> {
     assertEquals(body.result.plan.plans.priority.slots.length, 288);
     if (recovery) assert(body.result.plan.planning_warnings?.some((w: {code:string}) => w.code === 'battery_commitment_rescheduled'));
   });
-  return search.cpu_ms >= assembly.cpu_ms ? search : assembly;
+  return [search, continuation, assembly].reduce((worst, sample) => sample.cpu_ms > worst.cpu_ms ? sample : worst);
 }
 
 /** Full cold learning handler: paginated JSON, all fits, selection and publication. */

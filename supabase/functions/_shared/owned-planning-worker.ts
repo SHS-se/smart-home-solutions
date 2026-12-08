@@ -2,7 +2,7 @@ import { OwnedPlanningArtifactError, ownedPlanningBase64, packOwnedPlanningValue
 import type { ModelDatabase } from "./device-model-store.ts";
 import { advanceConnectedPlanningCapture, CONNECTED_CAPTURE_IMPLEMENTATION } from "./connected-room-planning-capture.ts";
 import { prepareOwnedRulesProposals, applyCapturedConnectedForecast } from "./rules-planning-execution.ts";
-import { solveRulesPlan, assembleRulesPlan, type PreparedRulesInput, type SolvedRulesInput } from "./rules-planner.ts";
+import { solveRulesPlan, assembleRulesPlan, continueRulesSearch, searchContinuationDue, withoutSearchContinuation, type PreparedRulesInput, type SolvedRulesInput } from "./rules-planner.ts";
 import type { CapturedRulesInput } from "./rules-planning-capture.ts";
 import type { RoomPreparationProgress } from "./rules-room-services.ts";
 import { compileConnectedNodeBelief, type ConnectedRoomCatalog, type ConnectedRoomProposalNetwork } from "./rules-connected-room-services.ts";
@@ -36,6 +36,8 @@ interface Stage extends OwnedPlanningResponse {
   payload: string | null; context: string | null; header: string | null;
   replicas?: Array<{ replica: number; work: string }>;
 }
+/** A complete first selection waiting for its one further search in a later request. */
+interface SearchContinuation { search_continuation: { solved: SolvedRulesInput; claimed_fence: number } }
 interface Replica extends OwnedPlanningResponse {
   cursor: number; slice_fence?: number; identity: string; round: number;
   target_local_draws: number; header: string; work: string | null;
@@ -221,8 +223,26 @@ async function advanceOwnedPlanningAction(db: ModelDatabase, owner: OwnedPlannin
     return await checkpoint({ phase: "solve", forecast_counts: resolvedForecastCounts(saved.forecast, prepared.rooms.network_forecast), payload: await packOwnedPlanningValue(prepared) });
   }
   if (phase === "solve") {
-    const prepared = await unpackOwnedPlanningValue<PreparedRulesInput>(saved.payload!);
-    return await checkpoint({ phase: "assemble", payload: await packOwnedPlanningValue(solveRulesPlan(prepared, trace)) });
+    const payload = await unpackOwnedPlanningValue<PreparedRulesInput | SearchContinuation>(saved.payload!);
+    const assemble = async (solved: SolvedRulesInput) => await checkpoint({ phase: "assemble", payload: await packOwnedPlanningValue(solved) });
+    if ("search_continuation" in payload) {
+      const { solved, claimed_fence } = payload.search_continuation;
+      // Each claim of this stage advances the fence by one. A larger step means
+      // an earlier continuation request did not finish; it is not tried again.
+      if (saved.slice_fence !== claimed_fence + 1) {
+        return await assemble(withoutSearchContinuation(solved, "abandoned", "an earlier continuation request did not finish"));
+      }
+      return await assemble(continueRulesSearch(solved, trace));
+    }
+    const solved = solveRulesPlan(payload, trace);
+    if (!searchContinuationDue(solved)) return await assemble(solved);
+    try {
+      return await checkpoint({ phase: "solve", payload: await packOwnedPlanningValue(
+        { search_continuation: { solved, claimed_fence: saved.slice_fence } } satisfies SearchContinuation) });
+    } catch (error) {
+      // The first selection stands on its own; an unsaved continuation only loses the second search.
+      return await assemble(withoutSearchContinuation(solved, "failed", error instanceof Error ? error.message : String(error)));
+    }
   }
   const solved = await unpackOwnedPlanningValue<SolvedRulesInput>(saved.payload!);
   return await checkpoint({ phase: "ready", payload: await packOwnedPlanningValue(assembleRulesPlan(solved, trace)) });

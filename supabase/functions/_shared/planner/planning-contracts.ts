@@ -936,6 +936,24 @@ export interface OptimisationResult {
   plan: OptimisationPlan;
   battery_projection: BatteryProjection;
   heating_model_use?: { starts_at: string; rooms: Record<string, import("./heating-bands.ts").RoomHeatingModelUse> };
+  /** Why the household search stopped. Diagnostic; never part of the plan sent to the home. */
+  search?: PlanSearchSummary;
+}
+
+/** One native household search as it reported itself. */
+export interface PlanSearchRun {
+  termination: "grant_exhausted" | "bounded_complete";
+  work_used: number;
+  work_grant: number;
+  evaluations: number;
+  score_sek: number;
+}
+/** The first search and, when it ran out of work, what its one continuation did. */
+export interface PlanSearchSummary {
+  first: PlanSearchRun;
+  continuation: null
+    | (PlanSearchRun & { outcome: "adopted" | "kept_first" })
+    | { outcome: "failed" | "abandoned"; detail: string };
 }
 
 export interface EnergyPlanningInput {

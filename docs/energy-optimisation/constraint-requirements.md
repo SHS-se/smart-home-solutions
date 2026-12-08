@@ -486,3 +486,13 @@ placed where the whole run is best, and the ordinary rules apply from that run
 on. A run that cannot be placed in one piece puts the boiler back on its
 ordinary rules with the heat owed; nothing throws and the boiler is never left
 out of a plan.
+
+## Search continuation and charging runs — owner decisions, 8 December 2026
+
+Record and show why each household search
+stopped; let a search that ran out of work continue once in a second request,
+publishing the first selection whenever that continuation fails or finds
+nothing better; and raise the car's setting-change preference to 0.5 kr so it
+charges in fewer runs. None of these adds a validity constraint, a departure
+concept or cable gating, and none can fail a plan. See
+[search budget, continuation and charging runs](search-continuation-2026-12.md).

@@ -491,6 +491,15 @@ were rejected as model identities; explicit locally generated revisions identify
 exactly which coefficients were captured. The existing numerical model ownership
 is retained rather than replacing it with a generic device framework.
 
+### Search continuation (8 December 2026)
+
+`rules-planner.ts` owns the search record and the one continuation of a search
+that ran out of work (`continueRulesSearch`): same captured problem, same
+objective, one finalist, better score wins, first selection kept on any
+failure. The workers only decide which request runs it. Rust remains the sole
+search engine and its ABI is unchanged. See
+[search budget, continuation and charging runs](search-continuation-2026-12.md).
+
 ## Durable planning recovery
 
 Planning exchange 3 retains the captured input through recoverable worker,

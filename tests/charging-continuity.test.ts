@@ -4,6 +4,7 @@ import { createWasmPlanner } from "../supabase/functions/_shared/planner-wasm/co
 import type { NativeCommand, ReadyProblem } from "../supabase/functions/_shared/planner-wasm/ready-problem.ts";
 import { activeCurrentCompetition } from "./charging-continuity.fixture.ts";
 import { problem } from "./planner-wasm.fixture.ts";
+import { BATTERY_CHANGE_PREFERENCE_SEK, EV_CHANGE_PREFERENCE_SEK } from "../supabase/functions/_shared/planner-wasm/cost-policy.ts";
 
 const core = createWasmPlanner(await Deno.readFile(new URL("../supabase/functions/_shared/planner-wasm/solver.wasm", import.meta.url)));
 const starts = (values: boolean[]) => values.filter((on, i) => on && !values[i - 1]).length;
@@ -44,7 +45,7 @@ Deno.test("near-equal quarters group EV and battery charging without sacrificing
   const evChanges = evRequests.slice(1).filter((a, i) => a !== evRequests[i]).length;
   const batteryRequests = [0, ...after.commands.map(c => c.battery === "grid_charge" ? c.charge_limit_w : 0)];
   const batteryChanges = batteryRequests.slice(1).filter((w, i) => w !== batteryRequests[i]).length;
-  assertAlmostEquals(after.account.continuity_sek, .125 * (evChanges + batteryChanges), 1e-9);
+  assertAlmostEquals(after.account.continuity_sek, EV_CHANGE_PREFERENCE_SEK * evChanges + BATTERY_CHANGE_PREFERENCE_SEK * batteryChanges, 1e-9);
   // The approved setting-change preference can buy stability. Reprice the
   // same-energy no-preference schedule before checking the exact tradeoff.
   const repriced = core.project(p, before.commands).outcome;
@@ -61,7 +62,8 @@ Deno.test("requested setting changes are counted once across a reused accepted p
     battery: i >= 4 ? "grid_charge" : "idle", charge_limit_w: i >= 4 ? 500 + i * 10 : 0, discharge_limit_w: 0 }));
   const projected = core.project(p, commands).outcome;
   assert(projected.kind === "projected");
-  assertAlmostEquals(projected.quarters.reduce((sum, q) => sum + q.continuity, 0), 17 * .125, 1e-9);
+  // Five car setting changes (on, three steps, off) and twelve battery ones.
+  assertAlmostEquals(projected.quarters.reduce((sum, q) => sum + q.continuity, 0), 5 * EV_CHANGE_PREFERENCE_SEK + 12 * BATTERY_CHANGE_PREFERENCE_SEK, 1e-9);
   p.accepted = commands.slice(0, 4);
   p.locked_through_seconds = 3600;
   const result = selected(p);
@@ -77,7 +79,7 @@ Deno.test("a worthwhile price gap can still interrupt charging", () => {
   p.slots = p.slots.slice(0, 3).map((s, i) => ({ ...s, import_price: i === 1 ? 20 : 0 }));
   const result = selected(p);
   assertEquals(result.quarters.map(q => q.ev_w > 0), [true, false, true]);
-  assertEquals(result.account.continuity_sek, 3 * .125);
+  assertEquals(result.account.continuity_sek, 3 * EV_CHANGE_PREFERENCE_SEK);
 });
 
 Deno.test("active EV currents group into blocks instead of alternating with battery headroom", () => {
@@ -141,7 +143,7 @@ Deno.test("independent four-quarter transition ledger agrees with exact projecti
       const projected = core.project(p, commands).outcome;
       assert(projected.kind === "projected");
       assertEquals(projected.quarters.reduce((total, q) => total + q.continuity, 0),
-        (charges([0, ...amps]) + charges([0, ...grid])) / 8);
+        charges([0, ...amps]) * EV_CHANGE_PREFERENCE_SEK + charges([0, ...grid]) * BATTERY_CHANGE_PREFERENCE_SEK);
     }
   }
 });

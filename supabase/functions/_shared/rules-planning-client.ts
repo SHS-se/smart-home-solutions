@@ -3,7 +3,7 @@ import type { OwnedPlanningOwner, OwnedPlanningAction, OwnedPlanningResponse, Ow
 import type { RoomPreparationProgress } from "./rules-room-services.ts";
 import { PlanningError, type PlanningFailureDisposition } from "./planning-errors.ts";
 import type { OptimisationResult } from "./planner/planning-contracts.ts";
-import type { PreparedRulesInput, SolvedRulesInput } from "./rules-planner.ts";
+import { searchContinuationDue, withoutSearchContinuation, type PreparedRulesInput, type SolvedRulesInput } from "./rules-planner.ts";
 import type { CapturedRulesInput } from "./rules-planning-capture.ts";
 import { RULES_MODEL_VERSION, RULES_PLANNING_PROTOCOL } from "./rules-planner-identity.ts";
 import { describeThrown } from "./ha-api-contract.ts";
@@ -17,7 +17,7 @@ export class EnergyPlanningError extends PlanningError {
     super(message, code, status, disposition, retryAfterMs); this.name = "EnergyPlanningError";
   }
 }
-type Stage = "owned" | "prepare" | "solve" | "assemble";
+type Stage = "owned" | "prepare" | "solve" | "continue" | "assemble";
 type WorkerConnection = {url:string;planningSecret:string;requestId:string;deadline?:number};
 type WorkerResponse = Partial<OwnedPlanningResponse> & {
   protocol?: number; stage?: Stage; request_id?: string; error?: string; detail?: string;
@@ -26,6 +26,7 @@ type WorkerResponse = Partial<OwnedPlanningResponse> & {
 export type RemoteRulesProgress =
   | { stage: "prepare"; room_progress?: RoomPreparationProgress }
   | { stage: "solve"; prepared: PreparedRulesInput }
+  | { stage: "continue"; solved: SolvedRulesInput }
   | { stage: "assemble"; solved: SolvedRulesInput };
 
 /** Only convergence counts are resolved by preparation. Seed, model and source
@@ -163,7 +164,23 @@ export async function advanceRemoteRulesPlan(input: CapturedRulesInput,
       || solved.selection?.commands?.length !== prepared.problem.slots.length) {
       throw new EnergyPlanningError("Planning worker returned an invalid native selection", 502, "invalid_planning_response", "retry");
     }
-    return { progress: { stage: "assemble", solved } };
+    return { progress: { stage: searchContinuationDue(solved) ? "continue" : "assemble", solved } };
+  }
+  if (previous.stage === "continue") {
+    // The first selection is already complete. Whatever happens to this one
+    // further search, a failed, late or malformed reply keeps that selection.
+    const first = previous.solved;
+    try {
+      const { solved } = await call("continue", first);
+      if (solved?.input?.snapshot?.snapshot_id === first.input.snapshot.snapshot_id
+        && solved.input.model_version === first.input.model_version
+        && solved.selection?.commands?.length === first.input.problem.slots.length
+        && solved.selection.quarters?.length === first.input.problem.slots.length
+        && solved.search?.continuation) return { progress: { stage: "assemble", solved } };
+      return { progress: { stage: "assemble", solved: withoutSearchContinuation(first, "failed", "invalid continuation response") } };
+    } catch (error) {
+      return { progress: { stage: "assemble", solved: withoutSearchContinuation(first, "failed", error instanceof Error ? error.message : String(error)) } };
+    }
   }
   const solved = previous.solved;
   const { result } = await call("assemble", solved);

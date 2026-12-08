@@ -51,6 +51,19 @@ Fixed-plan activation retains its synchronous preflight through the same batch
 transport/parser, with its separate 120-second and 512-call bounds. Those are
 not household/manual job limits.
 
+## Search continuation (8 December 2026)
+
+A household search that ends `grant_exhausted` continues once: the worker
+checkpoints the complete first selection in the `solve` phase and the next
+request searches the same frozen problem again with a fresh grant and one
+finalist. The better-scoring selection goes to assembly. The durable stage
+machine gains only the `solve → solve` transition; the stateless stage path
+gains a `continue` stage. A failed, killed or lost continuation is never
+retried and never fails the job: the first selection is assembled. Every run
+stores why its search stopped in `summary.search`, and the planning log shows
+it. Design, evidence and bounds are in
+[search budget, continuation and charging runs](search-continuation-2026-12.md).
+
 ## Validation and limitations
 
 The final live test completed 282 worker calls and 22 auctions, published once,
