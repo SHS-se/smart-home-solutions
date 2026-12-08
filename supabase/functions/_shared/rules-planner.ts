@@ -39,6 +39,8 @@ import { batteryDemand, instructionFor, nativeBattery, profileFor } from "./plan
 import { allocatedBatteryCommand } from "./planner-wasm/battery-command.ts";
 import type { DeviceCommand } from "./planner/device-commands.ts";
 import { planningStage, type PlanningTrace } from "./planning-trace.ts";
+import { continuationAdopted, continuationProblem, searchContinuationDue, withoutSearchContinuation } from "./planner-wasm/search-continuation.ts";
+export { searchContinuationDue, withoutSearchContinuation } from "./planner-wasm/search-continuation.ts";
 import { assertHeldCommands, applyNativeHolds, commandOwner, compileCommitments, ownerLabel, unavailableOwner, evCurrentCeiling, recoverRetainedBattery, resizeRetainedCharge, type RetainedCommandSlot } from "./rules-commitments.ts";
 import { parseExecutionChanges, validateExecutionAvailability } from "./execution-replan.ts";
 import type { ExecutionReplan } from "./execution-replan.ts";
@@ -645,31 +647,16 @@ const searchRun = (selection: SolvedRulesInput["selection"], problem: ReadyProbl
 const searched = (input: PreparedRulesInput, selection: SolvedRulesInput["selection"]): SolvedRulesInput =>
   ({ input, selection, search: { first: searchRun(selection, input.problem), continuation: null } });
 
-/** The second search differs from the first in this alone: one constructed
- * finalist, so the whole remaining grant goes to one climb. */
-const CONTINUATION_FINALISTS = 1;
-
-/** A search that ran out of work gets exactly one continuation. */
-export function searchContinuationDue(solved: SolvedRulesInput): boolean {
-  return solved.search?.continuation === null && solved.search.first.termination === "grant_exhausted" &&
-    solved.input?.problem?.recipe?.finalists !== CONTINUATION_FINALISTS;
-}
-
-/** Keep the first selection and say why its continuation did not run to an end. */
-export function withoutSearchContinuation(solved: SolvedRulesInput, outcome: "failed" | "abandoned", detail: string): SolvedRulesInput {
-  return solved.search ? { ...solved, search: { first: solved.search.first, continuation: { outcome, detail: detail.slice(0, 300) } } } : solved;
-}
-
 /** Search the same frozen problem once more and keep the better-scoring plan.
  * Deterministic. It never throws and never returns a worse selection: every
  * failure keeps the first one, so a continuation cannot fail a plan. */
 export function continueRulesSearch(solved: SolvedRulesInput, trace?: PlanningTrace): SolvedRulesInput {
   if (!searchContinuationDue(solved)) return solved;
   try {
-    const problem: ReadyProblem = { ...solved.input.problem, recipe: { ...solved.input.problem.recipe, finalists: CONTINUATION_FINALISTS } };
+    const problem = continuationProblem(solved.input.problem);
     const outcome = planningStage(trace, "solve_continuation", () => nativePlanner(trace).solve(problem, trace)).outcome;
     if (outcome.kind === "failed") return withoutSearchContinuation(solved, "failed", outcome.issue);
-    const adopted = outcome.selection.account.score_sek - solved.selection.account.score_sek > solved.selection.minimum_gain_sek;
+    const adopted = continuationAdopted(solved.selection.account.score_sek, solved.selection.minimum_gain_sek, outcome.selection.account.score_sek);
     return { input: solved.input, selection: adopted ? outcome.selection : solved.selection,
       search: { first: solved.search!.first, continuation: { ...searchRun(outcome.selection, problem), outcome: adopted ? "adopted" : "kept_first" } } };
   } catch (error) {

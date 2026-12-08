@@ -3,7 +3,8 @@ import type { OwnedPlanningOwner, OwnedPlanningAction, OwnedPlanningResponse, Ow
 import type { RoomPreparationProgress } from "./rules-room-services.ts";
 import { PlanningError, type PlanningFailureDisposition } from "./planning-errors.ts";
 import type { OptimisationResult } from "./planner/planning-contracts.ts";
-import { searchContinuationDue, withoutSearchContinuation, type PreparedRulesInput, type SolvedRulesInput } from "./rules-planner.ts";
+import type { PreparedRulesInput, SolvedRulesInput } from "./rules-planner.ts";
+import { searchContinuationDue, withoutSearchContinuation } from "./planner-wasm/search-continuation.ts";
 import type { CapturedRulesInput } from "./rules-planning-capture.ts";
 import { RULES_MODEL_VERSION, RULES_PLANNING_PROTOCOL } from "./rules-planner-identity.ts";
 import { describeThrown } from "./ha-api-contract.ts";

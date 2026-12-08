@@ -10,6 +10,8 @@ import recipe from "../planner-core/recipe.json" with { type: "json" };
 import { createHash } from "node:crypto";
 import { sourceDigest } from "../scripts/build-planner-wasm.ts";
 import { createWasmPlanner } from "../supabase/functions/_shared/planner-wasm/core.ts";
+import type { SolveOutcome } from "../supabase/functions/_shared/planner-wasm/core.ts";
+import { continuationAdopted, continuationOffered, continuationProblem } from "../supabase/functions/_shared/planner-wasm/search-continuation.ts";
 import { problemEndCredit } from "../supabase/functions/_shared/planner-wasm/end-credit.ts";
 import {
   type ReadyProblem,
@@ -36,6 +38,10 @@ import type {
 } from "../src/lib/planner-bench/types.ts";
 
 export const READY_PRODUCER_VERSION = "bench-ready-v14";
+
+type Selection = Extract<SolveOutcome, { kind: "selected" }>["selection"];
+/** What a continuation request needs from the first one: the score to beat. */
+export interface SearchContinuationOffer { first_score_sek: number; minimum_gain_sek: number }
 
 /**
  * The water heater as production plans it, around the kernel rather than in
@@ -212,10 +218,72 @@ export async function loadWasmCandidate(root: string) {
   const identity = createHash("sha256").update(
     JSON.stringify({ manifest, producer: READY_PRODUCER_VERSION }),
   ).digest("hex");
+  /** One native selection as the bench records it: water completed as production does after the household solve. */
+  const published = (problem: ReadyProblem, water: HotWaterContext | null, selection: Selection): PlanRecord => {
+    let s = selection;
+    // Production selects binary daily opportunities after the household solve.
+    let hotWater: HotWaterCommand[] | undefined;
+    let refinedWaterW: number[] = [];
+    if (water) {
+      const prepared = {
+        snapshot: { slots: water.starts.map((start) => ({ start })), timezone: water.timezone },
+        problem, locked_slots: [], fixed_slots: {}, base_w: water.input.other_house_w, passive_w: {},
+        boiler_services: water.input.services,
+        boiler_w: water.starts.map(() => 0), boiler_rated_w: water.starts.map(() => 0), boiler_permitted: water.starts.map(() => false),
+        boiler_battery_allowed: water.starts.map(() => false), boiler_permission_starts: [], boiler_shortfall_minutes: {},
+      } as unknown as PreparedRulesInput;
+      const refined = completeRulesCandidates(core, prepared, s);
+      s = refined.selection;
+      const w = refined.input;
+      refinedWaterW = [...w.boiler_w];
+      hotWater = water.starts.map((_start, i): HotWaterCommand => ({ kind: w.boiler_permitted[i] ? "permit" : "inhibit" }));
+    }
+    return {
+        status: "planned",
+        generation: "ready-wasm-v10",
+        decisions: {
+          pool_w: s.quarters.map((q) => q.pool_command_w),
+          ev_w: s.commands.map((c) =>
+            problem.charger
+              ? c.ev_amps * problem.charger.voltage_v *
+                problem.charger.phase_count
+              : 0
+          ),
+          ...(problem.slots.some(slot => slot.ev_usage_kw !== undefined)
+            ? { ev_usage_forecast_kwh: problem.slots.map(slot => (slot.ev_usage_kw ?? 0) * slot.hours) } : {}),
+          battery_charge_w: s.quarters.map((q) => q.charge_w),
+          battery_discharge_w: s.quarters.map((q) => q.discharge_w),
+          battery_follow: s.commands.map((c, i) => ({
+            follows: [
+              "self_consumption",
+              "solar_charge",
+              "supply_house",
+              "hold",
+            ].includes(
+              c.battery,
+            ),
+            charge_limit_w: c.charge_limit_w,
+            discharge_limit_w: ["hold", "solar_charge"].includes(c.battery)
+              ? 0
+              : c.discharge_limit_w,
+            planned: [s.quarters[i].charge_w, s.quarters[i].discharge_w],
+          })),
+          ...(hotWater && water ? { hot_water: hotWater, hot_water_expected_w: refinedWaterW } : {}),
+        },
+        beliefs: {
+          import_sek_per_kwh: problem.slots.map((s) => s.import_price),
+          grid_cost_sek: s.account.cash_sek,
+        },
+        curves: [],
+        valuation: { scale: 1, pool: "none", ev: "none", battery: "none" },
+    };
+  };
   return {
     version: `wasm-v10:${identity}`,
     cold_compile_ms,
     artifact_bytes: bytes.length,
+    /** The first search, exactly one native solve. When it ran out of work the
+     * result offers its one continuation, as production's solve request does. */
     plan(
       problem: ReadyProblem,
       water: HotWaterContext | null = null,
@@ -224,6 +292,7 @@ export async function loadWasmCandidate(root: string) {
       elapsed_ms: number;
       outcome: ReturnType<typeof core.solve>["outcome"];
       wasm_memory_bytes: number;
+      continuation: SearchContinuationOffer | null;
     } {
       if (
         problem.work_grant !== recipe.work_grant ||
@@ -236,69 +305,35 @@ export async function loadWasmCandidate(root: string) {
       const start = performance.now();
       const { outcome, wasm_memory_bytes } = core.solve(problem);
       if (outcome.kind === "failed") throw new Error(outcome.issue);
-      let s = outcome.selection;
-      // Production selects binary daily opportunities after the household solve.
-      let hotWater: HotWaterCommand[] | undefined;
-      let refinedWaterW: number[] = [];
-      if (water) {
-        const prepared = {
-          snapshot: { slots: water.starts.map((start) => ({ start })), timezone: water.timezone },
-          problem, locked_slots: [], fixed_slots: {}, base_w: water.input.other_house_w, passive_w: {},
-          boiler_services: water.input.services,
-          boiler_w: water.starts.map(() => 0), boiler_rated_w: water.starts.map(() => 0), boiler_permitted: water.starts.map(() => false),
-          boiler_battery_allowed: water.starts.map(() => false), boiler_permission_starts: [], boiler_shortfall_minutes: {},
-        } as unknown as PreparedRulesInput;
-        const refined = completeRulesCandidates(core, prepared, s);
-        s = refined.selection;
-        const w = refined.input;
-        refinedWaterW = [...w.boiler_w];
-        hotWater = water.starts.map((_start, i): HotWaterCommand => ({ kind: w.boiler_permitted[i] ? "permit" : "inhibit" }));
-      }
-      const elapsed_ms = performance.now() - start;
+      const s = outcome.selection;
+      const record = published(problem, water, s);
       return {
-        elapsed_ms,
+        elapsed_ms: performance.now() - start,
         outcome,
         wasm_memory_bytes,
-        record: {
-          status: "planned",
-          generation: "ready-wasm-v10",
-          decisions: {
-            pool_w: s.quarters.map((q) => q.pool_command_w),
-            ev_w: s.commands.map((c) =>
-              problem.charger
-                ? c.ev_amps * problem.charger.voltage_v *
-                  problem.charger.phase_count
-                : 0
-            ),
-            ...(problem.slots.some(slot => slot.ev_usage_kw !== undefined)
-              ? { ev_usage_forecast_kwh: problem.slots.map(slot => (slot.ev_usage_kw ?? 0) * slot.hours) } : {}),
-            battery_charge_w: s.quarters.map((q) => q.charge_w),
-            battery_discharge_w: s.quarters.map((q) => q.discharge_w),
-            battery_follow: s.commands.map((c, i) => ({
-              follows: [
-                "self_consumption",
-                "solar_charge",
-                "supply_house",
-                "hold",
-              ].includes(
-                c.battery,
-              ),
-              charge_limit_w: c.charge_limit_w,
-              discharge_limit_w: ["hold", "solar_charge"].includes(c.battery)
-                ? 0
-                : c.discharge_limit_w,
-              planned: [s.quarters[i].charge_w, s.quarters[i].discharge_w],
-            })),
-            ...(hotWater && water ? { hot_water: hotWater, hot_water_expected_w: refinedWaterW } : {}),
-          },
-          beliefs: {
-            import_sek_per_kwh: problem.slots.map((s) => s.import_price),
-            grid_cost_sek: s.account.cash_sek,
-          },
-          curves: [],
-          valuation: { scale: 1, pool: "none", ev: "none", battery: "none" },
-        },
+        record,
+        continuation: continuationOffered(s.termination, problem)
+          ? { first_score_sek: s.account.score_sek, minimum_gain_sek: s.minimum_gain_sek } : null,
       };
+    },
+    /** Production's one continuation of a cut-off search: the same problem,
+     * one finalist, a fresh grant. Null keeps the first record, which is also
+     * what any failure of the continuation does. */
+    continuePlan(
+      problem: ReadyProblem,
+      water: HotWaterContext | null,
+      offer: SearchContinuationOffer,
+    ): { record: PlanRecord | null; elapsed_ms: number } {
+      const start = performance.now();
+      let record: PlanRecord | null = null;
+      try {
+        const { outcome } = core.solve(continuationProblem(problem));
+        if (outcome.kind === "selected" &&
+          continuationAdopted(offer.first_score_sek, offer.minimum_gain_sek, outcome.selection.account.score_sek)) {
+          record = published(problem, water, outcome.selection);
+        }
+      } catch { record = null; }
+      return { record, elapsed_ms: performance.now() - start };
     },
   };
 }

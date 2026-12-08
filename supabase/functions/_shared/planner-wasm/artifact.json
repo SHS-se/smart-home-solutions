@@ -1,7 +1,7 @@
 {
   "abi": 18,
   "wasm_sha256": "58dae0a3ecf5bedb60a43b16aa2b3ff4b8043cb4ad0d942ec4aa7fa7b1a992fd",
-  "source_sha256": "6041dfa13ecd2174568420ec0fe9c6d13103a0a631c52742caa843f13370aba3",
+  "source_sha256": "ccc89fa2d4d2d20d5792db8f5ead18c0553f7412083355aaed0c6d7be3f4c5a1",
   "rust": "1.99.0",
   "target": "wasm32-unknown-unknown",
   "profile": "release",
@@ -79,6 +79,7 @@
     "supabase/functions/_shared/planner-wasm/ready-schema.ts",
     "supabase/functions/_shared/planner-wasm/rule-policy.ts",
     "supabase/functions/_shared/planner-wasm/runtime.ts",
+    "supabase/functions/_shared/planner-wasm/search-continuation.ts",
     "supabase/functions/_shared/planner/battery-conversion.ts",
     "supabase/functions/_shared/planner/battery-instruction.ts",
     "supabase/functions/_shared/planner/battery-plan-execution.ts",

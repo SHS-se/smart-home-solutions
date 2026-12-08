@@ -17,6 +17,9 @@ const cases = [
   { name: "native thermostats", stage: "prepare", input: captureRulesPlanningInput(cpuVaryingRoomPlanningSource(), null, resolveRulePolicy()) },
   { name: "room relay targets", stage: "prepare", input: captureRulesPlanningInput(cpuVaryingRoomTargetPlanningSource(), null, resolveRulePolicy()) },
   { name: "household solve", stage: "solve", input: prepared },
+  // This synthetic household's first search runs out of work, so its one
+  // continuation is a real second solve in its own hosted request.
+  { name: "search continuation", stage: "continue", input: solveRulesPlan(prepared) },
   { name: "plan assembly", stage: "assemble", input: solveRulesPlan(prepared) },
 ] as const;
 for (const { name, stage, input } of cases) {
@@ -44,7 +47,7 @@ for (const { name, stage, input } of cases) {
       assertEquals(result.build.source_sha256, artifact.source_sha256);
       assertEquals(result.stage, stage);
       assertEquals(result.slots, 288);
-      assertEquals(result.model_version, stage === "assemble" ? input.input.model_version : input.model_version);
+      assertEquals(result.model_version, stage === "assemble" || stage === "continue" ? input.input.model_version : input.model_version);
       assertEquals(result.next_room, body.room_progress?.next_room ?? null);
       assertEquals(result.result_sha256, expected, "Hosted complete handler must match local output exactly");
       console.log(JSON.stringify({ repeat, name, stage, next_room: result.next_room, project: PROBE_PROJECT,

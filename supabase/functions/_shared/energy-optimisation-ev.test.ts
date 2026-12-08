@@ -9,7 +9,9 @@ Deno.test("EV charging has no planner minimum runtime", () => {
     ...slot,
     import_price_sek_per_kwh: slot.import_price_sek_per_kwh === null
       ? null
-      : index === 3 ? 0.5 : (index % 2 === 0 ? 1.1 : 2.3),
+      // One quarter pays to be used. An extra charging run costs 1 kr of preference
+      // (two setting changes), so a top-up this small needs more than a cheap quarter.
+      : index === 3 ? -0.5 : (index % 2 === 0 ? 1.1 : 2.3),
   }));
   const evService = routedEvService(base);
   const snapshot = horizon({

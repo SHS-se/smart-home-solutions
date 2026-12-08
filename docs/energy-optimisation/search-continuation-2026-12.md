@@ -129,9 +129,30 @@ than today's.
 The only case where a hosted plan and its local replay can differ is an
 `abandoned` or `failed` continuation; the run summary says so.
 
-The planner bench solves each case in one request with its own adapter
-(`bench/wasm-planner.ts`) and does not run the continuation. Its scores show the
-first search only.
+### The planner bench runs the same continuation
+
+Owner decision, 8 December 2026: bench scores must be those of the plans a
+version publishes. The decision to continue, the continuation's recipe and the
+adoption margin live in one module,
+`planner-wasm/search-continuation.ts`, used by production and by the bench's
+planner entry point (`bench/wasm-planner.ts`).
+
+- A version's bench worker runs one native search per request, as production
+  does. When the first search ran out of work its response carries an offer
+  (the score to beat and the margin); the Edge runner sends that offer back to
+  the same pinned worker in a second request, which searches again and returns
+  the better plan or nothing. Each request is one solve and its hot-water
+  completion, the size a bench request already was.
+- The in-process reference (`bench/run.ts`) runs both searches in one process
+  and publishes the same record; a test holds the two paths equal.
+- A second request that fails fails the bench task, which is retried. Unlike
+  production the bench does not fall back to the first plan, because a score
+  must not depend on a transport error.
+- Versions from before the continuation never offer one and are planned in
+  one request exactly as before. The case, household, adapter inputs, referee
+  and scoring are untouched, so the planner version is still the only variable.
+  Commit `8d82fc8`, the first with the continuation in production, was packaged
+  for the bench before this and shows its first search only.
 
 ## 3. Fewer charging runs for the car
 
@@ -191,14 +212,28 @@ runs the continuation request for both of its plan fixtures, whose first
 searches run out of work, and takes the worst of the three requests against the
 unchanged 1,500 ms budget.
 
-## Not verified where this was written
+## Verification
 
-The change was prepared in a sandbox that could not download the test
-dependencies or a browser, and had no Wasm toolchain. `deno task test`,
-`deno task test:planner-contracts`, `deno task test:planner-handler-cpu` and
-`npm run test:e2e:local` were therefore not run there, and the work was pushed
-to the branch `planner-search-continuation` rather than `dev`. The Rust
-sources and `solver.wasm` are unchanged; `artifact.json` carries the new source
-digest. Run the four commands above, and `deno task build:planner-wasm` to
-confirm the artifact, before the branch goes to `dev`. Tests that pin plans
-made at 0.125 kr may need their expectations reviewed against decision 3.
+CI on `dev` ran the unit suites, the accepted planner contracts, the handler
+CPU gate, the Rust and Wasm reproducibility checks and the browser suites.
+The first push failed four unit tests, all repaired without touching an
+accepted contract:
+
+- Two boundary tests and the deploy classifier: the transport modules had
+  begun importing `rules-planner.ts` for the two continuation helpers, which
+  pulled the search kernel into ingest. The helpers moved to the kernel-free
+  `planner-wasm/search-continuation.ts`.
+- "EV charging has no planner minimum runtime": its car sat 2 % under its
+  limit and no longer charged at all. See the consequence below. The test now
+  makes its one cheap quarter pay to be used, and still requires that a run
+  shorter than an hour is planned.
+
+### A consequence of 0.5 kr: small top-ups wait
+
+An extra charging run costs 1 kr of preference, so a top-up whose worth (the
+value of the energy in the car less what it costs to buy) is under 1 kr is not
+planned. A car a kilowatt-hour or two under its charge limit stays there until
+the gap is worth a run, or until a quarter is cheap enough. A car below its
+readiness floor still charges, because the readiness rule outweighs the
+preference. This is the same effect that leaves slightly less in the car at the
+end of the recorded case.

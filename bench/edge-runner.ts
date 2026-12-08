@@ -6,7 +6,7 @@ import { isStale, plannerRuleInputsCurrent, runScore } from "../src/lib/planner-
 import { REFEREE_VERSION } from "../src/lib/planner-bench/referee.ts";
 import { STATS_VERSION } from "../src/lib/planner-bench/stats.ts";
 import { BENCH_TOKEN_HEADER, BENCH_URL, type VersionIdentity } from "./edge-version.ts";
-import { benchInputHash, planningCase } from "./execution.ts";
+import { benchInputHash, planningCase, type BenchContinuation } from "./execution.ts";
 import { DbStore, type EvaluatedResult, type ResultKey } from "./store.ts";
 import { historySource, preparation, prepareCase, type CasePreparation } from "./prepare.ts";
 import { refreshTargets, requiredLanes } from "./scope.ts";
@@ -179,13 +179,28 @@ export class EdgeBench {
   async solve(artifact: BenchArtifact, basis: CaseBasis, lane: LaneId, rules: CriteriaOverrides) {
     const c = planningCase(loadCase(basis.dataset, basis.recorded));
     const input_hash = await benchInputHash(c, artifact.generation, lane, rules);
-    const solved = await this.worker<VersionIdentity & { input_hash: string; record: PlanRecord; cpu_ms: number }>(
-      artifact.worker, { dataset: basis.dataset, recorded: c.recorded, rules, lane });
-    if (solved.sha !== artifact.sha || solved.planner_version !== artifact.planner_version ||
-      solved.generation !== artifact.generation || solved.input_hash !== input_hash) {
-      throw new Error("Pinned worker returned a different executable or case input");
+    type Solved = VersionIdentity & { input_hash: string; cpu_ms: number };
+    const pinned = <T extends Solved>(reply: T): T => {
+      if (reply.sha !== artifact.sha || reply.planner_version !== artifact.planner_version ||
+        reply.generation !== artifact.generation || reply.input_hash !== input_hash) {
+        throw new Error("Pinned worker returned a different executable or case input");
+      }
+      return reply;
+    };
+    const request = { dataset: basis.dataset, recorded: c.recorded, rules, lane };
+    const solved = pinned(await this.worker<Solved & { record: PlanRecord; continuation?: BenchContinuation }>(artifact.worker, request));
+    let { record, cpu_ms } = solved;
+    if (solved.continuation) {
+      // The version's first search ran out of work. Production gives it one
+      // further search in a second request and publishes the better plan; so
+      // does the bench. A second request that fails here fails the task, which
+      // is retried: a score must not depend on a transport error.
+      const next = pinned(await this.worker<Solved & { record: PlanRecord | null }>(artifact.worker,
+        { ...request, continuation: solved.continuation }));
+      record = next.record ?? record;
+      cpu_ms += next.cpu_ms;
     }
-    return { record: solved.record, cpu_ms: solved.cpu_ms, input_hash, ...await this.score(basis, solved.record, lane, rules) };
+    return { record, cpu_ms, input_hash, ...await this.score(basis, record, lane, rules) };
   }
 
   private score(basis: CaseBasis, record: PlanRecord, lane: LaneId, rules: CriteriaOverrides) {

@@ -496,7 +496,9 @@ is retained rather than replacing it with a generic device framework.
 `rules-planner.ts` owns the search record and the one continuation of a search
 that ran out of work (`continueRulesSearch`): same captured problem, same
 objective, one finalist, better score wins, first selection kept on any
-failure. The workers only decide which request runs it. Rust remains the sole
+failure. Whether a search continues, with which recipe and for what margin is
+decided in `planner-wasm/search-continuation.ts`, which loads no kernel and is
+shared with the planner bench. The workers only decide which request runs it. Rust remains the sole
 search engine and its ABI is unchanged. See
 [search budget, continuation and charging runs](search-continuation-2026-12.md).
 

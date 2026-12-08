@@ -67,6 +67,14 @@ binary, its source manifest and the explicit engine selection. Missing, stale or
 unsupported configured artifacts fail the run. Historical commits without this
 selection retain their original TypeScript entry point and version.
 
+A version whose household search runs out of work continues it once in
+production, in a second request, and publishes the better plan. The bench does
+the same for every version that has this continuation: its worker's first
+response offers the continuation, the runner sends the offer back to the same
+pinned worker, and the result is scored once. Earlier versions are planned in
+one request as before. See
+[search budget, continuation and charging runs](../energy-optimisation/search-continuation-2026-12.md#the-planner-bench-runs-the-same-continuation).
+
 The rule planner receives the bench's saved rules when it builds each plan.
 Changing rules and running the bench regenerates these plans because the rules
 are part of their input identity. **Recompute scores** still only rescores stored
