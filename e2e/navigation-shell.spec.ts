@@ -1251,8 +1251,13 @@ test.describe('customer navigation shell', () => {
     await mockSupabase(context, 'customer');
   });
 
+  /** The customer's subscription is active from here on; without it Energy optimisation is not shown. */
+  const subscribe = (context: BrowserContext) => context.route('**/functions/v1/check-subscription*', route =>
+    route.fulfill({ json: { subscribed: true, subscription_end: null } }));
+
   test('opens an owned home link and shows when a home is unavailable', async ({ page, context }) => {
     await mockComfortLink(context);
+    await subscribe(context);
     await login(page);
     await page.goto(COMFORT_LINK);
     await expect(page.getByRole('region', { name: 'Valt rum' }).getByRole('heading', { name: 'Studio' })).toBeVisible();
@@ -1288,7 +1293,8 @@ test.describe('customer navigation shell', () => {
     await page.screenshot({ path: 'test-results/nav-customer-portal.png', fullPage: false });
   });
 
-  test('customers have no energy history page: its links lead to Energy optimisation', async ({ page }) => {
+  test('customers have no energy history page: its links lead to Energy optimisation', async ({ page, context }) => {
+    await subscribe(context);
     await login(page);
     await expect(page.locator('[data-sidebar="sidebar"]').getByRole('link', { name: 'Energihistorik' })).toHaveCount(0);
     await page.goto('/portal/energy-history');
@@ -1300,9 +1306,20 @@ test.describe('customer navigation shell', () => {
     const sections = page.getByTestId('energy-setup-sections');
     await expect(sections.getByRole('button', { name: 'Fakturor och data' })).toHaveAttribute('aria-current', 'page');
     await expect(sections.getByRole('link', { name: /energihistoriken/ })).toHaveCount(0);
-    // Uploading is part of the subscription, as it was on the old page.
-    await expect(page.getByText('Aktiv prenumeration krävs')).toBeVisible();
-    await expect(page.getByTestId('energy-data-upload')).toHaveCount(0);
+  });
+
+  test('without an active subscription a customer is not shown Energy optimisation (owner, 13 December 2026)', async ({ page }) => {
+    await login(page);
+    // The link stays in the menu; the page says what is needed instead of showing a plan that is not running.
+    await page.goto('/portal/energy-modeling?tab=plan');
+    await expect(page.getByRole('heading', { name: 'Energioptimering', level: 1 })).toBeVisible();
+    await expect(page.getByText('Prenumeration krävs')).toBeVisible();
+    await expect(page.getByText(/Energioptimering kräver en aktiv prenumeration/)).toBeVisible();
+    await expect(page.getByRole('link', { name: 'Visa fakturering' })).toHaveAttribute('href', '/portal/billing');
+    await expect(page.getByRole('tab')).toHaveCount(0);
+    await page.goto('/portal/energy-history?tab=data');
+    await expect(page.getByTestId('energy-setup-sections')).toHaveCount(0);
+    await expect(page.getByText('Prenumeration krävs')).toBeVisible();
   });
 
   test('user menu only contains account-level actions', async ({ page }) => {

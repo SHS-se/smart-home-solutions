@@ -14,6 +14,8 @@ import HomeTimeZoneProvider from '@/components/portal/energy/HomeTimeZoneContext
 import SetupRecords from '@/components/portal/energy/SetupRecords';
 import PlanningLog from '@/components/portal/energy/PlanningLog';
 import { Button } from '@/components/ui/button';
+import { useSubscription } from '@/hooks/use-subscription';
+import SubscriptionRequiredAlert from '@/components/portal/SubscriptionRequiredAlert';
 
 interface EnergyModelingProps {
   customerId?: string;
@@ -54,9 +56,38 @@ function isSetupSection(value: string | null): value is SetupSection {
  * classification has its own workspace because it changes how future plans are
  * built.
  */
+/**
+ * For staff looking at a customer's page: whether the customer's subscription lets their home's uploads in.
+ * Read from the same columns the upload is checked against; nothing is shown while it is active.
+ */
+const CustomerSubscriptionNote: React.FC<{ customerId: string }> = ({ customerId }) => {
+  const { t } = useLanguage();
+  const { data } = useQuery({
+    queryKey: ['energy-customer-subscription', customerId],
+    queryFn: async () => {
+      const { data, error } = await supabase.from('customers')
+        .select('subscription_active, subscription_expires_at').eq('id', customerId).maybeSingle();
+      if (error) throw error;
+      return data;
+    },
+  });
+  if (!data) return null;
+  const active = data.subscription_active && (!data.subscription_expires_at || Date.parse(data.subscription_expires_at) > Date.now());
+  if (active) return null;
+  return (
+    <p role="status" className="text-sm text-destructive" data-testid="energy-customer-subscription-inactive">
+      {t('Kundens prenumeration är inte aktiv: hemmets data från Home Assistant tas inte emot och inga nya planer görs.',
+        "The customer's subscription is not active: the home's data from Home Assistant is not accepted and no new plans are made.")}
+    </p>
+  );
+};
+
 const EnergyModeling: React.FC<EnergyModelingProps> = ({ customerId: propCustomerId, isStaffView = false }) => {
   const { isStaff, customerData } = useAuth();
   const { t } = useLanguage();
+  // The same entitlement the Home Assistant upload is accepted on (ha-device-auth.ts): without it the
+  // home's uploads are refused, so no plan is made and the page would show a plan that is not running.
+  const { isSubscribed, loading: subscriptionLoading, error: subscriptionError } = useSubscription();
 
   const resolvedCustomerId = propCustomerId || customerData?.id || '';
   const showStaffGlobal = isStaff && !propCustomerId;
@@ -119,6 +150,32 @@ const EnergyModeling: React.FC<EnergyModelingProps> = ({ customerId: propCustome
   }, [resolvedCustomerId, showStaffGlobal, hasHomeLink]);
 
   const title = t('Energioptimering', 'Energy Optimisation');
+  const header = (
+    <div className="flex items-center gap-3">
+      <div className="p-2 rounded-lg bg-primary/10">
+        <Zap className="w-6 h-6 text-primary" />
+      </div>
+      <h1 className="text-3xl font-medium">{title}</h1>
+    </div>
+  );
+  // A customer's own page needs an active subscription (owner, 13 December 2026). Staff keep access to
+  // every customer's page, with the customer's state beside the home selector. A failed check does not
+  // lock a customer out: the upload's own check still decides what is planned.
+  if (!isStaff && !isStaffView && !subscriptionError && (subscriptionLoading || !isSubscribed)) {
+    return (
+      <div className="space-y-6">
+        {header}
+        {subscriptionLoading ? (
+          <p role="status" className="text-muted-foreground">{t('Kontrollerar prenumerationen…', 'Checking the subscription…')}</p>
+        ) : (
+          <SubscriptionRequiredAlert message={t(
+            'Energioptimering kräver en aktiv prenumeration. Utan den tas hemmets data från Home Assistant inte emot och inga nya planer görs.',
+            'Energy optimisation needs an active subscription. Without one, the home\'s data from Home Assistant is not accepted and no new plans are made.',
+          )} />
+        )}
+      </div>
+    );
+  }
   if (hasHomeLink && showStaffGlobal && linkedHome && !linkedHomeError) {
     return <Navigate replace to={{
       pathname: `/portal/customers/${linkedHome.customer_id}/energy-modeling`,
@@ -168,6 +225,8 @@ const EnergyModeling: React.FC<EnergyModelingProps> = ({ customerId: propCustome
         </div>
         <h1 className="text-3xl font-medium">{title}</h1>
       </div>
+
+      {isStaffView && resolvedCustomerId && <CustomerSubscriptionNote customerId={resolvedCustomerId} />}
 
       {resolvedCustomerId && (
         <HomeSelector

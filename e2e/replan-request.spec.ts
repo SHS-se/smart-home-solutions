@@ -143,6 +143,11 @@ async function mockBackend(context: BrowserContext, replan: MockPlanState, plan 
   });
 
   await context.route('**/functions/v1/**', async route => {
+    // The customer has an active subscription: without one the page is not shown (EnergyModeling.tsx).
+    if (route.request().url().includes('check-subscription')) {
+      await route.fulfill({ json: { subscribed: true, subscription_end: null } });
+      return;
+    }
     if (!route.request().url().includes('energy-optimisation-replan')) {
       await route.fulfill({ json: {} });
       return;

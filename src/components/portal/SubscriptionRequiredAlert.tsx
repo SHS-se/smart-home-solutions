@@ -7,9 +7,11 @@ import { useLanguage } from '@/contexts/LanguageContext';
 
 interface SubscriptionRequiredAlertProps {
   className?: string;
+  /** What the subscription is needed for; support tickets when not given. */
+  message?: string;
 }
 
-export const SubscriptionRequiredAlert: React.FC<SubscriptionRequiredAlertProps> = ({ className }) => {
+export const SubscriptionRequiredAlert: React.FC<SubscriptionRequiredAlertProps> = ({ className, message }) => {
   const { t } = useLanguage();
 
   return (
@@ -18,7 +20,7 @@ export const SubscriptionRequiredAlert: React.FC<SubscriptionRequiredAlertProps>
       <AlertTitle>{t('Prenumeration krävs', 'Subscription required')}</AlertTitle>
       <AlertDescription className="space-y-3">
         <p>
-          {t(
+          {message ?? t(
             'Du behöver en aktiv prenumeration för att skapa eller uppdatera supportärenden.',
             'You need an active subscription to create or update support tickets.'
           )}
