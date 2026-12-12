@@ -12,6 +12,7 @@ import { roomHeatingDirectionKnown } from "../planner/models/room/observation.ts
 import { emptyHourlySeries, hourlyRoomSeries, type HourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
 import { readRoomHeaters } from "./heaters.ts";
 import { readRoomHumidity } from "./humidity.ts";
+import { fillRoomRestSunlight } from "./sunlight.ts";
 import { alignThermometers, shiftForThermometerChanges, type ThermometerChange } from "./thermometers.ts";
 import type { RoomRestSync } from "./view.ts";
 
@@ -313,9 +314,10 @@ export async function syncRoomRestArchive(
   // deno-lint-ignore no-explicit-any
   service: any, homeId: string, customerId: string, roomKey: string, peers: readonly string[], budgetDays: number, nowMs = Date.now(),
   read: typeof readConnectedRoomSourceRows = readConnectedRoomSourceRows,
-  /** Filled with the oldest UTC day this call reduced, when it reduced any: a day older than
-   * yesterday means earlier history was corrected, and the stored fit is made again (stored.ts). */
+  /** Filled with the oldest UTC day this call reduced or gave sunlight, when there is one: a day older
+   * than yesterday means earlier history was corrected, and the stored fit is made again (stored.ts). */
   detail?: { oldest_day?: number },
+  fillSunlight: typeof fillRoomRestSunlight = fillRoomRestSunlight,
 ): Promise<RoomRestSync> {
   const stored = await service.from("energy_room_rest_archives").select("peers,evidence_at,policy_at,pending_days,reduction")
     .eq("home_id", homeId).eq("room_key", roomKey).maybeSingle();
@@ -376,6 +378,10 @@ export async function syncRoomRestArchive(
     peers: [...peers], evidence_at: changes.clock, policy_at: changes.policy_at ?? null, pending_days: rest, reduction: ARCHIVE_REDUCTION,
     updated_at: new Date(nowMs).toISOString() }, { onConflict: "home_id,room_key" });
   if (saved.error) throw new RoomRestSyncError("store", `energy_room_rest_archives: ${saved.error.message}`);
-  if (detail && runs.length) detail.oldest_day = Math.min(...runs.map(run => run[0]));
+  // The observations carry no sunlight since the room learner was switched off; the stored days are given
+  // the home's from the irradiance provider (sunlight.ts). It never fails the sync.
+  const sunlight = await fillSunlight(service, homeId, roomKey, nowMs);
+  const oldest = [...runs.map(run => run[0]), ...(sunlight.oldest_day === null ? [] : [sunlight.oldest_day])];
+  if (detail && oldest.length) detail.oldest_day = Math.min(...oldest);
   return { reduced_days: reduced, pending_days: rest.length, failed: false };
 }

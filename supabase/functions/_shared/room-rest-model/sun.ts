@@ -64,12 +64,26 @@ export function wallIrradianceAt(ms: number, horizontalWm2: number, at: SunLocat
 export const wallIrradiance = (epochHour: number, horizontalWm2: number, at: SunLocation): [number, number, number] =>
   wallIrradianceAt((epochHour + 0.5) * HOUR_MS, horizontalWm2, at);
 
-/** Each hour's irradiance on the three walls; NaN where the horizontal irradiance is unknown. */
+/**
+ * Whether the sun stays below the horizon for the whole hour starting at
+ * `epochHour`: at its start, middle and end. Such an hour has no sunlight to
+ * learn or plan from whether or not a weather service reported it, so an
+ * unreported night hour is dark, not unknown (owner, 13 December 2026: the fit
+ * must not throw the history away because irradiance is missing).
+ */
+export function sunDownThroughHour(epochHour: number, at: SunLocation): boolean {
+  for (const fraction of [0, 0.5, 1]) if (sunPosition((epochHour + fraction) * HOUR_MS, at).cos_zenith > 0) return false;
+  return true;
+}
+
+/** Each hour's irradiance on the three walls; NaN where the horizontal irradiance is
+ * unknown while the sun is up, and nothing on any wall in an unreported hour of night. */
 export function hourlyWallIrradiance(series: HourlyRoomSeries, at: SunLocation): [Float64Array, Float64Array, Float64Array] {
   const count = series.solar_w_m2.length, walls: [Float64Array, Float64Array, Float64Array] = [new Float64Array(count), new Float64Array(count), new Float64Array(count)];
   for (let t = 0; t < count; t++) {
     const horizontal = series.solar_w_m2[t];
-    const hour = Number.isNaN(horizontal) ? [NaN, NaN, NaN] : wallIrradiance(series.start_hour + t, horizontal, at);
+    const hour = !Number.isNaN(horizontal) ? wallIrradiance(series.start_hour + t, horizontal, at)
+      : sunDownThroughHour(series.start_hour + t, at) ? [0, 0, 0] : [NaN, NaN, NaN];
     for (let k = 0; k < 3; k++) walls[k][t] = hour[k];
   }
   return walls;

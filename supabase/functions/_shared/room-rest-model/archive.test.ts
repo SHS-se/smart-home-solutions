@@ -351,6 +351,25 @@ Deno.test("a change of assignments that says from when it counts has only those 
   }
 });
 
+Deno.test("sunlight given to earlier stored days makes the fit due, as a correction does; one that cannot be had changes nothing", async () => {
+  const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 30 }, START), now = START + 30 * DAY_MS + 12 * 3_600_000;
+  const home = household(rows, now), today = Math.floor(now / DAY_MS);
+  await syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, 90, now, home.read);
+  // Nothing new to reduce: the sync's only news is the sunlight, from twelve days ago.
+  const asked: string[] = [];
+  const filled = (oldest: number | null) => (_service: unknown, _home: string, room: string) => {
+    asked.push(room);
+    return Promise.resolve({ patched_days: oldest === null ? 0 : 12, oldest_day: oldest, unknown_hours: 0 });
+  };
+  const detail: { oldest_day?: number } = {};
+  await syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, 90, now, home.read, detail, filled(today - 12));
+  assertEquals([asked, detail.oldest_day], [[ROOM], today - 12]);
+  const quiet: { oldest_day?: number } = {};
+  await syncRoomRestArchive(home.service, HOME, CUSTOMER, ROOM, PEERS, 90, now, home.read, quiet, filled(null));
+  // Only the days since the last sync were reduced again: nothing older than yesterday.
+  assert(quiet.oldest_day === undefined || quiet.oldest_day >= today - 1);
+});
+
 Deno.test("a room nobody views is kept current one bounded request at a time, and refitted daily or when earlier history changes", async () => {
   const rows = syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 200 }, START), HOUR = 3_600_000;
   let now = START + 200 * DAY_MS + 12 * HOUR;

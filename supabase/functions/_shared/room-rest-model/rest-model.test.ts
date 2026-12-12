@@ -6,7 +6,7 @@ import { DEFAULT_HEATING_RATE_C_PER_H, fitRoomRest, heatedOutdoorRange, type Roo
 import { readStoredRoomRest } from "./planning.ts";
 import { roomHeatedByHeatPump } from "./stored.ts";
 import { heaterCPerKwh, holdingPowerKw, hourlySunWarming, plannerRoomModel, restTemperature, steadyLiftCPerKw, stepRoomRest, sunWarmingCPerH, surroundingsWarmingCPerH } from "./forecast.ts";
-import { SUN_WALLS, sunPosition, wallIrradiance } from "./sun.ts";
+import { SUN_WALLS, sunDownThroughHour, sunPosition, wallIrradiance } from "./sun.ts";
 import { backtestRoomRest, HEATER_RAN_KWH, heatingRunPoints, heldOutRoomRestCheck, restDayPoints, returnBins } from "./evidence.ts";
 import { roomRestHours, roomRestView, roomRestViewFromSeries } from "./view.ts";
 import { connectedRoomKeys, roomRestRow } from "./read.ts";
@@ -397,18 +397,37 @@ Deno.test("without the sun a model taught in winter overstates spring electricit
   assert(withSun.forecast_error_c! < without.forecast_error_c!, "and the day-ahead temperature is closer");
 });
 
-Deno.test("unknown irradiance is not darkness: without enough of it, or without the home's location, there is no sun term", () => {
+Deno.test("unknown irradiance in daylight is not darkness: without enough of it, or without the home's location, there is no sun term", () => {
   const rows = syntheticRoomRows({ ...SUNLIT, days: 120 });
   const none = fitRoomRest(hourlyRoomSeries(rows.map(row => ({ ...row, solar_w_m2: null })), PEERS), SUN)!;
   assertEquals(none.sun, null);
   assertEquals(fitRoomRest(hourlyRoomSeries(rows, PEERS), { rated_kw: SUNLIT.rated_kw })!.sun, null);
   assertEquals(hourlySunWarming(hourlyRoomSeries(rows, PEERS), none, SYNTHETIC_LOCATION).every(value => value === 0), true);
-  // Half the history without irradiance is not enough to model the sun, and costs no hours.
-  const half = fitRoomRest(hourlyRoomSeries(rows.map((row, i) => i < rows.length / 2 ? { ...row, solar_w_m2: null } : row), PEERS), SUN)!;
-  assertEquals([half.sun, half.fit.hours], [null, none.fit.hours]);
-  // A tenth without it: the sun is modelled and those hours are left out of the fit.
+  const dark = (row: { start_ms: number }) => sunDownThroughHour(Math.floor(row.start_ms / 3_600_000), SYNTHETIC_LOCATION);
+  // No daylight irradiance at all: nothing to learn the sun from, and it costs no hours.
+  const daylight = fitRoomRest(hourlyRoomSeries(rows.map(row => dark(row) ? row : { ...row, solar_w_m2: null }), PEERS), SUN)!;
+  assertEquals([daylight.sun, daylight.fit.hours], [null, none.fit.hours]);
+  // A tenth without it: the sun is modelled and the daylight hours among them are left out of the fit.
   const most = fitRoomRest(hourlyRoomSeries(rows.map((row, i) => i % 960 < 96 ? { ...row, solar_w_m2: null } : row), PEERS), SUN)!;
   assert(most.sun !== null && most.fit.hours < none.fit.hours && most.fit.hours > 0.85 * none.fit.hours);
+});
+
+Deno.test("an unreported hour of night is dark: it is known, and the fit keeps it (owner, 13 December 2026)", () => {
+  const rows = syntheticRoomRows({ ...SUNLIT, days: 120 });
+  const dark = (row: { start_ms: number }) => sunDownThroughHour(Math.floor(row.start_ms / 3_600_000), SYNTHETIC_LOCATION);
+  assert(rows.some(dark) && !rows.every(dark), "the synthetic history has nights and days");
+  const full = fitRoomRest(hourlyRoomSeries(rows, PEERS), SUN)!;
+  // Every night unreported, as after the irradiance stopped arriving: nothing is lost.
+  const nights = fitRoomRest(hourlyRoomSeries(rows.map(row => dark(row) ? { ...row, solar_w_m2: null } : row), PEERS), SUN)!;
+  assert(nights.sun !== null);
+  assertEquals(nights.fit.hours, full.fit.hours);
+  for (const wall of SUN_WALLS) assertAlmostEquals(nights.sun![wall], full.sun![wall], 1e-12);
+  // Nor in what the model gives the room: an unreported night gives nothing, unknown daylight stays unknown.
+  const series = hourlyRoomSeries(rows.map(row => ({ ...row, solar_w_m2: null })), PEERS), given = hourlySunWarming(series, full, SYNTHETIC_LOCATION);
+  for (let t = 0; t < given.length; t++) {
+    if (sunDownThroughHour(series.start_hour + t, SYNTHETIC_LOCATION)) assertEquals(given[t], 0);
+    else assert(Number.isNaN(given[t]));
+  }
 });
 
 Deno.test("the room's own warming series reproduces the model's sun and surroundings in the planner, with the fitted mean when no forecast exists", () => {
@@ -443,10 +462,13 @@ Deno.test("the Model tab states the sun's warming and its wall, and uses this ho
   const rows = syntheticRoomRows(SUNLIT), view = roomRestView(rows, PEERS, SUN);
   within(view.numbers!.sun_c_per_h!, 500 * SUNLIT.sun!.c_per_h_per_wm2, 0.25, "warming in strong sun");
   assertEquals([view.numbers!.sun_wall, typeof view.now!.sun_c_per_h], ["east", "number"]);
-  // The newest irradiance has not arrived: the newest hour described is the last one with it.
+  // The newest irradiance has not arrived: the newest hour described is the last one with it, or a later one of night.
   const last = rows[rows.length - 1].start_ms;
   const late = roomRestView(rows.map(row => row.start_ms > last - 5 * 3_600_000 ? { ...row, solar_w_m2: null } : row), PEERS, SUN);
-  assert(Date.parse(late.now!.at) <= last - 5 * 3_600_000);
+  const lastHour = Math.floor(last / 3_600_000), unknownFrom = Math.floor((last - 5 * 3_600_000) / 3_600_000) + 1;
+  let described = lastHour;
+  while (described >= unknownFrom && !sunDownThroughHour(described, SYNTHETIC_LOCATION)) described--;
+  assertEquals(Date.parse(late.now!.at), described * 3_600_000);
   // No irradiance at all: the sun is not modelled, and the figures say so with nulls instead of zeros.
   const blind = roomRestView(rows.map(row => ({ ...row, solar_w_m2: null })), PEERS, SUN);
   assertEquals([blind.numbers!.sun_c_per_h, blind.numbers!.sun_wall, blind.now!.sun_c_per_h], [null, null, null]);

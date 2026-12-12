@@ -563,8 +563,10 @@ entered by anyone; a room with no glass to the sun gets coefficients of zero.
 
 - The sun is modelled when the home's stored coordinates exist and irradiance
   is known for 80 % of the room's usable hours. Otherwise `sun` is null and the
-  room is fitted without it. An hour of unknown irradiance is left out when the
-  sun is modelled: unknown is not darkness.
+  room is fitted without it. An hour of unknown irradiance in daylight is left
+  out when the sun is modelled: unknown is not darkness. Since 13 December 2026
+  an unreported hour with the sun below the horizon throughout is dark, not
+  unknown, and counts as known; see "Sunlight in the stored days".
 - A view never geocodes. It reads the coordinates the planner already stored.
 - The planner form uses the planner's own solar term with a gain of one: the
   series it is given is this room's warming in °C per hour, and the fitted mean
@@ -1654,6 +1656,64 @@ What it means now:
   test") can be entered now: it no longer wakes a refit of every room.
 - The migration runs wherever `dev` is promoted, so promoting it to `main`
   switches the old learner off on production as well.
+
+## Sunlight in the stored days (13 December 2026)
+
+**What happened.** The stored days take their irradiance from the native
+observations they are reduced from (`roomRestRow`, `solar_w_per_m2`). Only the
+superseded room learner ever filled that column, from the irradiance
+provider's analysis (`repairNativeRoomSolar`, `repair_energy_heating_irradiance`).
+When it was switched off on 1 December 2026, every observation from about
+11:00 UTC that day on, and every observation re-sent after a thermometer
+change, was stored without sunlight. The fit leaves out an hour of unknown
+sunlight when the sun is modelled, so from then on every room with a sun term
+learned nothing new: on 12 December almost every fit on the owner's house
+still ended on 1 December, and none had seen the days of vacation mode that
+began on 6 December, with the heat off and the rooms cooling freely.
+The Model tab's check ends a forecast at the same unknown hours, so it could
+not show it either. One bedroom had no sun term at all: its days had been
+re-sent after its thermometer change, without sunlight, so less than 80 % of
+its hours had any.
+
+**Owner, 13 December 2026:** make sure that bedroom has a sunlight term, fix it
+so that the fit is not throwing away the data, and replay the vacation data.
+
+**What was built.**
+
+- *Irradiance belongs to the home, and the archive fills it itself*
+  (`sunlight.ts`, `fillRoomRestSunlight`, called at the end of every
+  `syncRoomRestArchive`). After a sync, the room's stored days are read for
+  their sunlight only, and every completed hour without it is asked of the
+  same provider the learner used: hours of the last 21 days from the forecast
+  cache the upload already keeps (`irradiancePoints`, whose analysis covers 22
+  days), older hours from the provider's analysis archive in 30-day windows
+  aligned to the Unix epoch (`historicalIrradiancePoints`), so every room of a
+  home asks for the same windows and each is fetched once and cached. What is
+  found is written in one statement (`patch_energy_room_rest_sunlight`), which
+  writes unknown hours only: an hour the observations gave keeps its value,
+  and a fill racing a reduction of the same day cannot replace it. A provider
+  point stamps the mean of the hour before it, the convention the observations
+  already used.
+- *Sunlight given to days older than yesterday makes the stored fit due*, as a
+  corrected observation does (`detail.oldest_day`), so the room is fitted
+  again in the same request.
+- *An unreported hour of night is dark* (`sun.ts`, `sunDownThroughHour`): when
+  the sun is below the horizon at the start, middle and end of the hour, its
+  sunlight is zero on every wall whether or not a value was stored, and it
+  counts as known when deciding whether the sun is modelled. Unknown daylight
+  is still unknown and still left out. In a Swedish December this alone keeps
+  about two thirds of the hours a missing feed would otherwise cost.
+- *Never a failure.* A provider that cannot be read, a home with no stored
+  coordinates or a table that cannot be read leaves the hours unknown, logs
+  it, and the sync and fit go on as before; the hours are asked for again at
+  the next sync. Sunlight is never a reason to leave a room out of a plan.
+
+**Replay.** Nothing in the archive has to be reduced again: the stored days
+keep their temperatures and electricity, and only their unknown sunlight is
+written. The first refresh of each room after the deploy fills its days
+(the bedroom above back to the start of its history) and refits it. On the test
+database the rooms' `checked_at` was cleared after the deploy so the refresh
+ran at the next planning capture instead of three hours later.
 
 ## Connected rooms' heaters (3 December 2026)
 

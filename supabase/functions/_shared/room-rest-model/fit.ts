@@ -35,7 +35,7 @@
  */
 import type { HeatPumpDrawResponse } from "../planner/models/room/heat-pump-draw.ts";
 import { dayMeanOutdoor, type HourlyRoomSeries } from "./hourly.ts";
-import { hourlyWallIrradiance, type SunLocation } from "./sun.ts";
+import { hourlyWallIrradiance, sunDownThroughHour, type SunLocation } from "./sun.ts";
 
 /** Unobserved surroundings (ground, unmetered spaces) are taken to be no colder
  * than this: with a nonnegative constant their temperature is
@@ -213,14 +213,18 @@ export function delayedHeaterKw(kw: Float64Array, lagH: number): Float64Array {
 
 interface Steps { n: number; p: number; x: Float64Array; y: Float64Array; at: Int32Array }
 
-/** Whether irradiance is known for enough of the room's usable hours to model the sun. */
-export function solarKnown(series: HourlyRoomSeries): boolean {
+/** Whether irradiance is known for enough of the room's usable hours to model the sun.
+ * With the home's location, an unreported hour of night counts as known: it is dark. */
+export function solarKnown(series: HourlyRoomSeries, location: SunLocation | null = null): boolean {
   let usable = 0, known = 0, lit = 0;
   for (let t = 0; t < series.room_c.length; t++) {
     if (Number.isNaN(series.room_c[t] + series.outdoor_c[t])) continue;
     usable++;
     const sun = series.solar_w_m2[t];
-    if (Number.isNaN(sun)) continue;
+    if (Number.isNaN(sun)) {
+      if (location && sunDownThroughHour(series.start_hour + t, location)) known++;
+      continue;
+    }
     known++;
     if (sun > 0) lit++;
   }
@@ -407,7 +411,7 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
     if (kw[t] > largest) largest = kw[t];
   }
   const rated = options.rated_kw && options.rated_kw > 0 ? options.rated_kw : largest > HEATED_KW ? largest : null;
-  const walls = options.location && solarKnown(series) ? hourlyWallIrradiance(series, options.location) : null;
+  const walls = options.location && solarKnown(series, options.location) ? hourlyWallIrradiance(series, options.location) : null;
   const peers = series.peer_c.length, doors = options.doors?.length ? doorColumns(series, options.doors) : null;
   const peerColumns = peers + 2 * (doors?.filter(Boolean).length ?? 0), sunColumn = 3 + peerColumns, column = sunColumn + (walls ? walls.length : 0);
   const defaultGain = rated ? (options.default_rate_c_per_h ?? DEFAULT_HEATING_RATE_C_PER_H) / rated : 0;
