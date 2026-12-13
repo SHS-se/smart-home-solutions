@@ -1788,7 +1788,10 @@ built as before:
    quarters its own room is in Off mode: for a heater counted while it runs,
    the power as a share of its rated power, between 0 and 1; for a heater
    counted per kWh, the power itself. A heat pump that holds its room at part
-   load runs for longer than that share, so the share understates it.
+   load runs for longer than that share, so the share understates it. The
+   rated power is stated by the room's devices and by its fit; where they
+   differ the heater gives no more than the smaller and its share is of the
+   larger.
 4. Outside those quarters nothing changes: the heater runs as it usually
    does, number for number. A test compares the two exactly.
 

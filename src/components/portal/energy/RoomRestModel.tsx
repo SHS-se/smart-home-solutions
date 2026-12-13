@@ -127,8 +127,8 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
           `Also warmed by the heater in ${name(heater.peer)}: ${number(heater.c_per_kwh ?? 0, 2)} °C per kWh it uses.`)}
     </p>)}
     {usedHeaters.length > 0 && <p className="text-xs text-muted-foreground" data-testid="room-rest-connected-planning">
-      {t('Siffrorna och diagrammen här gäller modellen med detta. En plan räknar med att varje sådan värmare går som den brukar vid den tiden på dygnet och den utetemperaturen, och inte alls medan dess rum är i Av-läge eller hemmet är i semesterläge.',
-        'The figures and charts here are for the model with this. A plan counts on each such heater running as it usually does at that time of day and outdoor temperature, and not at all while its room is in Off mode or the home is in vacation mode.')}
+      {t('Siffrorna och diagrammen här gäller modellen med detta. En plan räknar med att varje sådan värmare går som den brukar vid den tiden på dygnet och den utetemperaturen, och, medan dess rum är i Av-läge eller hemmet är i semesterläge, bara så mycket som den behöver för att hålla sitt eget rum vid dess lägsta temperatur.',
+        'The figures and charts here are for the model with this. A plan counts on each such heater running as it usually does at that time of day and outdoor temperature, and, while its room is in Off mode or the home is in vacation mode, only as much as it needs to keep its own room at that room\'s minimum temperature.')}
     </p>}
     {unusedHeaters.length > 0 && <p className="text-xs text-muted-foreground" data-testid="room-rest-connected-unused">
       {t(`Anslutna rums värmare som inte används: ${unusedHeaters.map(heater => `${name(heater.peer)} (${heater.reason === 'colder' ? 'det rummet är kallare än det här medan värmaren går'

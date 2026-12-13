@@ -23,7 +23,7 @@ import { isZoneComfortSchedule, summerHeatingLockoutForStarts, type ZoneComfortS
 import { classifyOutdoorSeries } from "./outdoor-forecast.ts";
 import { mergePlanningWarnings, planningWarning } from "./planner/planning-warnings.ts";
 import { plannerRoomModel } from "./room-rest-model/forecast.ts";
-import { roomRestConnectedPlan, roomRestDoorPlan, roomRestPlanForcing, roomRestPlanWeather, type RoomHumidityNow, type StoredRoomConnected, type StoredRoomDoor, type StoredRoomRest } from "./room-rest-model/planning.ts";
+import { addConnectedHolding, roomRestConnectedPlan, roomRestDoorPlan, roomRestHeaterHolding, roomRestPlanForcing, roomRestPlanWeather, type RoomHumidityNow, type RoomRestPlanForcing, type RoomRestPlanHeater, type StoredRoomConnected, type StoredRoomDoor, type StoredRoomRest } from "./room-rest-model/planning.ts";
 import { EMPTY_ROOM_REST_CAPTURE, type RoomRestCapture } from "./room-rest-model/capture.ts";
 import type { RoomRestModel } from "./room-rest-model/fit.ts";
 import type { SunLocation } from "./room-rest-model/sun.ts";
@@ -431,7 +431,8 @@ export async function captureRoomPlanningState(
   // The quarters in which each connected room is in Off mode, from the resolution its own targets came from:
   // inside a vacation every room of the home, a connected room with no heater of ours included; otherwise a
   // planned room whose own mode is Off. A room in Off mode is not taken warmer than it is, and its heater
-  // gives its neighbours nothing (docs/energy-optimisation/room-rest-model.md, "Connected rooms in Off mode").
+  // does not run as it usually does: it counts for what holds its own room, added below once every room's
+  // forcing is built (docs/energy-optimisation/room-rest-model.md, "Connected rooms in Off mode").
   const vacationOff = targetContexts.values().next().value?.vacation ?? null;
   const offQuarters = new Map<string, readonly boolean[] | null>();
   const roomOff = (key: string): readonly boolean[] | null => {
@@ -442,6 +443,9 @@ export async function captureRoomPlanningState(
     }
     return offQuarters.get(key)!;
   };
+  // Each room's forcing as it was built, and the rooms given a connected heater whose own room is in Off mode.
+  const built = new Map<string, { model: RoomRestModel; forcing: RoomRestPlanForcing }>();
+  const warmedByOff: { room: CapturedRoom; heaters: RoomRestPlanHeater[]; off: Record<string, readonly boolean[]>; given: number[] }[] = [];
   const forcedRooms = rooms.map(room => {
     if (!room.rest) return room;
     const now: Record<string, number> = {}, peerOff: Record<string, readonly boolean[]> = {};
@@ -505,10 +509,46 @@ export async function captureRoomPlanningState(
     meanSun ||= forcing.mean_sun; meanSurroundings ||= forcing.mean_surroundings;
     if (forcing.boundary_c) boundaries.set(room.key, forcing.boundary_c);
     given.set(room.key, forcing.given_c_per_h);
+    built.set(room.key, { model: connected.model, forcing });
+    if (connected.heaters.some(heater => peerOff[heater.peer])) warmedByOff.push({ room, heaters: connected.heaters, off: peerOff, given: forcing.given_c_per_h });
     // The planner's form of the model the forcing was made with: the door model at its figure for this plan,
     // or the model with connected rooms' heaters.
     return connected.model !== room.rest.model ? { ...room, model: forcing.model, rest: { ...room.rest, model: connected.model } } : room;
   });
+  // A connected heater whose own room is in Off mode counts for what it needs to hold that room at its own
+  // target, from that room's own stored fit, its present reading and the forcing built for it above (owner,
+  // 14 December 2026). One fixed pass: every need is worked out before any room is given one, so no room's
+  // need depends on another's, and nothing is iterated. A need that cannot be worked out leaves the heater
+  // counting for nothing, as it did before; the room it warms is still planned, and the plan names both.
+  if (warmedByOff.length) {
+    const holding = new Map<string, { holding_kw: number[] | null; rated_kw: number | null } | null>();
+    for (const key of new Set(warmedByOff.flatMap(entry => entry.heaters.map(heater => heater.peer)))) {
+      const own = rooms.find(room => room.key === key), made = built.get(key);
+      if (!own || !made || !snapshot.room_targets?.members[key]) { holding.set(key, null); continue; }
+      // The heater's rated power as the room's devices state it and as its fit saw it. Where the two differ, the
+      // heater is taken to give no more than the smaller and to run for the power's share of the larger:
+      // neither can count the heater for more than it does.
+      const stated = [own.rated_power_w / 1000, made.model.heater?.rated_kw].filter((kw): kw is number => typeof kw === "number" && Number.isFinite(kw) && kw > 0);
+      const least = stated.length ? Math.min(...stated) : null, most = stated.length ? Math.max(...stated) : null;
+      let kw: number[] | null = null;
+      try {
+        kw = least !== null ? roomRestHeaterHolding(made.model, made.forcing, weather, { room_c: temperature.get(key),
+          target_c: snapshot.room_targets.slots.map(slot => slot[key]?.target_c),
+          capability_kw: own.maximum_power_w_by_slot.map(watts => Math.min(least, watts / 1000)) }) : null;
+      } catch (error) {
+        console.error("[ENERGY-OPTIMISATION] connected heater holding unavailable", key, error);
+      }
+      holding.set(key, { holding_kw: kw, rated_kw: most });
+    }
+    for (const entry of warmedByOff) {
+      const unknown = addConnectedHolding(entry.given, entry.heaters, entry.off, key => holding.get(key) ?? null);
+      if (!unknown.length) continue;
+      const peers = unknown.map(roomName).join(", ");
+      historyWarnings.push(planningWarning("room_connected_heater_off_unknown", entry.room.key,
+        `${entry.room.name}: what the heater in ${peers} needs to keep ${peers} at its own minimum temperature, in Off mode during this plan, could not be worked out.`,
+        `${entry.room.name} is planned without warmth from the heater in ${peers} while ${peers} is in Off mode. If that heater runs, ${entry.room.name} may be heated more than it needs.`));
+    }
+  }
   if (meanSun) historyWarnings.push(planningWarning("room_sun_estimate", "rooms", "The irradiance forecast or the home's location is incomplete.",
     "Rooms warmed by the sun use their mean warming from the sun over their history for the quarters without a forecast."));
   if (meanSurroundings) historyWarnings.push(planningWarning("room_surroundings_estimate", "rooms", "The last day's outdoor temperature is incomplete.",

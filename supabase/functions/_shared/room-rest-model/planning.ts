@@ -15,7 +15,7 @@ import { forecastConnectedRoom, type ConnectedRoomReference } from "./connected.
 import { connectedHeaterAhead, usableConnectedHeaterReference, type ConnectedHeaterReference } from "./connected-heater-plan.ts";
 import { dewPointC, doorPlanShare, type DoorSplit } from "./door.ts";
 import type { ConnectedHeaterInput, RoomRestModel } from "./fit.ts";
-import { plannerRoomModel, roomRestAtDoor, sunWarmingCPerH, sunWarms, surroundingsFollow, surroundingsWarmingCPerH } from "./forecast.ts";
+import { holdingPowerKw, plannerRoomModel, roomRestAtDoor, stepRoomRest, sunWarmingCPerH, sunWarms, surroundingsFollow, surroundingsWarmingCPerH } from "./forecast.ts";
 import { OUTDOOR_DAY_HOURS } from "./hourly.ts";
 import { type SunLocation, wallIrradianceAt } from "./sun.ts";
 
@@ -228,11 +228,15 @@ export interface RoomRestPlanForcing {
   /** True where the fitted mean stood in for a forecast in any interval. */
   mean_sun: boolean;
   mean_surroundings: boolean;
-  /** The part of `given_c_per_h` that is the connected rooms' heaters, as its mean over the plan, °C per hour; 0 with none. */
+  /** The part of `given_c_per_h` that is the connected rooms' heaters running as they usually do, as its mean over
+   * the plan, °C per hour; 0 with none. What `addConnectedHolding` adds afterwards is not in it. */
   heaters_mean_c_per_h: number;
   /** Connected rooms in Off mode in some interval that have no reading now, so could not be held at it:
    * they are forecast from their reference as if no interval were Off, for the plan's note. */
   off_unread_peers: string[];
+  /** Each connected room's temperature per interval, in the model's order, as `boundary_c` was made from them
+   * (zeros for a connected room with no share): what `roomRestHeaterHolding` steps the room's own equation with. */
+  peers_c: number[][];
 }
 
 /** For each connected room by room key, the intervals of a plan in which it is in Off mode; absent or null when in none. */
@@ -245,10 +249,12 @@ export type RoomRestPeerOff = Readonly<Record<string, readonly boolean[] | null 
  * `peerOff` says in which intervals each connected room is in Off mode: inside
  * a vacation, or by its own Comfort routine (owner, 13 December 2026). There
  * the connected room is never taken warmer than its reading now, and its
- * heater gives this room nothing: a plan must not count on warmth from a room
- * that is not being heated. A heater the plan does run in such an interval is
- * then not counted, which cannot overstate this room. Without `peerOff`, or
- * with no interval set, the forcing is exactly what it was before.
+ * heater does not run as it usually does: that is how it ran while its room
+ * was heated. Here it gives nothing in those intervals; the capture then adds
+ * what the heater needs to hold its own room at its own minimum
+ * (`roomRestHeaterHolding`, `addConnectedHolding`; owner, 14 December 2026),
+ * and leaves the nothing where that cannot be worked out. Without `peerOff`,
+ * or with no interval set, the forcing is exactly what it was before.
  */
 export function roomRestPlanForcing(stored: { model: RoomRestModel; peer_references: Record<string, ConnectedRoomReference | null>; heaters?: readonly RoomRestPlanHeater[] },
   weather: RoomRestPlanWeather, peerNowC: Readonly<Record<string, number | null | undefined>>, peerOff: RoomRestPeerOff = {}): RoomRestPlanForcing {
@@ -299,5 +305,81 @@ export function roomRestPlanForcing(stored: { model: RoomRestModel; peer_referen
   const coupled = compiled.boundary_c(model.peers.map(() => 0)) !== null;
   const boundary = coupled && !unknown.length ? weather.starts_ms.map((_, i) => compiled.boundary_c(peers.map(values => values[i]))!) : null;
   return { model: compiled.model, boundary_c: boundary, given_c_per_h: given, colder, unknown_peers: unknown, mean_sun: meanSun, mean_surroundings: meanSurroundings,
-    heaters_mean_c_per_h: count ? heaters / count : 0, off_unread_peers: unread };
+    heaters_mean_c_per_h: count ? heaters / count : 0, off_unread_peers: unread, peers_c: peers };
+}
+
+/**
+ * What a room's own heater needs over a plan to hold the room at its own target, kW per interval, from the
+ * room's own stored fit and the forcing already built for it. This is what the heater is counted for in the
+ * room next to it while its own room is in Off mode (owner, 14 December 2026): one room at a time, nothing
+ * iterated, nothing searched. See docs/energy-optimisation/room-rest-model.md, "A connected heater in Off
+ * mode counts for what holds its own room".
+ *
+ * From the room's present reading, each interval is the model's exact step. While the room stays at or above
+ * its target with the heater off, nothing. Otherwise the power that ends the interval at the target, but never
+ * more than the continuous power that holds the target in that interval's conditions: a cold room's heater
+ * runs flat out until the room is there, and that surge is not warmth a neighbour may count on. Never more
+ * than `capability_kw` either: the heater's rated power, 0 where the room may not be heated. The delay of a
+ * floor slab is left out; holding is a steady quantity. An interval with no outdoor forecast takes the
+ * nearest one before it, else the first one known, as the connected rooms' forecasts do; an interval with
+ * no target is not held.
+ *
+ * Null when it cannot be worked out: no present reading, no outdoor temperature at all, a connected room
+ * about which nothing is known, a heater with no effect, a room with no measurable return, or a figure that
+ * is not a number. The caller then counts the heater for nothing and says so. Never throws.
+ */
+export function roomRestHeaterHolding(model: RoomRestModel, forcing: Pick<RoomRestPlanForcing, "given_c_per_h" | "peers_c" | "unknown_peers">,
+  weather: Pick<RoomRestPlanWeather, "starts_ms" | "outdoor_c" | "outdoor_now_c">,
+  own: { room_c: number | null | undefined; target_c: readonly (number | null | undefined)[]; capability_kw: readonly (number | null | undefined)[] }): number[] | null {
+  if (!finite(own.room_c) || forcing.unknown_peers.length || !model.heater) return null;
+  const hours = QUARTER_MS / HOUR_MS, out: number[] = [];
+  let outdoor = weather.outdoor_c.find(finite) ?? (finite(weather.outdoor_now_c) ? weather.outdoor_now_c : null), temperature = own.room_c;
+  if (outdoor === null) return null;
+  for (let i = 0; i < weather.starts_ms.length; i++) {
+    if (finite(weather.outdoor_c[i])) outdoor = weather.outdoor_c[i]!;
+    const conditions = { outdoor_c: outdoor, peer_c: forcing.peers_c.map(values => values[i]), sun_c_per_h: forcing.given_c_per_h[i] };
+    const free = stepRoomRest(model, { temperature_c: temperature, delayed_kw: 0 }, { ...conditions, heater_kw: 0 }, hours).temperature_c;
+    const target = own.target_c[i], capability = finite(own.capability_kw[i]) ? Math.max(0, own.capability_kw[i]!) : 0;
+    let power = 0, counted = 0, end = free;
+    if (finite(target) && capability > 0 && free < target) {
+      // The room's equation is linear in the heater's power, so two steps give the power that ends the interval at the target.
+      const full = stepRoomRest(model, { temperature_c: temperature, delayed_kw: capability }, { ...conditions, heater_kw: capability }, hours).temperature_c;
+      const holding = holdingPowerKw(model, target, outdoor, conditions.peer_c, conditions.sun_c_per_h);
+      if (holding === null || !(full > free)) return null;
+      power = Math.min(capability, (target - free) * capability / (full - free));
+      counted = Math.min(power, holding);
+      end = free + (full - free) * power / capability;
+    }
+    if (!finite(end) || !finite(counted)) return null;
+    out.push(counted); temperature = end;
+  }
+  return out;
+}
+
+/**
+ * Adds to what a room is given (`given_c_per_h`, in place) the warming of each connected heater in the
+ * intervals its own room is in Off mode, where `roomRestPlanForcing` counted nothing: the heater's rate
+ * times what it needs to hold its own room (`holding_kw`, from `roomRestHeaterHolding`). A heater counted
+ * while it runs is taken to run for that power's share of its rated power, between 0 and 1; a heat pump
+ * that holds its room at part load runs for longer than that, so the share understates it. A heater
+ * counted per kWh gives its kW. Intervals outside Off mode are not touched. Returns the connected rooms
+ * whose heater's need is not known (`holding_kw` null, or no rated power for a share): those heaters keep
+ * counting for nothing, for the plan's warning.
+ */
+export function addConnectedHolding(given: number[], heaters: readonly RoomRestPlanHeater[], peerOff: RoomRestPeerOff,
+  holding: (peer: string) => { holding_kw: readonly number[] | null; rated_kw: number | null | undefined } | null): string[] {
+  const unknown: string[] = [];
+  for (const heater of heaters) {
+    if (!(finite(heater.rate) && heater.rate > 0)) continue;
+    const off = peerOff[heater.peer];
+    if (!Array.isArray(off) || !off.some(flag => flag === true)) continue;
+    const own = holding(heater.peer), rated = own?.rated_kw;
+    if (!own?.holding_kw || heater.form === "runs" && !(finite(rated) && rated > 0)) { if (!unknown.includes(heater.peer)) unknown.push(heater.peer); continue; }
+    for (let i = 0; i < given.length; i++) {
+      const kw = own.holding_kw[i];
+      if (off[i] !== true || !finite(kw) || !(kw > 0)) continue;
+      given[i] += heater.rate * (heater.form === "runs" ? Math.min(1, kw / rated!) : kw);
+    }
+  }
+  return unknown;
 }
