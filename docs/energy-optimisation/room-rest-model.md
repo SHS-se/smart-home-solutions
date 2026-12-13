@@ -1715,6 +1715,62 @@ written. The first refresh of each room after the deploy fills its days
 database the rooms' `checked_at` was cleared after the deploy so the refresh
 ran at the next planning capture instead of three hours later.
 
+## A refit that runs out of CPU (13 December 2026)
+
+**What happened.** The first refits after the sunlight fix above ran at the
+daily plan on 13 December. Eight rooms were refitted, one request after
+another. The ninth, the home's heaviest room (three connected rooms, each
+door tried, two connected rooms' heaters tried as inputs), was read in one
+request and its fit started in the next; three seconds later the function log
+shows `CPU Time exceeded` and the worker was shut down. No further request
+was sent, and the three rooms behind it in the queue were not reached.
+
+Two separate faults:
+
+1. *The fit had grown past one request's CPU.* The day before, the same
+   room's fit took 1.4 s (`fit_ms`) and the request finished. The sunlight
+   fix made about 7 % more of its hours usable, which is what the fix was
+   for, and that was enough. The next heaviest room finished at 1.3 s. The
+   check that should have caught it (`deno task test:planner-handler-cpu`,
+   one room's refit) measured a lighter room than the home has: three
+   connected rooms, but no door and no connected heater to try.
+2. *A killed request held up every room behind it.* A request that is killed
+   runs no code on its way out, so it recorded nothing: the room kept its
+   place at the head of the queue (`checked_at` oldest first), its claim
+   expired after three minutes, and the next planning capture handed out the
+   same room first, to die again. Only a failure the code could catch put a
+   room off (`deferRoomRestRefit`).
+
+**Owner, 13 December 2026:** fix both: a refit that dies must not block the
+other rooms, and the heaviest room's refit is to come back under the limit
+without changing the model.
+
+### A room whose request never comes back goes to the back
+
+`claim_energy_room_rest_refit` (migration
+`20261213150000_room_rest_refit_attempt.sql`) now records the attempt in the
+statement that takes the claim: `retry_after` is set 30 minutes ahead, the
+delay a failed refresh already waits (`ROOM_REST_RETRY_MINUTES`; a test holds
+the two figures together). Every refresh that ends normally writes
+`retry_after` itself: null when it read a piece of history (`reading`), found
+nothing to do (`current`) or stored a fit (`fitted`), and the delay when the
+history is not getting shorter (`stalled`). So a room is put off only by a
+request that never came back, and a room working through a long history is
+still taken again at once.
+
+The claim also hands out rooms whose `retry_after` is set, meaning the last
+request for them failed or did not come back, after the rooms that have none.
+A room that keeps dying is therefore still retried, every 30 minutes at the
+earliest, but last: the home's other rooms are refreshed before it, and when
+it dies there is nothing behind it to hold up. It keeps its last stored fit
+meanwhile, which is what planning reads; nothing about planning changes.
+
+Tested on the migrations themselves (`tests/room-rest-models-sql.test.ts`): a
+claimed room whose request never finishes is not handed out again until the
+others are done and its delay has passed, is then handed out after them
+although it was checked longest ago, and takes its ordinary place again once
+a request for it ends normally.
+
 ## Connected rooms' heaters (3 December 2026)
 
 Owner, 3 December 2026: a room whose warmth comes mostly from the heat pump in

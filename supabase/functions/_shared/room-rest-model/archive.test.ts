@@ -7,7 +7,7 @@ import { hourlyRoomSeries, type RoomRestRow } from "./hourly.ts";
 import type { RoomHumidityDayRow } from "./humidity.ts";
 import { readRoomRestView } from "./read.ts";
 import { captureStoredRoomRest } from "./capture.ts";
-import { refreshStoredRoomRest, ROOM_REST_REFIT_HOURS, type RoomRestRefitClaim } from "./stored.ts";
+import { refreshStoredRoomRest, ROOM_REST_REFIT_HOURS, ROOM_REST_RETRY_MINUTES, type RoomRestRefitClaim } from "./stored.ts";
 import { readStoredRoomRest, roomRestPlanForcing, roomRestPlanWeather } from "./planning.ts";
 import { hourlySeriesFromHours, roomRestViewFromSeries } from "./view.ts";
 import { SYNTHETIC_ROOM, syntheticRoomRows } from "./synthetic-room.fixture.ts";
@@ -377,11 +377,17 @@ Deno.test("a room nobody views is kept current one bounded request at a time, an
   const stored = () => home.models.get(ROOM) ?? {};
   const claim = (): RoomRestRefitClaim => ({ room_key: ROOM, customer_id: CUSTOMER, fitted_at: (stored().fitted_at as string | undefined) ?? null,
     backlog: (stored().backlog as number | null | undefined) ?? null, more: false });
-  const refresh = () => refreshStoredRoomRest(home.service, HOME, claim(), now, home.read);
+  // As the database hands a room out: the claim puts it off in case the request never comes back.
+  const refresh = () => {
+    home.models.set(ROOM, { ...stored(), claimed_until: new Date(now + 3 * 60_000).toISOString(), retry_after: new Date(now + ROOM_REST_RETRY_MINUTES * 60_000).toISOString() });
+    return refreshStoredRoomRest(home.service, HOME, claim(), now, home.read);
+  };
 
   // A long unread history: each request reads one bounded piece and leaves the room due; it does not also fit.
   assertEquals(await refresh(), { room_key: ROOM, outcome: "reading", reduced_days: 90, pending_days: 111 });
   assertEquals([stored().backlog, stored().checked_at, stored().model], [111, undefined, undefined]);
+  // Its own progress does not put it off: the delay the claim recorded is cleared with the claim.
+  assertEquals([stored().retry_after, stored().claimed_until], [null, null]);
   assertEquals((await refresh()).outcome, "reading");
   assertEquals((await refresh()).pending_days, 0);
   assertEquals([stored().backlog, stored().checked_at], [0, undefined]);
@@ -389,7 +395,7 @@ Deno.test("a room nobody views is kept current one bounded request at a time, an
   const fitted = await refresh();
   assertEquals([fitted.outcome, fitted.fitted, fitted.pending_days, fitted.peers], ["fitted", true, 0, 1]);
   assert(fitted.stored_bytes! < 20_000, `a stored fit is a few kilobytes: ${fitted.stored_bytes}`);
-  assertEquals([stored().checked_at, stored().fitted_at, stored().backlog, stored().claimed_until], [new Date(now).toISOString(), new Date(now).toISOString(), null, null]);
+  assertEquals([stored().checked_at, stored().fitted_at, stored().backlog, stored().claimed_until, stored().retry_after], [new Date(now).toISOString(), new Date(now).toISOString(), null, null, null]);
   // It is the fit the Model tab shows for the same stored history.
   const { series } = await readRoomRestHistory(home.service, HOME, ROOM, PEERS);
   assertEquals(stored().model, roomRestViewFromSeries(series, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS, location: null, thermometers: [] }).model);
@@ -401,7 +407,7 @@ Deno.test("a room nobody views is kept current one bounded request at a time, an
   now += 3 * HOUR;
   const fittedAt = stored().fitted_at;
   assertEquals((await refresh()).outcome, "current");
-  assertEquals([stored().fitted_at, stored().checked_at], [fittedAt, new Date(now).toISOString()]);
+  assertEquals([stored().fitted_at, stored().checked_at, stored().retry_after, stored().claimed_until], [fittedAt, new Date(now).toISOString(), null, null]);
   // An hour of last month is corrected: the room is fitted again at once, not at the daily turn.
   home.change(170 * 96 + 8, { room_c: rows[170 * 96 + 8].room_c! + 1.5 });
   now += 3 * HOUR;

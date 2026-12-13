@@ -22,7 +22,9 @@ import { fitRoomRestHistory, type RoomRestFit } from "./view.ts";
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
 /** A room's fit is made again when it is this old. */
 export const ROOM_REST_REFIT_HOURS = 24;
-/** After a failed or stalled refresh a room is left alone for this long. */
+/** After a failed or stalled refresh a room is left alone for this long. So is a room whose request never
+ * came back: the claim itself records the attempt with this delay (`claim_energy_room_rest_refit`, which
+ * states the same figure), and every refresh that ends normally clears it. */
 export const ROOM_REST_RETRY_MINUTES = 30;
 
 // deno-lint-ignore no-explicit-any
@@ -134,6 +136,10 @@ export interface RoomRestRefitReport {
  * observations are read by the archive's own bounded sync, and only for days
  * that are new or corrected. A request that had to read a large piece of
  * history does not also fit: the room stays due and the next request fits it.
+ *
+ * The claim has already put the room off for ROOM_REST_RETRY_MINUTES, in case
+ * this request is killed and can say nothing. Every way out of here that is
+ * not a failure therefore writes `retry_after`: null, or the delay of a stall.
  */
 export async function refreshStoredRoomRest(service: Database, homeId: string, claim: RoomRestRefitClaim, nowMs = Date.now(),
   read?: Parameters<typeof syncRoomRestArchive>[7]): Promise<RoomRestRefitReport> {
@@ -151,7 +157,8 @@ export async function refreshStoredRoomRest(service: Database, homeId: string, c
   // After one unfinished request with nothing left to read, the fit is made whatever this request read.
   if (sync.pending_days > 0 || (sync.reduced_days > VIEW_SYNC_DAYS && claim.backlog !== 0)) {
     const stalled = claim.backlog !== null && sync.pending_days > 0 && sync.pending_days >= claim.backlog;
-    await update({ backlog: sync.pending_days, ...(stalled ? { retry_after: new Date(nowMs + ROOM_REST_RETRY_MINUTES * 60_000).toISOString() } : {}) });
+    // A room that is getting through its history is taken again at once: the delay its claim recorded is cleared.
+    await update({ backlog: sync.pending_days, retry_after: stalled ? new Date(nowMs + ROOM_REST_RETRY_MINUTES * 60_000).toISOString() : null });
     return { ...base, outcome: stalled ? "stalled" : "reading" };
   }
   const fittedAt = claim.fitted_at ? Date.parse(claim.fitted_at) : NaN, today = Math.floor(nowMs / DAY_MS);
