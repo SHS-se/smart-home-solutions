@@ -1690,7 +1690,11 @@ mode is Off. In a flagged quarter:
   (`forecastConnectedRoom`, its `off` argument);
 - a connected room's heater gives nothing (`roomRestPlanForcing` multiplies
   its drive by zero there). A heater the plan does run in such a quarter is
-  not counted, which cannot overstate the planned room's warmth;
+  not counted, which cannot overstate the planned room's warmth.
+  *Superseded on 14 December 2026:* the heater now counts for what its own
+  room needs to hold its own minimum; see "A connected heater in Off mode
+  counts for what holds its own room" below. The zero remains what a heater
+  falls back to when that cannot be worked out;
 - the note that a forecast is colder than a connected room's history
   (`room_connected_colder`) is raised only by quarters that are read from the
   reference, so it is not said of a room that was held throughout;
@@ -1710,7 +1714,9 @@ to its Off target is taken at its present, colder, reading; and the fading
 difference restarts from the reference in the first quarter after the Off
 stretch. Each new plan starts again from the present readings.
 
-**Recorded follow-up, not built (option (b)).** Plan the rooms together, so
+**Recorded follow-up, not built (option (b)).** *Superseded on 14 December
+2026: the owner rejected planning the rooms together; see the decision below.
+Kept as the record of what was considered.* Plan the rooms together, so
 that a connected room's temperature over the plan is that room's own
 projection and its heater counts exactly in the quarters the plan runs it.
 That removes all three approximations above. The concern is CPU: the planner
@@ -1719,6 +1725,99 @@ has 2 seconds per request
 room is searched on its own today, and a joint or iterated solution multiplies
 that work by the number of passes. It needs its own design and bench runs
 before it is proposed.
+
+### The diagnosis of 13 December, corrected
+
+The first account of the vacation plans blamed the connected rooms'
+reference tables. Checked afterwards on the home it was reported from, two
+things were different:
+
+- Every stored connected-room reference there was already of the method
+  "hold". A held room is returned at its present reading before the Off flags
+  are read (`forecastConnectedRoom`), so holding a connected room in Off mode
+  at the colder of its reading and its forecast changed nothing in that home.
+  It still matters for a home whose connected rooms are forecast from their
+  reference, and is left as built.
+- The production fits had stopped at 2 December. Daylight hours without
+  sunlight were dropped from the stored days ("Sunlight in the stored days",
+  fixed the same day in commit 1e00b52), so no later hour could be fitted, and the rooms' fitted
+  constant warmth was that of a heated house: it had not seen the vacation
+  week. That, and the connected heaters taken to run as usual, is what
+  projected unheated rooms warm. The refits since then read the cold week.
+
+### A connected heater in Off mode counts for what holds its own room (owner, 14 December 2026)
+
+**What the zero cost.** With a connected heater's drive at zero in every Off
+quarter, a room warmed mostly by the heat pump in the room next to it was
+planned as if that heat pump never ran, although the same plan runs it to
+hold its own room at its Off temperature. The room's own resistive heater
+was then planned for all of its floor, at several times the electricity the
+heat pump needs for the same warmth.
+
+**Decision (owner, 14 December 2026).** In the quarters in which a connected
+heater's room is in Off mode or inside a vacation, that heater counts for the
+share its own room needs to hold its own minimum, worked out from that room's
+own stored fit and its own targets, one room at a time. This replaces the
+zero of 13 December. Planning the whole house together (option (b) above) is
+not the direction: the owner rejected a joint simulation as too risky to the
+planner that works. The rooms are still planned one after another; nothing is
+iterated and the room search is unchanged.
+
+**As built** (`planning.ts`, `roomRestHeaterHolding`;
+`room-model-capture.ts`). One fixed pass after every room's forcing has been
+built as before:
+
+1. For each planned room whose heater another room's model uses, the capture
+   works out what its heater needs over the plan to keep the room at its own
+   target for each quarter (in Off mode its Off temperature, or its dew point
+   protection figure). It starts from the room's present reading and uses the
+   room's own stored fit with the forcing already built for it: its connected
+   rooms as they are forecast or held, the weather, and no warmth from a
+   connected heater whose room is itself in Off mode. Each quarter is the
+   model's exact step (`stepRoomRest`): while the room is above its target
+   and stays there with the heater off, nothing; otherwise the power that
+   ends the quarter at the target.
+2. *Never more than holding.* A room below its target runs its heater flat
+   out until it is there. That surge is not counted: a quarter counts for the
+   lesser of what the step needs and the continuous power that holds the
+   target in that quarter's conditions (`holdingPowerKw`), and never for more
+   than the heater's rated power, nor for anything in a quarter in which the
+   room may not be heated (the summer lockout). The delay of a floor slab is
+   left out of this figure: holding is a steady quantity.
+3. That power is the connected heater's input to the room next to it in the
+   quarters its own room is in Off mode: for a heater counted while it runs,
+   the power as a share of its rated power, between 0 and 1; for a heater
+   counted per kWh, the power itself. A heat pump that holds its room at part
+   load runs for longer than that share, so the share understates it.
+4. Outside those quarters nothing changes: the heater runs as it usually
+   does, number for number. A test compares the two exactly.
+
+**When it cannot be worked out.** The heater's room has no stored fit, is not
+planned from it in this plan, has no present reading, has no target, or its
+figures do not give a number: the heater counts for nothing in those
+quarters, as on 13 December. The room next to it is still planned, and the
+plan carries a warning naming both rooms (`room_connected_heater_off_unknown`).
+The code is not in the routine list of `planner/planning-warnings.ts`, so it
+shows as a warning and no planner artifact changes.
+
+**Why it cannot overstate.** The share is what the heater's own room needs
+with no help from this plan's other decisions. If the plan heats that room
+more (to warm it up, or because electricity is cheap), the neighbour gets
+more warmth than counted; it is never counted on for more than holding
+needs. A neighbour that is credited too little has its own heater planned
+for the rest, as before.
+
+**What this leaves approximate.** The heater's room is taken to be held at
+its target, not at whatever the plan decides for it; the connected rooms'
+temperatures are still held or forecast as above; and a room that is itself
+warmed by a third room's heater in Off mode has its own need worked out
+without that warmth, so its share is, if anything, too large by that amount.
+That last case is the one direction in which the figure can exceed what the
+plan does; it is bounded by the holding power and the rated power, and is
+recorded here for the owner.
+
+**Cost.** Closed form: two steps of the room's equation per quarter for each
+room whose heater another room uses. Nothing is read, fitted or stored.
 
 ## Sunlight in the stored days (13 December 2026)
 

@@ -338,9 +338,13 @@ is in Off mode, that room is not assumed warm:
   temperature in those quarters, never warmer. Where its ordinary forecast is
   colder than that, the colder figure stands, so the change can only lower
   what a neighbour is taken to give.
-- *Its heater.* A connected room's heater gives the planned room no warmth in
-  those quarters. A heater that the plan does run there is then not counted:
-  the direction that cannot overstate warmth.
+- *Its heater.* Since 14 December 2026 a connected room's heater counts in
+  those quarters for what its own room needs to hold its own minimum, worked
+  out from that room's own stored fit, one room at a time, and never for more
+  (the 13 December build counted nothing). Where that cannot be worked out
+  it counts for nothing and the plan says so, naming both rooms
+  (`room_connected_heater_off_unknown`). See
+  [the room model](room-rest-model.md#a-connected-heater-in-off-mode-counts-for-what-holds-its-own-room-owner-14-december-2026).
 - *No present reading.* The connected room is forecast as before, and the plan
   says so in a note that names both rooms (`room_connected_off_unread`). No
   room is left out and nothing fails.
@@ -349,9 +353,10 @@ is in Off mode, that room is not assumed warm:
 
 Counting a neighbour's heater exactly when the plan runs it, and a neighbour's
 temperature as the plan's own projection of it, needs the rooms planned
-together. That is recorded as the follow-up in
+together. The owner rejected that on 14 December 2026 as too risky to the
+planner that works; it is recorded as superseded in
 [the room resting-temperature model](room-rest-model.md), "Connected rooms in
-Off mode", and is not built.
+Off mode", and is not the direction.
 
 ### Hot water (built 5 December 2026)
 
