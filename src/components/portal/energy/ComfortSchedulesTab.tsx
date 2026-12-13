@@ -456,8 +456,9 @@ const ComfortSchedulesTab: React.FC<{
                       ['high_temperature_c', 'high-temp'] as const,
                     ]).map(([field, mode]) => {
                       const off = field === 'off_temperature_c';
-                      // While the box is ticked the room is held above its dew point and the Off temperature is not used.
-                      const locked = off && aboveDewPoint;
+                      // While the box is ticked the room is held above its dew point, never below the Off temperature:
+                      // the field stays the household's own figure and is then the least the room is held at.
+                      const least = off && aboveDewPoint;
                       return (
                       <div key={field} className="flex flex-col rounded-lg border p-3">
                         {/* In a narrow card the box drops under the name; the cards stay one height and their fields one line. */}
@@ -472,8 +473,8 @@ const ComfortSchedulesTab: React.FC<{
                               title={!dew?.measured
                                 ? t('Kräver en fuktgivare för rummet i SHS-appen.', 'Needs a humidity sensor for this room in the SHS app.')
                                 : heldAt !== null
-                                  ? t(`Rummet hålls ${DEW_POINT_SPREAD_C} °C över sin daggpunkt det senaste dygnet (${dew.dew_point_c!.toFixed(1)} °C), i stället för Av-temperaturen.`,
-                                    `The room is held ${DEW_POINT_SPREAD_C} °C above its dew point over the last day (${dew.dew_point_c!.toFixed(1)} °C), in place of the Off temperature.`)
+                                  ? t(`Rummet hålls ${DEW_POINT_SPREAD_C} °C över sin daggpunkt det senaste dygnet (${dew.dew_point_c!.toFixed(1)} °C), aldrig under Av-temperaturen: just nu ${heldAt.toFixed(1)} °C.`,
+                                    `The room is held ${DEW_POINT_SPREAD_C} °C above its dew point over the last day (${dew.dew_point_c!.toFixed(1)} °C), never below the Off temperature: ${heldAt.toFixed(1)} °C now.`)
                                   : t('Rummets fuktvärden för det senaste dygnet saknas; Av-temperaturen gäller tills de finns igen.',
                                     'The room has no humidity readings for the last day; the Off temperature applies until it has.')}
                             >
@@ -491,14 +492,16 @@ const ComfortSchedulesTab: React.FC<{
                           )}
                         </div>
                         <div className="mt-auto flex items-center gap-2 pt-2">
+                          {least && <span className="text-sm text-muted-foreground">{t('lägst', 'min')}</span>}
                           <Input
                             id={`${selectedId}-${field}`}
-                            disabled={!canEdit || locked}
+                            disabled={!canEdit}
                             type="number"
                             min={5}
                             max={30}
                             step={0.5}
-                            value={locked && heldAt !== null ? Number(heldAt.toFixed(1)) : draft[field]}
+                            value={draft[field]}
+                            title={least ? t('Lägsta temperatur rummet hålls vid i Av-läge.', 'The lowest temperature the room is held at in Off mode.') : undefined}
                             className="h-9 tabular-nums"
                             onChange={event => {
                               const value = Number(event.target.value);

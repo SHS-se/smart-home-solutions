@@ -497,8 +497,8 @@ test.describe('staff navigation shell', () => {
     await expect(selected.getByRole('grid')).toHaveCount(0);
   });
 
-  test('a room that measures humidity is held above its dew point in Off until the box is cleared', async ({ page, context }) => {
-    // Synthetic hours: 20 °C at 60 % is a dew point of 12.0 °C, so 17.0 °C is held.
+  test('a room that measures humidity is held above its dew point in Off, never below its Off temperature, until the box is cleared', async ({ page, context }) => {
+    // Synthetic hours: 20 °C at 60 % is a dew point of 12.0 °C, so 17.0 °C is held: above the 12 °C Off temperature.
     const schedules = await mockComfortLink(context);
     const hour = Math.floor(Date.now() / 3_600_000);
     await context.route('**/rest/v1/rpc/get_energy_room_dew_points', route => route.fulfill({ json: [
@@ -518,9 +518,17 @@ test.describe('staff navigation shell', () => {
     const box = selected.getByRole('checkbox', { name: 'över daggpunkt' });
     const off = selected.getByLabel('Av / frostskydd', { exact: true });
     await expect(box).toBeChecked();
-    // While ticked the field shows what the room is held at and cannot be changed.
-    await expect(off).toBeDisabled();
-    await expect(off).toHaveValue('17');
+    // While ticked the field is still the room's own Off temperature, marked as the least it is held at, and can be changed.
+    // The box's title says what the room is held at now.
+    await expect(off).toBeEnabled();
+    await expect(off).toHaveValue('12');
+    const offCard = off.locator('xpath=ancestor::div[contains(@class,"rounded-lg")][1]');
+    await expect(offCard.getByText('lägst', { exact: true })).toBeVisible();
+    await expect(offCard.locator('[title*="aldrig under Av-temperaturen: just nu 17.0 °C"]')).toHaveCount(1);
+    // An Off temperature above the dew point figure is then what holds.
+    await off.fill('18');
+    await expect(offCard.locator('[title*="aldrig under Av-temperaturen: just nu 18.0 °C"]')).toHaveCount(1);
+    await off.fill('12');
     // The three temperatures keep one size, with their fields on one line.
     const fields = [off, selected.getByLabel('Sänkt temperatur', { exact: true }), selected.getByLabel('Komfort', { exact: true })];
     const cards = await Promise.all(fields.map(field => field.locator('xpath=ancestor::div[contains(@class,"rounded-lg")][1]').boundingBox()));
@@ -542,6 +550,7 @@ test.describe('staff navigation shell', () => {
     await expect(box).not.toBeChecked();
     await expect(off).toBeEnabled();
     await expect(off).toHaveValue('12');
+    await expect(offCard.getByText('lägst', { exact: true })).toHaveCount(0);
     await selected.getByRole('button', { name: 'Spara', exact: true }).click();
     await expect(selected.getByRole('button', { name: 'Spara', exact: true })).toBeDisabled();
     expect(saved).toHaveLength(1);

@@ -52,9 +52,19 @@ Deno.test('a ticked room is held above its dew point in Off, and its Setback and
   assertEquals(resolveRoomTargets(FOUR, 'Europe/Stockholm', ticked, { dew_point_c: 14 }).target_c, [18, 21, 19, 18]);
   // A dew point that would ask for more than Comfort asks for Comfort.
   assertEquals(resolveRoomTargets(FOUR, 'Europe/Stockholm', ticked, { dew_point_c: 20 }).target_c, [18, 21, 21, 18]);
-  // A dry house in hard frost: the dew point is far below zero and the editor's lowest figure is what is held.
-  assertEquals(dewPointProtectionC(ticked, -12), DEW_POINT_FLOOR_C);
-  assertEquals(resolveRoomTargets(FOUR, 'Europe/Stockholm', ticked, { dew_point_c: -12 }).target_c, [18, 21, 5, 18]);
+  // A dry house in hard frost: the dew point is far below zero, and the Off temperature is the least the room is held at
+  // (owner, 13 December 2026). Whichever is higher holds, to the tenth of a degree.
+  assertEquals(dewPointProtectionC(ticked, -12), 12);
+  assertEquals(resolveRoomTargets(FOUR, 'Europe/Stockholm', ticked, { dew_point_c: -12 }).target_c, [18, 21, 12, 18]);
+  assertEquals(dewPointProtectionC(ticked, 6.9), 12);
+  assertEquals(dewPointProtectionC(ticked, 7.1), 12.1);
+  assertEquals(dewPointProtectionC(routineOf(fourModes(), { off_above_dew_point: true, off_temperature_c: 8.5 }), 0), 8.5);
+  assertEquals(dewPointProtectionC(routineOf(fourModes(), { off_above_dew_point: true, off_temperature_c: 5 }), 3.2), 8.2);
+  // Never above Comfort, even where the Off temperature itself were stored above it; never below the editor's lowest figure;
+  // and an Off temperature that is not a number fails nothing.
+  assertEquals(dewPointProtectionC(routineOf(fourModes(), { off_above_dew_point: true, off_temperature_c: 25 }), 0), 21);
+  assertEquals(dewPointProtectionC(routineOf(fourModes(), { off_above_dew_point: true, off_temperature_c: 2 }), -12), DEW_POINT_FLOOR_C);
+  assertEquals(dewPointProtectionC(routineOf(fourModes(), { off_above_dew_point: true, off_temperature_c: NaN }), -12), DEW_POINT_FLOOR_C);
   // In a vacation the same figure is what every quarter is held at.
   assertEquals(resolveRoomTargets(FOUR, 'Europe/Stockholm', ticked, { dew_point_c: 9.4, vacation: [true, true, true, true] }),
     { modes: ['off', 'off', 'off', 'off'], target_c: [14.4, 14.4, 14.4, 14.4] });
