@@ -79,6 +79,8 @@ export function sunDownThroughHour(epochHour: number, at: SunLocation): boolean 
 /** Each hour's irradiance on the three walls; NaN where the horizontal irradiance is
  * unknown while the sun is up, and nothing on any wall in an unreported hour of night. */
 export function hourlyWallIrradiance(series: HourlyRoomSeries, at: SunLocation): [Float64Array, Float64Array, Float64Array] {
+  const kept = keptWallIrradiance(series, at);
+  if (kept) return kept;
   const count = series.solar_w_m2.length, walls: [Float64Array, Float64Array, Float64Array] = [new Float64Array(count), new Float64Array(count), new Float64Array(count)];
   for (let t = 0; t < count; t++) {
     const horizontal = series.solar_w_m2[t];
@@ -87,4 +89,21 @@ export function hourlyWallIrradiance(series: HourlyRoomSeries, at: SunLocation):
     for (let k = 0; k < 3; k++) walls[k][t] = hour[k];
   }
   return walls;
+}
+
+/** The walls' irradiance carried with the series, when it was worked out for these hours at this place. */
+export function keptWallIrradiance(series: HourlyRoomSeries, at: SunLocation): [Float64Array, Float64Array, Float64Array] | null {
+  const kept = series.wall_w_m2;
+  return kept && kept.latitude === at.latitude && kept.longitude === at.longitude && kept.walls[0].length === series.solar_w_m2.length ? kept.walls : null;
+}
+
+/**
+ * The same history carrying its walls' irradiance, so that it is worked out once however many
+ * times the history, or a run of its hours, is fitted or forecast (hourly.ts, `wall_w_m2`).
+ * Nothing is changed by it: every reader gets the figures it would have computed.
+ */
+export function withWallIrradiance(series: HourlyRoomSeries, at: SunLocation): HourlyRoomSeries {
+  if (keptWallIrradiance(series, at)) return series;
+  const { wall_w_m2: _stale, ...bare } = series;
+  return { ...bare, wall_w_m2: { latitude: at.latitude, longitude: at.longitude, walls: hourlyWallIrradiance(bare, at) } };
 }

@@ -60,6 +60,14 @@ export interface HourlyRoomSeries {
   peer_undirected_kw?: (Float64Array | null)[];
   /** Whether each connected room's heater is a heat pump, in `peers` order. */
   peer_heat_pump?: boolean[];
+  /**
+   * The irradiance on the south, east and west walls in each of these hours, worked out once from
+   * `solar_w_m2` for the place named (sun.ts, `withWallIrradiance`) so that the many fits of one
+   * refit do not each work out where the sun stood. It is exactly what `hourlyWallIrradiance`
+   * computes and is only ever a saving: absent, or for another place, it is computed. Whoever
+   * changes `solar_w_m2` must leave it out.
+   */
+  wall_w_m2?: { latitude: number; longitude: number; walls: [Float64Array, Float64Array, Float64Array] };
 }
 
 /** What was read beside the series' hours, its humidity and its connected rooms' heaters, with `change` applied to each array; nothing when it carries none. */
@@ -69,7 +77,8 @@ function humidityOf(series: HourlyRoomSeries, change: (values: Float64Array) => 
     ...(series.peer_humidity_pct ? { peer_humidity_pct: series.peer_humidity_pct.map(values => values ? change(values) : null) } : {}),
     ...(series.peer_heater_kw ? { peer_heater_kw: series.peer_heater_kw.map(values => values ? change(values) : null) } : {}),
     ...(series.peer_undirected_kw ? { peer_undirected_kw: series.peer_undirected_kw.map(values => values ? change(values) : null) } : {}),
-    ...(series.peer_heat_pump ? { peer_heat_pump: [...series.peer_heat_pump] } : {}) };
+    ...(series.peer_heat_pump ? { peer_heat_pump: [...series.peer_heat_pump] } : {}),
+    ...(series.wall_w_m2 ? { wall_w_m2: { ...series.wall_w_m2, walls: [change(series.wall_w_m2.walls[0]), change(series.wall_w_m2.walls[1]), change(series.wall_w_m2.walls[2])] } } : {}) };
 }
 
 const HOUR_MS = 3_600_000;

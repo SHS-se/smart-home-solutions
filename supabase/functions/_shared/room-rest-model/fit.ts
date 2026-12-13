@@ -35,7 +35,7 @@
  */
 import type { HeatPumpDrawResponse } from "../planner/models/room/heat-pump-draw.ts";
 import { dayMeanOutdoor, type HourlyRoomSeries } from "./hourly.ts";
-import { hourlyWallIrradiance, sunDownThroughHour, type SunLocation } from "./sun.ts";
+import { hourlyWallIrradiance, keptWallIrradiance, sunDownThroughHour, type SunLocation } from "./sun.ts";
 
 /** Unobserved surroundings (ground, unmetered spaces) are taken to be no colder
  * than this: with a nonnegative constant their temperature is
@@ -217,12 +217,14 @@ interface Steps { n: number; p: number; x: Float64Array; y: Float64Array; at: In
  * With the home's location, an unreported hour of night counts as known: it is dark. */
 export function solarKnown(series: HourlyRoomSeries, location: SunLocation | null = null): boolean {
   let usable = 0, known = 0, lit = 0;
+  // With the walls' irradiance already worked out, an unreported hour is a night hour exactly where it is zero there.
+  const walls = location ? keptWallIrradiance(series, location) : null;
   for (let t = 0; t < series.room_c.length; t++) {
     if (Number.isNaN(series.room_c[t] + series.outdoor_c[t])) continue;
     usable++;
     const sun = series.solar_w_m2[t];
     if (Number.isNaN(sun)) {
-      if (location && sunDownThroughHour(series.start_hour + t, location)) known++;
+      if (location && (walls ? walls[0][t] === 0 : sunDownThroughHour(series.start_hour + t, location))) known++;
       continue;
     }
     known++;
@@ -254,7 +256,9 @@ function buildSteps(series: HourlyRoomSeries, delayed: Float64Array | null, allo
   // heater given as an input. A connected room whose exchange depends on its door has three columns:
   // door open, door shut, door not known.
   const count = series.room_c.length, peers = series.peer_c.length, peerColumns = peers + 2 * (doors?.filter(Boolean).length ?? 0), p = 3 + peerColumns + (walls ? walls.length : 0) + (delayed ? 1 : 0) + (delayed && range ? 1 : 0) + (day ? 1 : 0) + heaters.length;
-  const x: number[] = [], y: number[] = [], at: number[] = [];
+  // Written straight into arrays sized for every step; a step that is left out is written over by the next.
+  const rows = Math.max(0, count - 1), x = new Float64Array(rows * p), y = new Float64Array(rows), at = new Int32Array(rows);
+  let n = 0, k = 0;
   for (let t = 0; t + 1 < count; t++) {
     const a = series.room_c[t], b = series.room_c[t + 1];
     const outdoor = (series.outdoor_c[t] + series.outdoor_c[t + 1]) / 2;
@@ -265,30 +269,32 @@ function buildSteps(series: HourlyRoomSeries, delayed: Float64Array | null, allo
     const slow = day ? (day[t] + day[t + 1]) / 2 : 0;
     if (Number.isNaN(a + b + outdoor + heat + sun + slow) || (allowed && Number.isNaN(allowed[t] + allowed[t + 1]))) continue;
     // An hour in which a connected heater's electricity is not known is left out, as one of the room's own would be.
-    if (heaters.some(heater => Number.isNaN(heater.kw[t] + heater.kw[t + 1]))) continue;
-    const mid = (a + b) / 2, from = x.length;
-    x.push(1, outdoor - mid);
+    let known = true;
+    for (let h = 0; h < heaters.length && known; h++) known = !Number.isNaN(heaters[h].kw[t] + heaters[h].kw[t + 1]);
+    if (!known) continue;
+    const mid = (a + b) / 2, from = k;
+    x[k++] = 1; x[k++] = outdoor - mid;
     let complete = true;
     for (let j = 0; j < peers; j++) {
       const peer = (series.peer_c[j][t] + series.peer_c[j][t + 1]) / 2;
       if (Number.isNaN(peer)) { complete = false; break; }
       const door = doors?.[j];
-      if (!door) { x.push(peer - mid); continue; }
+      if (!door) { x[k++] = peer - mid; continue; }
       // Open only when open at both ends of the step. A step whose door is not known keeps a figure of its own.
-      const known = !Number.isNaN(door.state[t] + door.state[t + 1]), open = known && door.state[t] === 1 && door.state[t + 1] === 1;
-      x.push(known && open ? peer - mid : 0, known && !open ? peer - mid : 0, known ? 0 : peer - mid);
+      const seen = !Number.isNaN(door.state[t] + door.state[t + 1]), open = seen && door.state[t] === 1 && door.state[t + 1] === 1;
+      x[k++] = seen && open ? peer - mid : 0; x[k++] = seen && !open ? peer - mid : 0; x[k++] = seen ? 0 : peer - mid;
     }
-    if (!complete) { x.length = from; continue; }
-    x.push(fixedSink ? REST_REFERENCE_C - mid : 0);
-    if (walls) for (const wall of walls) x.push((wall[t] + wall[t + 1]) / 2);
-    if (delayed) x.push(heat);
-    if (delayed && range) x.push(heat * (Math.min(range.to_c, Math.max(range.from_c, outdoor)) - range.from_c));
-    if (day) x.push(slow);
-    for (const heater of heaters) x.push((connectedHeaterAt(heater.kw, heater.form, t) + connectedHeaterAt(heater.kw, heater.form, t + 1)) / 2);
-    y.push(b - a);
-    at.push(t);
+    if (!complete) { k = from; continue; }
+    x[k++] = fixedSink ? REST_REFERENCE_C - mid : 0;
+    if (walls) for (let w = 0; w < walls.length; w++) x[k++] = (walls[w][t] + walls[w][t + 1]) / 2;
+    if (delayed) x[k++] = heat;
+    if (delayed && range) x[k++] = heat * (Math.min(range.to_c, Math.max(range.from_c, outdoor)) - range.from_c);
+    if (day) x[k++] = slow;
+    for (let h = 0; h < heaters.length; h++) x[k++] = (connectedHeaterAt(heaters[h].kw, heaters[h].form, t) + connectedHeaterAt(heaters[h].kw, heaters[h].form, t + 1)) / 2;
+    y[n] = b - a;
+    at[n++] = t;
   }
-  return { n: y.length, p, x: Float64Array.from(x), y: Float64Array.from(y), at: Int32Array.from(at) };
+  return { n, p, x: x.subarray(0, n * p), y: y.subarray(0, n), at: at.subarray(0, n) };
 }
 
 /** Solve the rows and columns in `free`; other coefficients stay zero. */
@@ -352,26 +358,81 @@ function nonnegative(A: Float64Array, c: Float64Array, p: number): Float64Array 
   return theta;
 }
 
+/**
+ * The value that sorting the first `count` of `values` would put at `rank`, found without sorting
+ * the rest (Hoare's selection). It is the very figure a full sort gives; `values` is reordered.
+ */
+function valueAtRank(values: Float64Array, count: number, rank: number): number {
+  let low = 0, high = count - 1;
+  while (low < high) {
+    const pivot = values[(low + high) >> 1];
+    let i = low, j = high;
+    while (i <= j) {
+      while (values[i] < pivot) i++;
+      while (values[j] > pivot) j--;
+      if (i <= j) { const swap = values[i]; values[i] = values[j]; values[j] = swap; i++; j--; }
+    }
+    if (rank <= j) high = j; else if (rank >= i) low = i; else break;
+  }
+  return values[rank];
+}
+
+/** The sum of `a[i] * b[i]` over the first `n`, in order. Small on purpose: these two loops are where a fit spends its time. */
+function sumProducts(a: Float64Array, b: Float64Array, n: number): number {
+  let sum = 0;
+  for (let i = 0; i < n; i++) sum += a[i] * b[i];
+  return sum;
+}
+/** `out[i] = a[i] * b[i]` over the first `n`. */
+function products(a: Float64Array, b: Float64Array, n: number, out: Float64Array): void {
+  for (let i = 0; i < n; i++) out[i] = a[i] * b[i];
+}
+/** `out[i] += a[i] * scale` over the first `n`. */
+function addScaled(a: Float64Array, scale: number, n: number, out: Float64Array): void {
+  for (let i = 0; i < n; i++) out[i] += a[i] * scale;
+}
+/** Two such sums in one pass, written to `out[at]` and `out[to]`; each is the same figure `sumProducts` gives. */
+function sumProductsTwice(a: Float64Array, first: Float64Array, second: Float64Array, n: number, out: Float64Array, at: number, to: number): void {
+  let one = 0, two = 0;
+  for (let i = 0; i < n; i++) { const value = a[i]; one += value * first[i]; two += value * second[i]; }
+  out[at] = one; out[to] = two;
+}
+
 interface Prior { column: number; value: number; information: number }
 interface Solved { steps: Steps; theta: Float64Array; weight: Float64Array; residual: Float64Array; A: Float64Array }
+/** What the candidate delays of one search have in common: the same steps with the same weights, differing only in the
+ * `varying` columns (the heater's). The first round's sums over every other column are made once and kept here. */
+interface SharedSums { varying: readonly number[]; A: Float64Array | null; c: Float64Array | null; columns: Float64Array[] | null }
 
 /** `base` is each step's weight before sporadic disturbances are down-weighted. `prior` is the
  * heater's default; `outdoorPrior`, when the heater follows the outdoor temperature, its default of not doing so. */
-function solveSteps(steps: Steps, prior: Prior | null, base: Float64Array | null = null, outdoorPrior: Prior | null = null): Solved {
+function solveSteps(steps: Steps, prior: Prior | null, base: Float64Array | null = null, outdoorPrior: Prior | null = null, shared: SharedSums | null = null): Solved {
   const { n, p, x, y } = steps, weight = new Float64Array(n).fill(1), residual = new Float64Array(n);
-  const heater = prior?.column ?? -1;
+  const heater = prior?.column ?? -1, passive = new Float64Array(n);
+  // Each column on its own, so that every sum below is one pass over two plain arrays. A sum is taken
+  // over the steps in order, as it always was, so it comes to the same figure to the last bit; only
+  // how fast it is reached changed (room-rest-model.md, "A refit that runs out of CPU").
+  const column = (a: number) => { const out = new Float64Array(n); for (let i = 0, at = a; i < n; i++, at += p) out[i] = x[at]; return out; };
+  const columns = Array.from({ length: p }, (_, a) => shared?.columns && !shared.varying.includes(a) ? shared.columns[a] : column(a));
+  if (shared && !shared.columns) shared.columns = columns;
+  const counted = new Float64Array(n), weighted = new Float64Array(n), fitted = new Float64Array(n), quiet = heater < 0 ? null : columns[heater];
   let theta = new Float64Array(p), A = new Float64Array(p * p);
   for (let round = 0; round <= ROBUST_ROUNDS; round++) {
-    A = new Float64Array(p * p);
-    const c = new Float64Array(p);
-    for (let i = 0; i < n; i++) {
-      const w = weight[i] * (base ? base[i] : 1), row = i * p;
-      for (let a = 0; a < p; a++) {
-        const wa = w * x[row + a];
-        c[a] += wa * y[i];
-        for (let b = a; b < p; b++) A[a * p + b] += wa * x[row + b];
-      }
+    // In the first round every step has its starting weight, so candidates that share their steps share these sums.
+    const kept = round === 0 && shared?.A && shared.c ? shared : null, c = kept ? Float64Array.from(kept.c!) : new Float64Array(p);
+    A = kept ? Float64Array.from(kept.A!) : new Float64Array(p * p);
+    for (let i = 0; i < n; i++) counted[i] = base ? weight[i] * base[i] : weight[i];
+    for (let a = 0; a < p; a++) {
+      const own = !kept || kept.varying.includes(a), others: number[] = [];
+      for (let b = a; b < p; b++) if (own || kept!.varying.includes(b)) others.push(b);
+      if (!others.length) continue;
+      products(counted, columns[a], n, weighted);
+      if (own) c[a] = sumProducts(weighted, y, n);
+      let k = 0;
+      for (; k + 1 < others.length; k += 2) sumProductsTwice(weighted, columns[others[k]], columns[others[k + 1]], n, A, a * p + others[k], a * p + others[k + 1]);
+      if (k < others.length) A[a * p + others[k]] = sumProducts(weighted, columns[others[k]], n);
     }
+    if (round === 0 && shared && !shared.A) { shared.A = Float64Array.from(A); shared.c = Float64Array.from(c); }
     for (let a = 0; a < p; a++) for (let b = 0; b < a; b++) A[a * p + b] = A[b * p + a];
     for (const stated of [prior, outdoorPrior]) {
       if (!stated) continue;
@@ -379,26 +440,38 @@ function solveSteps(steps: Steps, prior: Prior | null, base: Float64Array | null
       c[stated.column] += stated.information * stated.value;
     }
     theta = nonnegative(A, c, p);
-    const passive: number[] = [];
+    fitted.fill(0);
+    for (let a = 0; a < p; a++) addScaled(columns[a], theta[a], n, fitted);
+    let off = 0;
     for (let i = 0; i < n; i++) {
-      let fitted = 0;
-      for (let a = 0; a < p; a++) fitted += x[i * p + a] * theta[a];
-      residual[i] = y[i] - fitted;
-      if (heater < 0 || x[i * p + heater] <= HEATED_KW / 5) passive.push(Math.abs(residual[i]));
+      residual[i] = y[i] - fitted[i];
+      if (!quiet || quiet[i] <= HEATED_KW / 5) passive[off++] = Math.abs(residual[i]);
     }
-    if (round === ROBUST_ROUNDS || !passive.length) break;
-    passive.sort((a, b) => a - b);
-    const spread = 1.4826 * passive[passive.length >> 1];
+    if (round === ROBUST_ROUNDS || !off) break;
+    const spread = 1.4826 * valueAtRank(passive, off, off >> 1);
     if (!(spread > 0)) break;
     // Sporadic unmetered heat or airing shows up as large heater-off residuals.
     // Heated steps keep full weight: they are the only evidence of the heater.
-    for (let i = 0; i < n; i++) {
-      const off = heater < 0 || x[i * p + heater] <= HEATED_KW / 5;
-      weight[i] = off ? Math.min(1, ROBUST_SCALES * spread / Math.abs(residual[i] || spread)) : 1;
-    }
+    for (let i = 0; i < n; i++) weight[i] = !quiet || quiet[i] <= HEATED_KW / 5 ? Math.min(1, ROBUST_SCALES * spread / Math.abs(residual[i] || spread)) : 1;
   }
   if (base) for (let i = 0; i < n; i++) weight[i] *= base[i];
   return { steps, theta, weight, residual, A };
+}
+
+/**
+ * The same steps for another delay of the room's own heater: only the heater's columns are written
+ * again, each exactly as `buildSteps` writes it. False, with nothing useful left in `steps`, when the
+ * delayed power is unknown in one of the steps: the caller then builds the steps in full.
+ */
+function retargetSteps(steps: Steps, series: HourlyRoomSeries, delayed: Float64Array, column: number, range: { from_c: number; to_c: number } | null): boolean {
+  const { n, p, x, at } = steps;
+  for (let i = 0; i < n; i++) {
+    const t = at[i], heat = (delayed[t] + delayed[t + 1]) / 2;
+    if (Number.isNaN(heat)) return false;
+    x[i * p + column] = heat;
+    if (range) x[i * p + column + 1] = heat * (Math.min(range.to_c, Math.max(range.from_c, (series.outdoor_c[t] + series.outdoor_c[t + 1]) / 2)) - range.from_c);
+  }
+  return true;
 }
 
 export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions = {}): RoomRestModel | null {
@@ -431,15 +504,24 @@ export function fitRoomRest(series: HourlyRoomSeries, options: RoomRestOptions =
   });
   // Recent behaviour counts for more; old hours still pin down what recent ones cannot.
   const halfLife = options.recency_half_life_days, newest = kw.length - 1;
-  const recency = (steps: Steps): Float64Array | null => halfLife && halfLife > 0
-    ? Float64Array.from(steps.at, t => Math.pow(0.5, (newest - t) / (halfLife * 24))) : null;
+  const aged = halfLife && halfLife > 0 ? Float64Array.from(kw, (_, t) => Math.pow(0.5, (newest - t) / (halfLife * 24))) : null;
+  const recency = (steps: Steps): Float64Array | null => aged ? Float64Array.from(steps.at, t => aged[t]) : null;
   let lag = lags.length === 1 ? lags[0] : 0;
   if (rated && heatedHours > 0 && lags.length > 1) {
     // Every candidate is judged on the same heater-influenced hours.
     const ordered = [...lags].sort((a, b) => a - b), allowed = delayedHeaterKw(kw, ordered[ordered.length - 1]);
+    // The candidates' steps are the hours in which the longest delay is known, so they are the same
+    // steps for every candidate and only the heater's columns differ. They are built once, for the
+    // longest delay, and the heater's columns are written again for each candidate; the first
+    // round's sums over the other columns are likewise made once. Should a candidate's delayed
+    // power be unknown in one of those steps, its steps are built in full as before.
+    const common = buildSteps(series, allowed, allowed, walls, fixedSink, day, range, doors, heaters), commonBase = recency(common);
+    const sums: SharedSums = { varying: range ? [column, column + 1] : [column], A: null, c: null, columns: null };
+    let intact = true;
     const heatedError = (candidate: number): number => {
-      const candidateSteps = buildSteps(series, delayedHeaterKw(kw, candidate), allowed, walls, fixedSink, day, range, doors, heaters);
-      const solved = solveSteps(candidateSteps, prior, recency(candidateSteps), outdoorPrior);
+      const delayed = delayedHeaterKw(kw, candidate), reused = intact && (intact = retargetSteps(common, series, delayed, column, range));
+      const candidateSteps = reused ? common : buildSteps(series, delayed, allowed, walls, fixedSink, day, range, doors, heaters);
+      const solved = reused ? solveSteps(common, prior, commonBase, outdoorPrior, sums) : solveSteps(candidateSteps, prior, recency(candidateSteps), outdoorPrior);
       let error = 0, influenced = 0;
       for (let i = 0; i < solved.steps.n; i++) {
         const t = solved.steps.at[i];

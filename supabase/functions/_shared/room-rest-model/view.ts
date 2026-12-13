@@ -12,7 +12,7 @@ import { fitRoomRest, type RoomRestModel, type RoomRestOptions } from "./fit.ts"
 import { heaterCPerKwh, heaterOffChangeCPerH, holdingPowerKw, hourlyConnectedHeaterWarming, hourlyGivenWarming, hourlySunWarming, restTemperature, returnHalfLifeH, roomRestAtDoor, steadyLiftCPerKw, sunWarms } from "./forecast.ts";
 import { doorCandidates, doorPlanShare, roomDoors, type DoorSplit, type RoomDoor } from "./door.ts";
 import { chooseConnectedHeaters, withConnectedHeating, type ConnectedHeaterNote } from "./connected-heaters.ts";
-import { SUN_WALLS, type SunWall } from "./sun.ts";
+import { SUN_WALLS, withWallIrradiance, type SunWall } from "./sun.ts";
 import { heldOutRoomRestCheck, type RoomRestCheck } from "./evidence.ts";
 import type { ThermometerChange } from "./thermometers.ts";
 
@@ -282,7 +282,9 @@ export function fitRoomRestHistory(recorded: HourlyRoomSeries, options: RoomRest
   const directed = options.default_heating === false ? { series: recorded, assumed: 0 } : withDefaultHeatingDirection(recorded, options.location?.latitude);
   const { series: measured, removed } = withoutUnmovingReadings(directed.series, options.unmoving_hours ?? UNMOVING_HOURS);
   // The shares shown are of measured readings; the model also uses short bridged gaps.
-  const present = peerShares(measured), all = withConnectedHeating(bridgePeerGaps(measured), options.location?.latitude);
+  const present = peerShares(measured), heated = withConnectedHeating(bridgePeerGaps(measured), options.location?.latitude);
+  // Where the sun stood in each hour is worked out once for every fit and trial below.
+  const all = options.location ? withWallIrradiance(heated, options.location) : heated;
   const { peers } = choosePeers(all, options), series = selectPeers(all, peers);
   const fitted = fitRoomRest(series, options);
   // A heat pump's draw is learned beside the room model from the same hours (heat-pump-draw.ts).

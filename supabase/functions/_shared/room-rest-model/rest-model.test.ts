@@ -6,7 +6,7 @@ import { DEFAULT_HEATING_RATE_C_PER_H, fitRoomRest, heatedOutdoorRange, type Roo
 import { readStoredRoomRest } from "./planning.ts";
 import { roomHeatedByHeatPump } from "./stored.ts";
 import { heaterCPerKwh, holdingPowerKw, hourlySunWarming, plannerRoomModel, restTemperature, steadyLiftCPerKw, stepRoomRest, sunWarmingCPerH, surroundingsWarmingCPerH } from "./forecast.ts";
-import { SUN_WALLS, sunDownThroughHour, sunPosition, wallIrradiance } from "./sun.ts";
+import { hourlyWallIrradiance, SUN_WALLS, sunDownThroughHour, sunPosition, wallIrradiance, withWallIrradiance } from "./sun.ts";
 import { backtestRoomRest, HEATER_RAN_KWH, heatingRunPoints, heldOutRoomRestCheck, restDayPoints, returnBins } from "./evidence.ts";
 import { roomRestHours, roomRestView, roomRestViewFromSeries } from "./view.ts";
 import { connectedRoomKeys, roomRestRow } from "./read.ts";
@@ -428,6 +428,28 @@ Deno.test("an unreported hour of night is dark: it is known, and the fit keeps i
     if (sunDownThroughHour(series.start_hour + t, SYNTHETIC_LOCATION)) assertEquals(given[t], 0);
     else assert(Number.isNaN(given[t]));
   }
+});
+
+Deno.test("the walls' irradiance carried with a history is what would be computed, for the whole of it and any run of its hours, and only at its own place", () => {
+  // Every eleventh hour unreported, by day and by night.
+  const rows = syntheticRoomRows({ ...SUNLIT, days: 120 }).map((row, i) => Math.floor(i / 4) % 11 === 0 ? { ...row, solar_w_m2: null } : row);
+  const bare = hourlyRoomSeries(rows, PEERS), carried = withWallIrradiance(bare, SYNTHETIC_LOCATION);
+  assertEquals(withWallIrradiance(carried, SYNTHETIC_LOCATION), carried);
+  assertEquals(hourlyWallIrradiance(carried, SYNTHETIC_LOCATION), hourlyWallIrradiance(bare, SYNTHETIC_LOCATION));
+  // A run of hours carries the same run, and is fitted and forecast to the same figures as without it.
+  const cut = sliceHourly(carried, 500, 2400), plain = sliceHourly(bare, 500, 2400);
+  assertEquals(hourlyWallIrradiance(cut, SYNTHETIC_LOCATION), hourlyWallIrradiance(plain, SYNTHETIC_LOCATION));
+  const model = fitRoomRest(cut, SUN)!;
+  assert(model.sun !== null);
+  assertEquals(model, fitRoomRest(plain, SUN)!);
+  assertEquals(hourlySunWarming(cut, model, SYNTHETIC_LOCATION), hourlySunWarming(plain, model, SYNTHETIC_LOCATION));
+  // Too little sunlight known is still found to be so with it carried.
+  const dim = hourlyRoomSeries(rows.map((row, i) => i % 3 ? { ...row, solar_w_m2: null } : row), PEERS);
+  assertEquals([fitRoomRest(dim, SUN)!.sun, fitRoomRest(withWallIrradiance(dim, SYNTHETIC_LOCATION), SUN)!.sun], [null, null]);
+  // Asked for another place, it is computed for that place.
+  const elsewhere = { latitude: 40, longitude: -3 };
+  assertEquals(hourlyWallIrradiance(carried, elsewhere), hourlyWallIrradiance(bare, elsewhere));
+  assertEquals(withWallIrradiance(carried, elsewhere).wall_w_m2!.latitude, 40);
 });
 
 Deno.test("the room's own warming series reproduces the model's sun and surroundings in the planner, with the fitted mean when no forecast exists", () => {

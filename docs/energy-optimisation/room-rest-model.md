@@ -1615,7 +1615,9 @@ scaled to the check's baseline machine:
 | One plan's admission: 13 rooms' stored fits parsed, 43 connected-room forecasts and 72 hours of forcing per room, the admission request serialised | 83 ms | 61 ms | 99 kB read, 343 kB admitted |
 
 Both samples are new in that check and are held to its 1,000 ms preparation
-budget (`tests/room-rest-cpu.fixture.ts`); the whole check passed with them. Hosted CPU,
+budget (`tests/room-rest-cpu.fixture.ts`); the whole check passed with them.
+(Since 13 December 2026 the refit sample is a heavier room, with doors and
+connected heaters to try: see "A refit that runs out of CPU".) Hosted CPU,
 the pages read per refit and the figures on the owner's home are to be read
 from the `[ROOM-REST-REFIT]` log lines after the first deployment; they are
 not measured yet.
@@ -1770,6 +1772,102 @@ claimed room whose request never finishes is not handed out again until the
 others are done and its delay has passed, is then handed out after them
 although it was checked longest ago, and takes its ordinary place again once
 a request for it ends normally.
+
+### The same fit in less than half the CPU
+
+The model is unchanged: the same equation, the same steps, the same rounds of
+down-weighting, the same delay search and the same trials. Only how the
+figures are reached changed, and every sum is still taken over the same hours
+in the same order, so each result is the same number to the last bit.
+
+*Measured first.* The CPU check's room is now the heavy one
+(`tests/room-rest-cpu.fixture.ts`, `syntheticHeavyRoomSeries`): SYNTHETIC, 420
+days of hours, three connected rooms that all measure humidity so each door
+is tried, heaters in two of them tried as inputs (one kept), the sun with
+some unreported hours, and what a refit stores. On it, before any change, a
+refit made about 70 solves of four rounds each, and a profile of one process
+on the development machine gave:
+
+| Part of one refit | Before |
+|---|---|
+| The solver: sums of the normal equations, and the median of the residuals for the down-weighting | about 580 ms |
+| Building the steps, once per candidate delay | 110 ms |
+| Where the sun stood, worked out again for every fit and forecast of the refit (about twenty times) | about 60 ms |
+| Each step's weight by age, once per candidate delay | 50 ms |
+| The connected rooms' reference tables | 120 ms |
+| **The fit, and what is stored** | **900 ms + 120 ms** |
+
+About three quarters of the fit is the delay search: twelve candidate delays, each a
+whole solve, in the room's own fit and again in the held-out check of every
+door trial.
+
+*What was changed* (`fit.ts`, `sun.ts`, `connected.ts`), with the fit's time
+on the same machine after each step:
+
+| Change | Fit after |
+|---|---|
+| Steps written straight into sized arrays instead of grown lists | |
+| The solver's sums taken column by column in small loops over plain arrays, two sums to a pass | |
+| The residuals' median found by selection instead of sorting them all (once the sums were quick, the sort cost as much as they did) | 500 ms |
+| The delay search builds its steps once: every candidate has the same steps, the hours in which the longest delay is known, and only the heater's columns differ. Those columns are rewritten per candidate; the first round's sums over all other columns, and each step's weight by age, are made once | 435 ms |
+| The walls' irradiance is worked out once per refit and carried with the history (`HourlyRoomSeries.wall_w_m2`, `withWallIrradiance`); a run of hours takes the same run of it | 385 ms |
+| Remaining inner loops moved into small functions | 350 ms |
+| Reference tables: the weighted median orders its hours by a merge instead of a sort with a comparison callback (the same stable order, so the weights are added in the same order) | stored part 120 ms to 85 ms |
+
+A candidate whose delayed power is unknown in one of the shared steps cannot
+happen by construction, and is checked all the same: its steps are then built
+in full as before.
+
+*Result.* One room's whole refit as the CPU check runs it (a cold process,
+its input parsed, the median of five):
+
+| | CPU measured | Baseline CPU |
+|---|---|---|
+| Before | 1,434 ms | about 1,080 ms |
+| After | 751 ms | about 565 ms |
+
+The check's budget for this work is 1,000 baseline ms and is unchanged. With
+the heavy room the code before this change fails it, as the hosted function
+did; the lighter room it measured until now passed at 252 ms. Inside the
+process the fit itself fell from about 900 ms to about 350 ms; the rest of a
+cold request (loading the modules, parsing the hours) is the same as before.
+Hosted CPU is not measured here: it is to be read from the heaviest room's
+`fit_ms` and the function log after the deploy.
+
+*The model is the same, and a test holds it.* Six results on SYNTHETIC rooms
+were written by the code before the change (commit `07b8918`) into
+`tests/room-rest-fit-unchanged.fixture.json`: what is stored for the heavy
+room, its Model tab numbers and held-out check, the heavy room fitted with
+all three doors and both connected heaters, a room with its own heat pump
+(two heater columns in the delay search) and a slab-heated room whose delay
+the search finds and refines, without location or weighting by age. The
+present code writes the same file byte for byte on the development machine.
+`tests/room-rest-fit-unchanged.test.ts` compares to twelve significant
+figures, so that another machine's last digit of a sine or a power cannot
+fail it.
+
+*Not done, on purpose.*
+
+- No room, door or connected heater is left out because of its size, and no
+  threshold on hours was added.
+- The down-weighting rounds were not made incremental (adding only the
+  down-weighted steps' share to the first round's sums). It would save
+  roughly half of what remains, but sums in another order differ in their
+  last digits, and a figure that close to a 5 % threshold could then choose
+  another delay or door. It stays available if it is ever needed.
+- The fit was not split across requests (the model first, the door and
+  connected-heater trials in a later request). At under half the CPU it is
+  not needed now.
+
+**Limit, for the owner to know.** A fit's work is in proportion to the hours
+of history, and the stored history has no end: about 420 days now. At the
+present rate the heaviest room reaches today's failing size again when its
+history is roughly twice as long. Before then one of three things is needed,
+and each is the owner's choice: splitting the trials into a request of their
+own, making the rounds incremental as above, or fitting on a limited span
+(with a 45-day half-life an hour two years old counts about a
+hundred-thousandth of a new one). Until then a room that does run out is
+retried behind the others and planned from its last stored fit.
 
 ## Connected rooms' heaters (3 December 2026)
 

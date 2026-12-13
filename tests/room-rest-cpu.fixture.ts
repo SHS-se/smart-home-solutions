@@ -3,9 +3,10 @@
  * model as planning uses it. No household data.
  *
  * Two pieces of hosted work are measured, each in its own cold process:
- * - one room's refit: 400 days of stored hours with three connected rooms are
- *   made ready, the connected rooms are chosen, the model is fitted and a
- *   reference table is made for each connected room;
+ * - one room's refit: 420 days of stored hours with three connected rooms are
+ *   made ready, the connected rooms are chosen, the model is fitted, each
+ *   connected room's door and two connected rooms' heaters are tried, and a
+ *   reference table is made for each connected room and each heater used;
  * - one plan's admission: thirteen heated rooms' stored fits are parsed, joined
  *   to the inventory and turned into 72 hours of what each room exchanges heat
  *   with and is given, and the admission request is serialised.
@@ -22,37 +23,84 @@ import { connectedRoomReference } from "../supabase/functions/_shared/room-rest-
 import { ROOM_REST_HALF_LIFE_DAYS, type RoomRestModel } from "../supabase/functions/_shared/room-rest-model/fit.ts";
 import { hourlyRoomSeries, type HourlyRoomSeries } from "../supabase/functions/_shared/room-rest-model/hourly.ts";
 import { storedRoomRestFit } from "../supabase/functions/_shared/room-rest-model/stored.ts";
-import { SYNTHETIC_LOCATION, SYNTHETIC_ROOM, syntheticRoomRows } from "../supabase/functions/_shared/room-rest-model/synthetic-room.fixture.ts";
+import { SYNTHETIC_LOCATION, SYNTHETIC_ROOM, syntheticConnectedHeaterKw, syntheticRoomRows } from "../supabase/functions/_shared/room-rest-model/synthetic-room.fixture.ts";
 import { fitRoomRestHistory } from "../supabase/functions/_shared/room-rest-model/view.ts";
 import { captureRulesPlanningInput, type CapturedRulesInput, type RulesPlanningSource } from "../supabase/functions/_shared/rules-planning-capture.ts";
 
 const HOME = "11111111-1111-4111-8111-111111111111", HOUR = 3_600_000, QUARTER = 900_000;
 const PEERS = ["peer-a", "peer-b", "peer-c"];
 
-/** 400 days of hours for a room with three connected rooms, as the archive hands them to a refit. */
-export interface RoomRestFitCpuFixture { start_hour: number; peers: string[]; columns: Record<string, (number | null)[]>; peer_c: (number | null)[][] }
+/** The days of history a refit reads, and so the days of the synthetic room. */
+export const ROOM_REST_FIT_CPU_DAYS = 420;
+
+/**
+ * A SYNTHETIC room shaped like the heaviest a home has: 420 days of hours, three connected rooms
+ * that all measure humidity (so each door is tried), and heaters in two of them tried as inputs
+ * to this room, one a heat pump that does warm it and one that does not. Some hours of sunlight
+ * are unreported, by day and by night, as in a stored history. Generated from the simulated plant
+ * and seeded streams; nothing is measured.
+ */
+export function syntheticHeavyRoomSeries(days = ROOM_REST_FIT_CPU_DAYS): HourlyRoomSeries {
+  const room = { ...SYNTHETIC_ROOM, days, seed: 31, peers: PEERS.map((key, j) => ({ key, per_h: 0.02 + 0.01 * j, mean_c: 22 + j, swing_c: 1.5 })),
+    connected_heater: { peer: PEERS[0], c_per_h: 0.3, kw: 0.8, off_from_h: 23, off_to_h: 4, rest_every_days: 6 } };
+  const series = hourlyRoomSeries(syntheticRoomRows(room), PEERS), hours = series.room_c.length, heatPumpKw = syntheticConnectedHeaterKw(room);
+  let state = 12345;
+  const chance = () => { state = (state * 1664525 + 1013904223) % 4294967296; return state / 4294967296; };
+  // A second connected room's heater that runs mornings and some evenings and gives this room nothing.
+  const otherKw = Float64Array.from({ length: hours }, (_, t) => (t % 24 >= 6 && t % 24 < 9) || (Math.floor(t / 24) % 3 === 0 && t % 24 >= 17 && t % 24 < 21) ? 0.4 + 0.6 * chance() : 0);
+  const humidityFor = (dewC: number, temperatureC: number) => 100 * Math.exp(17.62 * dewC / (243.12 + dewC) - 17.62 * temperatureC / (243.12 + temperatureC));
+  const own = new Float64Array(hours), peerHumidity = PEERS.map(() => new Float64Array(hours)), door = [1, 1, 0], left = [50, 30, 20];
+  for (let t = 0; t < hours; t++) {
+    const dew = 8 + 2 * Math.sin(t / 77);
+    let apart = 0;
+    for (let j = 0; j < PEERS.length; j++) {
+      if (--left[j] <= 0) { door[j] = 1 - door[j]; left[j] = door[j] ? 30 + Math.floor(chance() * 60) : 8 + Math.floor(chance() * 20); }
+      peerHumidity[j][t] = humidityFor(dew + j + (chance() - 0.5) * 0.4, series.peer_c[j][t]);
+      apart += door[j] ? 0.5 : 2.5 + j;
+    }
+    own[t] = humidityFor(dew - apart / 3 + (chance() - 0.5) * 0.4, series.room_c[t]);
+    if (chance() < 0.01) own[t] = NaN;
+  }
+  for (let t = 0; t < hours; t++) if (chance() < 0.05) series.solar_w_m2[t] = NaN;
+  return { ...series, humidity_pct: own, humidity_max_pct: Float64Array.from(own), peer_humidity_pct: peerHumidity,
+    peer_heater_kw: [heatPumpKw, otherKw, null], peer_undirected_kw: [heatPumpKw, otherKw, null], peer_heat_pump: [true, false, false] };
+}
+
+/** The synthetic heavy room's hours as the archive hands them to a refit. */
+export interface RoomRestFitCpuFixture { start_hour: number; peers: string[]; columns: Record<string, (number | null)[]>; peer_c: (number | null)[][];
+  peer_humidity_pct: (number | null)[][]; peer_heater_kw: ((number | null)[] | null)[]; peer_heat_pump: boolean[] }
 export function roomRestFitCpuInput(): Uint8Array<ArrayBuffer> {
-  const room = { ...SYNTHETIC_ROOM, days: 400, peers: PEERS.map((key, j) => ({ key, per_h: 0.02 + 0.01 * j, mean_c: 19 + j, swing_c: 1.5 })) };
-  const series = hourlyRoomSeries(syntheticRoomRows(room).map((row, i) => ({ ...row, solar_w_m2: Math.max(0, 300 * Math.sin((i % 96 - 30) / 96 * 2 * Math.PI)) })), PEERS);
+  const series = syntheticHeavyRoomSeries();
   const list = (values: Float64Array) => Array.from(values, value => Number.isNaN(value) ? null : value);
   return new TextEncoder().encode(JSON.stringify({ start_hour: series.start_hour, peers: series.peers,
-    columns: { room_c: list(series.room_c), outdoor_c: list(series.outdoor_c), heater_kw: list(series.heater_kw), undirected_kw: list(series.undirected_kw), solar_w_m2: list(series.solar_w_m2) },
-    peer_c: series.peer_c.map(list) } satisfies RoomRestFitCpuFixture));
+    columns: { room_c: list(series.room_c), outdoor_c: list(series.outdoor_c), heater_kw: list(series.heater_kw), undirected_kw: list(series.undirected_kw), solar_w_m2: list(series.solar_w_m2),
+      humidity_pct: list(series.humidity_pct!) },
+    peer_c: series.peer_c.map(list), peer_humidity_pct: series.peer_humidity_pct!.map(values => list(values!)),
+    peer_heater_kw: series.peer_heater_kw!.map(values => values ? list(values) : null), peer_heat_pump: series.peer_heat_pump! } satisfies RoomRestFitCpuFixture));
 }
+/** What a refit computes for one room once its hours are read (stored.ts, `refreshStoredRoomRest`): the history made ready,
+ * the connected rooms chosen, the model with its delay search, every door and connected heater tried, and what is stored. */
 export function runRoomRestFitCpu(fixture: RoomRestFitCpuFixture) {
   const values = (list: (number | null)[]) => Float64Array.from(list, value => value ?? NaN);
+  const heaters = fixture.peer_heater_kw.map(list => list ? values(list) : null);
   const series: HourlyRoomSeries = { start_hour: fixture.start_hour, peers: fixture.peers, room_c: values(fixture.columns.room_c), outdoor_c: values(fixture.columns.outdoor_c),
-    heater_kw: values(fixture.columns.heater_kw), undirected_kw: values(fixture.columns.undirected_kw), solar_w_m2: values(fixture.columns.solar_w_m2), peer_c: fixture.peer_c.map(values) };
+    heater_kw: values(fixture.columns.heater_kw), undirected_kw: values(fixture.columns.undirected_kw), solar_w_m2: values(fixture.columns.solar_w_m2), peer_c: fixture.peer_c.map(values),
+    humidity_pct: values(fixture.columns.humidity_pct), humidity_max_pct: values(fixture.columns.humidity_pct), peer_humidity_pct: fixture.peer_humidity_pct.map(values),
+    peer_heater_kw: heaters, peer_undirected_kw: heaters, peer_heat_pump: fixture.peer_heat_pump };
   const fit = fitRoomRestHistory(series, { recency_half_life_days: ROOM_REST_HALF_LIFE_DAYS, location: SYNTHETIC_LOCATION, thermometers: [] });
   const stored = storedRoomRestFit(fit);
-  return { hours: series.room_c.length, peers: fit.peers.length, stored, stored_bytes: JSON.stringify(stored).length };
+  return { hours: series.room_c.length, peers: fit.peers.length, doors_tried: fit.door_notes.length, connected_heaters: fit.connected_heaters, stored, stored_bytes: JSON.stringify(stored).length };
 }
 export function checkRoomRestFitCpu(result: ReturnType<typeof runRoomRestFitCpu>) {
-  assertEquals(result.hours, 400 * 24);
-  assert(result.stored.model?.heater && result.peers === 3, "the room is fitted with its three connected rooms");
+  assertEquals(result.hours, ROOM_REST_FIT_CPU_DAYS * 24);
+  assert(result.stored.model?.heater && result.stored.model.sun && result.peers === 3, "the room is fitted with its three connected rooms and the sun");
   assertEquals(Object.values(result.stored.peer_references).filter(Boolean).length, 3, "each connected room has its reference table");
+  // The whole of a refit's work was done: every door was tried, and both connected heaters, of which the one that warms the room is stored.
+  assertEquals(result.doors_tried, 3, "each connected room's door is tried");
+  assertEquals(result.connected_heaters.map(note => [note.peer, note.used]), [[PEERS[0], true], [PEERS[1], false]]);
+  assertEquals(result.stored.model.connected?.heaters.map(heater => [heater.peer, heater.form, heater.running !== null]), [[PEERS[0], "runs", true]]);
   assert(result.stored_bytes < 40_000, `a stored fit stays a few kilobytes per connected room: ${result.stored_bytes}`);
-  return { hours: result.hours, connected_rooms: result.peers, stored_bytes: result.stored_bytes };
+  return { hours: result.hours, connected_rooms: result.peers, doors_tried: result.doors_tried, connected_heaters_tried: result.connected_heaters.length, stored_bytes: result.stored_bytes };
 }
 
 /** Thirteen heated rooms, each reading three to seven connected rooms, and what the capture reads about them. */

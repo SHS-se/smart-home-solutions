@@ -69,7 +69,22 @@ const hourOfDay = (hour: number) => ((Math.floor(hour) % 24) + 24) % 24;
 
 /** The median of `values` by weight. */
 function weightedMedian(values: number[], weights: number[]): number {
-  const order = values.map((_, i) => i).sort((a, b) => values[a] - values[b]);
+  // The values' places in rising order, equal values staying in the order given: the order a stable sort
+  // gives, so the weights below are added in the same order as ever. A merge over whole-number arrays
+  // reaches it several times faster than a sort with a comparison callback, and a table needs thousands.
+  const count = values.length;
+  let order = new Int32Array(count), spare = new Int32Array(count);
+  for (let i = 0; i < count; i++) order[i] = i;
+  for (let width = 1; width < count; width *= 2) {
+    for (let low = 0; low < count; low += 2 * width) {
+      const middle = Math.min(low + width, count), high = Math.min(low + 2 * width, count);
+      let a = low, b = middle, k = low;
+      while (a < middle && b < high) spare[k++] = values[order[b]] < values[order[a]] ? order[b++] : order[a++];
+      while (a < middle) spare[k++] = order[a++];
+      while (b < high) spare[k++] = order[b++];
+    }
+    const swap = order; order = spare; spare = swap;
+  }
   let total = 0;
   for (const w of weights) total += w;
   let seen = 0;
