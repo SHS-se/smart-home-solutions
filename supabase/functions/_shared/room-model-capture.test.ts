@@ -392,6 +392,83 @@ Deno.test("a room whose model is given a connected room's heater is planned with
   assertEquals(before.notes, []);
 });
 
+Deno.test("a connected room in Off mode is held at its reading and its heater gives nothing, in a vacation or by its own routine; elsewhere nothing changes", async () => {
+  const { snapshot, mappings, bundle } = syntheticCapture();
+  snapshot.slots = snapshot.slots.slice(0, 192);
+  // Two planned rooms; the first is connected to the second and to a passage that has no heater of ours.
+  const [mapping, neighbour] = mappings, key = mapping.room!.key, next = neighbour.room!.key;
+  snapshot.device_models = snapshot.device_models.filter(device => device.key === mapping.key || device.key === neighbour.key);
+  for (const device of snapshot.device_models) device.forecast_w_by_slot = snapshot.slots.map(() => 200);
+  snapshot.outdoor_temperature_c = snapshot.slots.map(() => -2);
+  const at = Date.parse(snapshot.captured_at), hours = 80 * 24, start = Math.floor(at / HOUR) - hours, n = snapshot.slots.length;
+  // 80 days of a heated house: both connected rooms near 20 °C, and the neighbour's heat pump running by day.
+  const outdoor = Float64Array.from({ length: hours }, (_, t) => 1 + 5 * Math.sin(t / 97) + 2 * Math.sin((t % 24) / 24 * 2 * Math.PI));
+  const heated = { ...connectedRoomReference({ start_hour: start, room_c: Float64Array.from(outdoor, value => 20 + 0.1 * value), outdoor_c: outdoor })!, method: "reference" as const };
+  const running = connectedHeaterReference({ start_hour: start, outdoor_c: outdoor, drive: Float64Array.from({ length: hours }, (_, t) => (start + t) % 24 >= 23 || (start + t) % 24 < 4 ? 0 : 1) })!;
+  const own = restModel({ peers: [next, "passage"], peers_per_h: [0.03, 0.02] });
+  const given = { ...restModel({ peers: [next, "passage"], peers_per_h: [0.03, 0.02] }), connected_heaters: [{ peer: next, form: "runs" as const, c_per_h_running: 0.5 }] };
+  const fits = [{ ...storedFit(key, own, { [next]: heated, passage: heated }), connected: { model: given, heaters: [{ peer: next, form: "runs" as const, running }] } }, storedFit(next, restModel())];
+  const compiled = plannerRoomModel(given);
+  const run = async (options: { vacation?: unknown; neighbourOff?: boolean; passage?: number | null } = {}) => {
+    const source = structuredClone(snapshot), prepared = prepareRoomModels(source, [mapping, neighbour], bundle, capture(fits, { names: { passage: "Unheated passage" } }));
+    const passage = options.passage === undefined ? 6 : options.passage;
+    const db = database({
+      // The house has cooled: 11 °C in the planned room, 7 °C in its neighbour, 6 °C in the passage.
+      get_energy_latest_room_temperatures: () => [...latest([key], source.captured_at, 11), ...latest([next], source.captured_at, 7)],
+      energy_optimisation_comfort_schedules: () => routine([key, next]).map(row => row.room_key === next && options.neighbourOff
+        ? { ...row, weekday_modes: Array(96).fill("off"), weekend_modes: Array(96).fill("off") } : row),
+      get_energy_room_planning_history: () => [], capture_energy_room_dew_points: () => [],
+      get_energy_doorway_probes: () => passage === null ? [] : [{ room_key: key, other_key: "passage", room_source: "a", other_source: "b", quarters: [[at - QUARTER, passage]] }],
+    });
+    const result = await captureRoomPlanningState(db, "synthetic-customer", "synthetic-home",
+      { ...structuredClone(prepared.snapshot), ...(options.vacation ? { vacation: options.vacation } : {}) }, prepared.rooms, prepared.rest);
+    const zone = result.thermal_zones!.find(room => room.key === key)!;
+    return { zone, boundary: zone.doorway_boundary_c!, given: zone.passive_heat_c_per_h!, notes: (result.planning_warnings ?? []).filter(warning => warning.scope === key && warning.code.startsWith("room_connected")) };
+  };
+  const home = await run();
+  // At home the connected rooms are taken back to their heated history within the day, and the neighbour's heat pump warms the room.
+  assert(home.boundary[n - 1] > compiled.boundary_c([18, 18])!, `at home a cold neighbour is taken back to its history: ${home.boundary[n - 1]}`);
+  const noon = snapshot.slots.findIndex(slot => new Date(slot.start).getUTCHours() === 12);
+  assertAlmostEquals(home.given[noon], 0.5, 0.02);
+  // A vacation switched off, or set for later than the plan covers, is the same plan input, number for number.
+  for (const vacation of [{ revision: 1, enabled: false, start: null, end: null }, { revision: 2, enabled: true, start: "2099-01-01T00:00:00Z", end: null }]) {
+    assertEquals((await run({ vacation })).zone, home.zone);
+  }
+
+  // A vacation over the whole plan: both connected rooms held where they are, the passage included, and no warmth from the neighbour's heat pump.
+  const away = await run({ vacation: { revision: 3, enabled: true, start: null, end: null } });
+  for (const value of away.boundary) assertAlmostEquals(value, compiled.boundary_c([7, 6])!, 1e-9);
+  assertEquals(away.given, away.given.map(() => 0));
+  assertEquals(away.notes, []);
+  assert(away.zone.model, "the room is planned from its model");
+
+  // A vacation that ends a day into the plan: held through the quarter the end falls in, and after it exactly what a home with no vacation is given.
+  const end = new Date(Date.parse(snapshot.slots[96].start) + 5 * 60_000).toISOString();
+  const back = await run({ vacation: { revision: 4, enabled: true, start: null, end } });
+  for (let i = 0; i <= 96; i++) { assertAlmostEquals(back.boundary[i], compiled.boundary_c([7, 6])!, 1e-9); assertEquals(back.given[i], 0); }
+  assertEquals([back.boundary.slice(97), back.given.slice(97)], [home.boundary.slice(97), home.given.slice(97)]);
+
+  // No vacation, the neighbour in Off mode by its own routine: it is held and its heat pump gives nothing. The passage, which has no routine, is forecast as ever.
+  const off = await run({ neighbourOff: true });
+  assertEquals(off.given, off.given.map(() => 0));
+  const passageAlone = (boundary: number[], i: number, neighbourC: number) => (boundary[i] * (0.02 + 0.06 + 0.03 + 0.02) - 1.2 - 0.03 * neighbourC) / 0.02;
+  for (const i of [0, 95, n - 1]) {
+    const neighbourAtHome = (home.boundary[i] * 0.13 - 1.2 - 0.02 * passageAlone(off.boundary, i, 7)) / 0.03;
+    assert(i === 0 || neighbourAtHome > 7.5, `left to its history the neighbour warms: ${neighbourAtHome}`);
+    assert(off.boundary[i] <= home.boundary[i] + 1e-9);
+  }
+  assert(passageAlone(off.boundary, n - 1, 7) > 18, "the passage is not in Off mode outside a vacation");
+
+  // The passage has no reading during a vacation: it cannot be held, so it is forecast as before, the room is still planned, and the plan says so by name.
+  const unread = await run({ vacation: { revision: 5, enabled: true, start: null, end: null }, passage: null });
+  assert(unread.zone.model, "a missing reading does not take the room out of the plan");
+  assertEquals(unread.given, unread.given.map(() => 0));
+  assertEquals(unread.notes.map(note => note.code), ["room_connected_off_unread"]);
+  assert(unread.notes[0].message.startsWith(`${mapping.room!.name}: `) && unread.notes[0].message.includes("Unheated passage") && unread.notes[0].consequence.includes("Unheated passage"), unread.notes[0].message);
+  assert(passageAlone(unread.boundary, n - 1, 7) > 18, "with no reading the passage keeps its reference");
+  assertEquals(actionablePlanningWarnings(unread.notes).length, 1);
+});
+
 Deno.test("the room is given the sun on its walls and its surroundings' share of the last day outdoors, with the fitted mean where a forecast is missing", async () => {
   const { snapshot, mappings, bundle } = syntheticCapture();
   snapshot.slots = snapshot.slots.slice(0, 96);

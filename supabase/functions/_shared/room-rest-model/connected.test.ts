@@ -136,6 +136,33 @@ Deno.test("missing readings are ordinary input", () => {
   assertEquals(forecastConnectedRoom(null, { hour, room_c: null, outdoor_c: 2 }, [{ hour: hour + 1, outdoor_c: 2 }]).temperature_c, [null]);
 });
 
+Deno.test("a room in Off mode is never forecast warmer than it is now, and nothing changes where it is not", () => {
+  const made = { ...reference(weatherRoom(120)), method: "reference" as const }, hour = START + 120 * 24 + 0.5;
+  const ahead = Array.from({ length: 288 }, (_, i) => ({ hour: hour + 0.125 + i / 4, outdoor_c: -2 }));
+  // A cold room in a house that is not being heated: 9 °C where its heated history has about 20 °C.
+  const now = { hour, room_c: 9, outdoor_c: -2 };
+  const usual = forecastConnectedRoom(made, now, ahead);
+  assert(usual.temperature_c[287]! > 18, `left to its history it is back among its heated hours: ${usual.temperature_c[287]}`);
+  // No flags, an empty list and a list with none set are all the forecast as it was, number for number.
+  for (const off of [undefined, null, [], ahead.map(() => false)]) assertEquals(forecastConnectedRoom(made, now, ahead, off), usual);
+  // Off throughout: held at its present temperature.
+  assertEquals(forecastConnectedRoom(made, now, ahead, ahead.map(() => true)).temperature_c, ahead.map(() => 9));
+  // Off for the first day only: held there, and exactly the usual forecast in every interval after it.
+  const first = ahead.map((_, i) => i < 96), part = forecastConnectedRoom(made, now, ahead, first).temperature_c;
+  assertEquals(part, usual.temperature_c.map((value, i) => i < 96 ? 9 : value));
+  // A room warmer than its history is not held warm: the colder of the two stands, so Off can only lower a forecast.
+  const warm = { hour, room_c: 26, outdoor_c: -2 }, warmUsual = forecastConnectedRoom(made, warm, ahead).temperature_c;
+  assertEquals(forecastConnectedRoom(made, warm, ahead, ahead.map(() => true)).temperature_c, warmUsual.map(value => Math.min(26, value!)));
+  // No present reading: there is nothing to hold, so the reference stands and nothing fails.
+  const unread = { hour, room_c: null, outdoor_c: -2 };
+  assertEquals(forecastConnectedRoom(made, unread, ahead, ahead.map(() => true)), forecastConnectedRoom(made, unread, ahead));
+  // Colder than the history is said only of intervals read from the reference, not of a room held throughout.
+  const frost = ahead.map(interval => ({ ...interval, outdoor_c: -30 }));
+  assertEquals(forecastConnectedRoom(made, { ...now, outdoor_c: -30 }, frost).colder_than_history, true);
+  assertEquals(forecastConnectedRoom(made, { ...now, outdoor_c: -30 }, frost, frost.map(() => true)).colder_than_history, false);
+  assertEquals(forecastConnectedRoom(made, { ...now, outdoor_c: -30 }, frost, first).colder_than_history, true);
+});
+
 Deno.test("a room with a few days of history is compared on half of them, and one with a day is held", () => {
   const short = reference(weatherRoom(6));
   assertEquals(short.check?.days, 3);

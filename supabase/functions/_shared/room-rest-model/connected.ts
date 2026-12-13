@@ -208,11 +208,19 @@ export interface ConnectedRoomForecast {
  * reading never fails the forecast: without the room's present temperature the
  * reference stands alone, without a reference the present temperature is held,
  * and an interval with no outdoor forecast takes the nearest one before it.
+ *
+ * `off` marks the intervals in which the room is in Off mode (owner, 13
+ * December 2026). The reference is the room as it was while it was heated, so
+ * in those intervals the room is never taken warmer than it is now: its
+ * present temperature, or its reference where that is colder. Without a
+ * present temperature there is nothing to hold and the reference stands, for
+ * the caller to say so. Without `off`, or with none set, nothing changes.
  */
 export function forecastConnectedRoom(
   reference: ConnectedRoomReference | null,
   now: { hour: number; room_c: number | null; outdoor_c: number | null },
   ahead: readonly { hour: number; outdoor_c: number | null }[],
+  off?: readonly (boolean | null | undefined)[] | null,
 ): ConnectedRoomForecast {
   const finite = (value: number | null): value is number => typeof value === "number" && Number.isFinite(value);
   const present = finite(now.room_c) ? now.room_c : null;
@@ -224,12 +232,15 @@ export function forecastConnectedRoom(
   // The room's present difference from its reference fades; it is not assumed to last the plan.
   const difference = present !== null && start ? present - start.c : 0;
   let colder = false;
-  const temperature = ahead.map(interval => {
+  const temperature = ahead.map((interval, i) => {
     if (finite(interval.outdoor_c)) outdoor = interval.outdoor_c;
     const found = referenceAt(reference, interval.hour, outdoor!);
     if (!found) return present;
+    const value = found.c + difference * Math.pow(0.5, Math.max(0, interval.hour - now.hour) / CONNECTED_FADE_HALF_LIFE_H);
+    // In Off mode the room is held at its present temperature; the reference is then not what was read.
+    if (off?.[i] === true && present !== null && present <= value) return present;
     if (found.colder) colder = true;
-    return found.c + difference * Math.pow(0.5, Math.max(0, interval.hour - now.hour) / CONNECTED_FADE_HALF_LIFE_H);
+    return value;
   });
   return { temperature_c: temperature, method: "reference", colder_than_history: colder, coldest_outdoor_c: reference.coldest_outdoor_c };
 }

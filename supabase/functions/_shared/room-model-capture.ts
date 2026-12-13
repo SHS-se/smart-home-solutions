@@ -428,10 +428,26 @@ export async function captureRoomPlanningState(
   const roomName = (key: string) => rest.names[key] ?? rooms.find(room => room.key === key)?.name ?? key;
   const boundaries = new Map<string, number[]>(), given = new Map<string, number[]>();
   let meanSun = false, meanSurroundings = false;
+  // The quarters in which each connected room is in Off mode, from the resolution its own targets came from:
+  // inside a vacation every room of the home, a connected room with no heater of ours included; otherwise a
+  // planned room whose own mode is Off. A room in Off mode is not taken warmer than it is, and its heater
+  // gives its neighbours nothing (docs/energy-optimisation/room-rest-model.md, "Connected rooms in Off mode").
+  const vacationOff = targetContexts.values().next().value?.vacation ?? null;
+  const offQuarters = new Map<string, readonly boolean[] | null>();
+  const roomOff = (key: string): readonly boolean[] | null => {
+    if (!offQuarters.has(key)) {
+      const planned = snapshot.room_targets?.members[key] ? snapshot.room_targets.slots.map(slot => slot[key]?.mode === "off") : null;
+      const off = planned ?? vacationOff;
+      offQuarters.set(key, off?.some(Boolean) ? off : null);
+    }
+    return offQuarters.get(key)!;
+  };
   const forcedRooms = rooms.map(room => {
     if (!room.rest) return room;
-    const now: Record<string, number> = {};
-    for (const key of new Set([...room.rest.model.peers, ...(room.rest.connected?.model.peers ?? [])])) {
+    const now: Record<string, number> = {}, peerOff: Record<string, readonly boolean[]> = {};
+    for (const key of new Set([...room.rest.model.peers, ...(room.rest.connected?.model.peers ?? []), ...(room.rest.connected?.heaters.map(heater => heater.peer) ?? [])])) {
+      const off = roomOff(key);
+      if (off) peerOff[key] = off;
       // The connected room's own thermometer, as the model's history read it; else its room temperature.
       const reading = connectedReadings?.find(row => row.room_key === room.key && row.other_key === key)?.quarters.at(-1)?.[1];
       const value = typeof reading === "number" && Number.isFinite(reading) ? reading : temperature.get(key);
@@ -456,13 +472,19 @@ export async function captureRoomPlanningState(
         `${room.name}: how the heater in ${peers} usually runs is not known yet.`,
         `${room.name} is planned as it was before connected rooms' heaters were used, without the warmth it gets from ${peers}.`));
     }
-    const forcing = roomRestPlanForcing({ model: connected.model, peer_references: room.rest.peer_references, heaters: connected.heaters }, weather, now);
+    const forcing = roomRestPlanForcing({ model: connected.model, peer_references: room.rest.peer_references, heaters: connected.heaters }, weather, now, peerOff);
     if (forcing.unknown_peers.length) {
       const peers = forcing.unknown_peers.map(roomName).join(", ");
       historyWarnings.push(planningWarning("room_connected_unknown", room.key,
         `${room.name}: nothing is known about the temperature of ${peers}.`,
         `${room.name} is planned on its measured electricity until ${peers} has a reading; its comfort instructions remain active.`));
       return { ...room, model: null };
+    }
+    if (forcing.off_unread_peers.length) {
+      const peers = forcing.off_unread_peers.map(roomName).join(", ");
+      historyWarnings.push(planningWarning("room_connected_off_unread", room.key,
+        `${room.name}: there is no temperature reading for ${peers}, in Off mode during this plan.`,
+        `${peers} could not be held at its present temperature, so ${room.name} is planned with ${peers} at the temperature it usually has at each time of day and outdoor temperature. That may be warmer than it is, and ${room.name} may then need more heating than planned.`));
     }
     if (forcing.colder.length) {
       const coldest = Math.min(...forcing.colder.map(peer => peer.coldest_outdoor_c ?? Infinity));

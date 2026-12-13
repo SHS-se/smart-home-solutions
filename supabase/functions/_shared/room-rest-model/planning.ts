@@ -230,24 +230,40 @@ export interface RoomRestPlanForcing {
   mean_surroundings: boolean;
   /** The part of `given_c_per_h` that is the connected rooms' heaters, as its mean over the plan, °C per hour; 0 with none. */
   heaters_mean_c_per_h: number;
+  /** Connected rooms in Off mode in some interval that have no reading now, so could not be held at it:
+   * they are forecast from their reference as if no interval were Off, for the plan's note. */
+  off_unread_peers: string[];
 }
+
+/** For each connected room by room key, the intervals of a plan in which it is in Off mode; absent or null when in none. */
+export type RoomRestPeerOff = Readonly<Record<string, readonly boolean[] | null | undefined>>;
 
 /**
  * One room's forcing over a plan. `peerNowC` is the latest reading of each
  * connected room by room key; a missing one leaves that room to its reference.
+ *
+ * `peerOff` says in which intervals each connected room is in Off mode: inside
+ * a vacation, or by its own Comfort routine (owner, 13 December 2026). There
+ * the connected room is never taken warmer than its reading now, and its
+ * heater gives this room nothing: a plan must not count on warmth from a room
+ * that is not being heated. A heater the plan does run in such an interval is
+ * then not counted, which cannot overstate this room. Without `peerOff`, or
+ * with no interval set, the forcing is exactly what it was before.
  */
 export function roomRestPlanForcing(stored: { model: RoomRestModel; peer_references: Record<string, ConnectedRoomReference | null>; heaters?: readonly RoomRestPlanHeater[] },
-  weather: RoomRestPlanWeather, peerNowC: Readonly<Record<string, number | null | undefined>>): RoomRestPlanForcing {
+  weather: RoomRestPlanWeather, peerNowC: Readonly<Record<string, number | null | undefined>>, peerOff: RoomRestPeerOff = {}): RoomRestPlanForcing {
   const model = stored.model, compiled = plannerRoomModel(model), count = weather.starts_ms.length;
-  const colder: RoomRestPlanForcing["colder"] = [], unknown: string[] = [];
+  const colder: RoomRestPlanForcing["colder"] = [], unknown: string[] = [], unread: string[] = [];
+  const offOf = (key: string) => { const off = peerOff[key]; return Array.isArray(off) && off.some(flag => flag === true) ? off as readonly boolean[] : null; };
   const ahead = weather.starts_ms.map((start, i) => ({ hour: (start + QUARTER_MS / 2) / HOUR_MS, outdoor_c: weather.outdoor_c[i] }));
   const peers = model.peers.map((key, j) => {
     // A connected room with no share is multiplied by zero; its temperature is not needed.
     if (!(model.peers_per_h[j] > 0)) return new Array<number>(count).fill(0);
-    const now = peerNowC[key];
+    const now = peerNowC[key], off = offOf(key);
     const forecast = forecastConnectedRoom(stored.peer_references[key] ?? null,
-      { hour: weather.now_ms / HOUR_MS, room_c: finite(now) ? now : null, outdoor_c: weather.outdoor_now_c }, ahead);
+      { hour: weather.now_ms / HOUR_MS, room_c: finite(now) ? now : null, outdoor_c: weather.outdoor_now_c }, ahead, off);
     if (forecast.temperature_c.some(value => !finite(value))) { unknown.push(key); return new Array<number>(count).fill(NaN); }
+    if (off && !finite(now)) unread.push(key);
     if (forecast.colder_than_history) colder.push({ peer: key, coldest_outdoor_c: forecast.coldest_outdoor_c });
     return forecast.temperature_c as number[];
   });
@@ -269,13 +285,19 @@ export function roomRestPlanForcing(stored: { model: RoomRestModel; peer_referen
   });
   // The connected rooms' heaters the model uses, each as it usually runs at that time of day and
   // outdoor temperature. A rate that is not a number gives nothing: a plan never counts on warmth it cannot size.
+  // Nor does a heater whose room is in Off mode give anything in those intervals: how it usually runs is how it
+  // ran while its room was heated.
   let heaters = 0;
   for (const heater of stored.heaters ?? []) {
     if (!(finite(heater.rate) && heater.rate > 0)) continue;
-    connectedHeaterAhead(heater.running, weather.outdoor_now_c, ahead).forEach((drive, i) => { given[i] += heater.rate * drive; heaters += heater.rate * drive; });
+    const off = offOf(heater.peer);
+    connectedHeaterAhead(heater.running, weather.outdoor_now_c, ahead).forEach((drive, i) => {
+      if (off?.[i] === true) return;
+      given[i] += heater.rate * drive; heaters += heater.rate * drive;
+    });
   }
   const coupled = compiled.boundary_c(model.peers.map(() => 0)) !== null;
   const boundary = coupled && !unknown.length ? weather.starts_ms.map((_, i) => compiled.boundary_c(peers.map(values => values[i]))!) : null;
   return { model: compiled.model, boundary_c: boundary, given_c_per_h: given, colder, unknown_peers: unknown, mean_sun: meanSun, mean_surroundings: meanSurroundings,
-    heaters_mean_c_per_h: count ? heaters / count : 0 };
+    heaters_mean_c_per_h: count ? heaters / count : 0, off_unread_peers: unread };
 }
