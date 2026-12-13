@@ -118,6 +118,14 @@ at frost protection. He replaced it the same day (decision 4).
     decision 8 in [the heat pump model](room-heat-pump-model.md). The quarter a
     vacation starts in still counts as before the vacation; the owner did not
     want that changed ("2 is not necessary").
+17. **The Off temperature is a minimum under dew point protection**
+    (13 December 2026). With the box ticked a room is held at whichever is
+    higher, its dew point + 5 °C or its Off temperature. This replaces the
+    part of decision 10 that locked the field. See "Dew point protection".
+18. **A connected room in Off mode is not assumed warm** (13 December 2026).
+    A plan no longer takes an unheated neighbour back to the temperature it
+    had while the house was heated, nor counts on a neighbour's heater that
+    is off. See "Cold neighbours" below.
 
 ## What already exists and is reused
 
@@ -219,8 +227,12 @@ Each room has one setting, the box "above dew point" on the Off card of the
 Comfort editor (`energy_optimisation_comfort_schedules.off_above_dew_point`).
 
 - **Ticked**, in a room that measures humidity: Off mode holds the room at its
-  dew point over the last day + 5 °C. The Off temperature is kept but not
-  used, and its field shows the figure in force and cannot be changed.
+  dew point over the last day + 5 °C, and never below its Off temperature
+  (decision 17, 13 December 2026). The Off field stays editable and is the
+  room's minimum; the box's title shows the figure in force.
+  - *Superseded on 13 December 2026:* "The Off temperature is kept but not
+    used, and its field shows the figure in force and cannot be changed."
+    That was the rule from 5 December (decision 10) until decision 17.
 - **Cleared**: Off mode holds the Off temperature, which the household sets as
   low or as high as it likes. The dew point is not used.
 - **A room that has never measured humidity** is held at its Off temperature
@@ -230,6 +242,17 @@ Comfort editor (`energy_optimisation_comfort_schedules.off_above_dew_point`).
 The box is ticked for every room from the start (decision 9), so a room gains
 the protection when it is given a humidity sensor and the household need do
 nothing.
+
+**The Off temperature is a minimum (owner, 13 December 2026).** In an empty
+house in frost the air indoors dries, and the dew point + 5 °C can fall to the
+editor's lowest figure. A ticked room was then held there whatever Off
+temperature the household had set. The owner's decision:
+with the box ticked, a room is held at whichever is higher, its dew point +
+5 °C or its Off temperature, still never above its Comfort temperature and to
+a tenth of a degree. The Off field can be changed again while the box is
+ticked and is presented as the minimum. A room with the box cleared, or
+without humidity, behaves exactly as before. The stored Off temperatures are
+left as they are, for the household to set; no migration.
 
 Details, all starting values:
 
@@ -242,8 +265,10 @@ Details, all starting values:
   mean temperature and mean humidity. A shower lifts a bathroom's dew point for
   an hour; what a room is held at follows what persists. Within a plan it is
   held at that figure; each new plan works it out again.
-- **Never below 5 °C**, the editor's own lowest figure, so a dry house in hard
-  frost, whose dew point is far below zero, is still frost protected.
+- **Never below the room's Off temperature** (decision 17), which is itself
+  never below 5 °C, the editor's own lowest figure: a dry house in hard frost,
+  whose dew point is far below zero, is held at the Off temperature the
+  household set. Until 13 December 2026 the 5 °C alone was the least.
 - **Never above the room's Comfort temperature**, so protection cannot ask for
   more than the room is ever heated to.
 - **Only Off follows the dew point** (decision 11). Setback and Comfort are the
@@ -260,8 +285,10 @@ Details, all starting values:
   room out of a plan.
 - It is worked out when a plan is made and published in `room_targets` like any
   other target, so the app holds it with the floor it already has.
-- The Comfort editor shows the figure a ticked room is held at and, in the
-  box's title, the dew point it came from. The plan carries the figure in
+- The Comfort editor shows, in the box's title, the figure a ticked room is
+  held at and the dew point it came from; the field is the room's Off
+  temperature, marked as the least (until 13 December 2026 the field showed
+  the figure in force). The plan carries the figure in
   `room_targets`. A planning note for it, and one for a vacation in force, are
   not written yet: a note is a warning to act on unless its code is listed as
   routine in `planner/planning-warnings.ts`, and that file is part of the
@@ -279,6 +306,52 @@ On the owner's house on the day this was decided the dew-point figure was well
 above any frost setting in every room measured (figures with the owner, not
 here). It is expected to fall once the house is empty; how far is not known
 until it is measured.
+
+### Cold neighbours (decision 18, 13 December 2026)
+
+**What happened.** In a home on vacation, with every room in Off mode, the
+plan projected the unheated rooms to warm by several degrees over three days
+with no heating, while the measured rooms were cooling about 1 °C a day in
+frost. It therefore planned almost no heating. The figures stay outside this
+repository.
+
+**Why.** A room's plan needs the temperature of each room it is connected to.
+That was taken from the connected room's own history at the same time of day
+and outdoor temperature, with its present difference from that history fading
+by half every 6 hours
+([the room resting-temperature model](room-rest-model.md), "Planner use"). The
+history is of a heated house, so a cold neighbour was taken to be back near
+its heated temperature within a day. A room exchanges far more heat with its
+neighbours than with outdoors, so every room drifted towards warm. The
+neighbours' heaters were also counted as running "as they usually run" at
+that hour and outdoor temperature, which in frost is nearly all the time,
+although the same plan had them off.
+
+**Decision (owner, 13 December 2026).** In a quarter in which a connected room
+is in Off mode, that room is not assumed warm:
+
+- *Which quarters.* Every quarter inside a vacation, for every room of the
+  home, including a connected room that has no heater SHS controls; and any
+  quarter in which a planned connected room's own resolved mode is Off
+  (`resolveRoomTargets`, the same resolution its targets come from).
+- *Its temperature.* The connected room is taken at its present measured
+  temperature in those quarters, never warmer. Where its ordinary forecast is
+  colder than that, the colder figure stands, so the change can only lower
+  what a neighbour is taken to give.
+- *Its heater.* A connected room's heater gives the planned room no warmth in
+  those quarters. A heater that the plan does run there is then not counted:
+  the direction that cannot overstate warmth.
+- *No present reading.* The connected room is forecast as before, and the plan
+  says so in a note that names both rooms (`room_connected_off_unread`). No
+  room is left out and nothing fails.
+- *Everywhere else* nothing changes: a home with no vacation and no connected
+  room in Off mode is given exactly what it was given before.
+
+Counting a neighbour's heater exactly when the plan runs it, and a neighbour's
+temperature as the plan's own projection of it, needs the rooms planned
+together. That is recorded as the follow-up in
+[the room resting-temperature model](room-rest-model.md), "Connected rooms in
+Off mode", and is not built.
 
 ### Hot water (built 5 December 2026)
 

@@ -231,6 +231,8 @@ since 2 December 2026 (stage 3). As built, the same for every room:
   outdoor forecast takes the nearest one before it; a room about which
   nothing is known returns no value, for the caller to handle as it does a
   room without a thermometer.
+- *A connected room in Off mode* (since 13 December 2026) is never forecast
+  warmer than it is now; see "Connected rooms in Off mode".
 
 Checked on the owner's home the same evening, on every heated room and the
 connected rooms without a heater; the figures stay outside this repository.
@@ -1658,6 +1660,65 @@ What it means now:
   test") can be entered now: it no longer wakes a refit of every room.
 - The migration runs wherever `dev` is promoted, so promoting it to `main`
   switches the old learner off on production as well.
+
+## Connected rooms in Off mode (owner, 13 December 2026)
+
+**What happened.** In a home on vacation, with every room in Off mode, the
+plan projected unheated rooms to warm by several degrees over three days while
+the measured rooms cooled about 1 °C a day. Two things in the forcing a plan
+is given (`roomRestPlanForcing`) assumed a heated house:
+
+1. A connected room's temperature came from its reference table, the room as
+   it was at that hour and outdoor temperature, with its present difference
+   fading by half every 6 hours. The table is of a heated house, so a cold
+   connected room was back near its heated temperature within a day. Rooms
+   exchange far more with their connected rooms than with outdoors, so each
+   was pulled warm.
+2. A connected room's heater was taken to run as it usually runs at that hour
+   and outdoor temperature, although the plan had it off.
+
+**As built (option (a), approved by the owner).** `captureRoomPlanningState`
+already resolves every room's mode per quarter for its targets. From the same
+resolution it gives `roomRestPlanForcing` one row of flags per connected room:
+the quarters in which that room is in Off mode. Those are every quarter inside
+a vacation for every room of the home, a connected room without a controlled
+heater included, and every quarter in which a planned connected room's own
+mode is Off. In a flagged quarter:
+
+- the connected room is taken at its present reading, or at its ordinary
+  forecast where that is colder: never warmer than it is now
+  (`forecastConnectedRoom`, its `off` argument);
+- a connected room's heater gives nothing (`roomRestPlanForcing` multiplies
+  its drive by zero there). A heater the plan does run in such a quarter is
+  not counted, which cannot overstate the planned room's warmth;
+- the note that a forecast is colder than a connected room's history
+  (`room_connected_colder`) is raised only by quarters that are read from the
+  reference, so it is not said of a room that was held throughout;
+- a connected room with no present reading is forecast from its reference as
+  before, and the plan carries `room_connected_off_unread`, naming the planned
+  room and the connected one. Nothing is left out.
+
+Without flags, or with none set, the forcing is the same numbers as before; a
+test compares them exactly. The flags are boolean arrays the capture already
+has, so planning reads nothing new and the cost is one comparison per
+connected room and quarter. Nothing is fitted or stored: the Model tab's check
+and the fit do not pass flags and are unchanged.
+
+**What this leaves approximate.** A held connected room does not cool over the
+plan, although an unheated one does; a room in Off mode that the plan heats up
+to its Off target is taken at its present, colder, reading; and the fading
+difference restarts from the reference in the first quarter after the Off
+stretch. Each new plan starts again from the present readings.
+
+**Recorded follow-up, not built (option (b)).** Plan the rooms together, so
+that a connected room's temperature over the plan is that room's own
+projection and its heater counts exactly in the quarters the plan runs it.
+That removes all three approximations above. The concern is CPU: the planner
+has 2 seconds per request
+([planning within Supabase CPU limits](supabase-planning-stages.md)), each
+room is searched on its own today, and a joint or iterated solution multiplies
+that work by the number of passes. It needs its own design and bench runs
+before it is proposed.
 
 ## Sunlight in the stored days (13 December 2026)
 
