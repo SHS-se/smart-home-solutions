@@ -725,7 +725,9 @@ when the rules were run on recorded sensors before the code was written.
    not changed" as "has stopped" blamed it whenever the room's thermometer
    jumped. So a source can be called stuck only after it has shown one value
    for three hours, which neither sensor of the measured pair did while
-   healthy (79 and 120 minutes at the longest).
+   healthy (79 and 120 minutes at the longest). *Superseded on 13 December
+   (see "Stuck time scales with the source's step"): the three hours are for
+   a source that reports to 0.01 °C, and a coarser one is given longer.*
 
 **The rules as built.**
 
@@ -749,16 +751,23 @@ when the rules were run on recorded sensors before the code was written.
 - **Measures:** the room's own sensor, and a further source that follows the
   room and whose step is at most 1.25 times the room's own. Others that
   follow the room stand by.
-- **Stuck:** one value for three hours or more. It stays stuck until it
-  changes. Time is the only test (owner, 1 December; see "Stuck means
-  stuck"). As first built a source was stuck only once another had also
+- **Stuck:** one value for longer than a source of its step is given: three
+  hours for one that reports to 0.01 °C, proportionally longer for a coarser
+  one (owner, 13 December; see "Stuck time scales with the source's step").
+  It stays stuck until it changes. Time is the only test (owner, 1 December;
+  see "Stuck means stuck"). *Superseded on 13 December: from 1 December the
+  time was three hours for every source.* As first built a source was stuck only once another had also
   ranged by more than a tolerance since it last changed: its step plus twice
   the larger spread of the two, at least 1.0 °C.
+- **Lagging:** a healthy source that follows the room and shows one value
+  while the others say the room has moved on by more than its steps allow is
+  left out while that lasts (owner, 13 December; see "A source that does not
+  follow the room is left out").
 - **Agreement:** two sources that follow the room agree when their
   offset-corrected readings are within three times the spread, and at least
   1.0 °C. Of three or more, one outside that of their median is left out.
   Two that disagree give no reading. (A source that has shown one value for
-  three hours is already stuck and not among them.)
+  its stuck time is already stuck and not among them.)
 - **The value:** from the sources that measure, one alone, the mean of two,
   the median of three or more. With none healthy, from the sources standing
   by, the same way. With no healthy source that follows the room, no reading.
@@ -904,6 +913,11 @@ rebuilt.
 
 ### Stuck means stuck (owner, 1 December 2026)
 
+*Amended on 13 December 2026 (see "Stuck time scales with the source's
+step", below). The decision stands: time is the only test. The single three
+hours for every source is superseded; the time now depends on how finely the
+source reports. The rest of this section is kept as written.*
+
 **Found.** A check of the room model on 1 December, after the group was
 deployed and the home's flat-battery room had its second sensor given an
 "in this room since" from before the battery went flat. The room's
@@ -936,7 +950,9 @@ other sources did. Three hours, as before: the healthy pair measured went
 79 and 120 minutes without a change at the longest. A coarse source that
 legitimately holds one value for longer in a still room is left out until
 it changes; that costs nothing while another source is healthy, and with no
-other source the room has no reading rather than a wrong one.
+other source the room has no reading rather than a wrong one. *(Superseded
+on 13 December: a coarse source is no longer left out for holding one value
+as long as its step makes ordinary.)*
 
 **Built** (app 0.1.0-beta.237, integration 0.9.0-beta.270):
 
@@ -979,6 +995,192 @@ same now runs with the app's tests.
 is sent again; the room's Model tab should then show no unmoving hours for
 that stretch, and 5 to 10 November should be the second sensor with an
 offset near +0.3 °C.
+
+### Stuck time scales with the source's step (owner, 13 December 2026)
+
+This amends "Stuck means stuck" of 1 December. Stuck is still "the reading
+does not move at all for a time", and what the other sources did still does
+not matter. What changes is the time: it is no longer three hours for every
+source, but three hours for the finest source and proportionally longer for
+a coarser one.
+
+**Found.** With the home unheated and its rooms drifting slowly, sources
+that report in coarse steps were called stuck although nothing was wrong
+with them. A source that reports in steps of 0.5 °C cannot show a new value
+until the room has moved by about that much, and in a steady room that takes
+many hours. The warning also said that the room's other thermometers had
+moved since the source last changed. Nothing checks that since 1 December,
+so the sentence was false.
+
+**Owner's decision.** A coarser source is allowed proportionally longer
+before it counts as stuck:
+
+    stuck after = 3 hours × max(1, step / base step)
+
+**Measured** on the temperature sources in one home's rooms over 14 days,
+half of them with the heating at its vacation setting: 39 healthy sources
+of four kinds, not all of them in a room's group. The figures
+are the longest stretch one value was shown, as the rule counts it (whole
+quarter-hours between two changes), by the smallest change the source
+reports:
+
+| Smallest change | Sources | Longest unchanged stretch |
+| --- | --- | --- |
+| 0.01 °C | 19 | 2.0 h |
+| 0.06 °C | 9 | 10.5 h (the others 2.5 to 5.5 h) |
+| 0.5 °C | 3 | 9, 12 and 36 h |
+| 1 °C | 8 | 10 to 41 h |
+
+One further source of the 1 °C kind showed a single value for all 14 days in
+a room that moved by several degrees. It is stuck, and is not among the
+healthy ones above.
+
+**Which step.** The step the group already measures for "measures or stands
+by" is how *large* a source's changes are, nine times in ten. That is how
+far a source lets the room move before it reports, and it grows when the
+room moves quickly: the 0.01 °C sources above measured 0.06 to 0.36 °C by
+it, the 0.06 °C ones 0.12 to 1.0 °C and the 0.5 °C ones 0.5 to 1.5 °C. The
+kinds overlap, so no base step on that figure keeps a stopped room
+thermometer noticed in about three hours and also leaves the healthy
+coarse sources alone: the base step that spares them all (0.03 °C) would
+give the room thermometers 6 to 36 hours. How long a healthy source can
+show one value depends on the *smallest* change it can report. So the stuck
+time uses that: the smallest change between a source's reports, from the
+same week of raw reports and with the same fewest number of changes. It
+came out at 0.01, 0.06, 0.5 and 1 °C for the four kinds, the same on every
+day it was measured. *This differs from the decision as first worded ("the
+source's measured step"); the owner accepted it the same day.*
+
+**Constants.** Base time 3 hours, as before. Base step 0.0125 °C: the
+tightest case is the 0.06 °C source that went 10.5 hours, which needs a base
+step below 0.017 °C, and 0.0125 leaves it 14.4 hours. A source that reports
+to 0.01 °C is stuck after three hours, as it has been since 1 December. One
+of 0.5 °C is given 120 hours and one of 1 °C 240 hours: the proportion the
+decision asks for is generous to the coarsest sources, whose longest
+stretches were 36 and 41 hours.
+
+**A source whose smallest change is not known** is held to the base time,
+three hours, as before this change. The figure is measured in the
+background and is not known at the first capture after the app starts, nor
+for a source with fewer than 20 changes in a week. The longer time of an
+assumed coarse step would let a stopped room thermometer form the room's
+value again at every start, which is what "Stuck means stuck" repaired; the
+shorter time at worst leaves a healthy coarse source out for one capture.
+*The decision as first worded gave such a source the default step of
+0.5 °C; the owner accepted this too the same day.*
+
+**What it costs.** A coarse source that has really stopped is noticed that
+much later. Until then it counts as healthy. One that does not follow the
+room only watches, and nothing depends on it. One that follows the room, in
+a room with two such sources, gives the room no reading once the room has
+moved from its stopped value by more than the two agree to (at least
+1.0 °C), for up to its stuck time; with three or more it is left out against
+their median. The capture reads the week
+before the window it forms, so a stuck time longer than about a week is
+never reached: a source in 1 °C steps (240 hours) is not called stuck at
+all unless the longer look back of 90 days was read. The next section is
+the owner's complement to this.
+
+**Built** (app 0.1.0-beta.260, integration 0.9.0-beta.295):
+
+- `room_thermometer_group.stuck_after` gives the time for a smallest change,
+  and `_stuck` applies it per source. `finest_step` measures the smallest
+  change beside `report_step`, from the same read.
+- `RULES_REVISION` is 3, so a room with further thermometers sends its
+  history again once. The part of it sent at the first capture after the
+  update, before the smallest changes are measured, is formed with three
+  hours for every source, as it was before.
+- The warning for a stuck source says what is true: it has shown one value
+  for longer than a thermometer that reports as finely as it does normally
+  goes without a change, with the step and the hours when they are known,
+  and its readings are left out until it reports a new temperature.
+
+**Checked.** New tests on synthetic rooms: a source reporting to 0.01 °C is
+stuck three hours after its last change; one reporting to 0.5 °C is not
+stuck after three, seven or 119 hours without a change and is after 120; a source whose smallest change is unknown is stuck after three hours.
+The measured histories stay outside this repository.
+
+### A source that does not follow the room is left out (owner, 13 December 2026)
+
+Agreed by the owner the same day as a complement to "Stuck means stuck" and
+to the scaled stuck time, which both stay as they are: stuck is still time
+alone. This is a second rule beside it (1b), for the days a coarse source
+that has stopped is otherwise counted healthy.
+
+**The rule.** A source is lagging in an interval when it still shows the
+value it showed when it last changed, and the room has since moved by more
+than its limit. It is left out while that lasts: until it changes, or the
+room is back within the limit of where it was.
+
+- *The room's movement* is read from the other sources: how far each has
+  moved, by its own readings, since the interval in which the source last
+  changed (or its first reading after). A source's offset drops out of its
+  own movement, so nothing learned is needed and a run that began before
+  the window is judged like one inside it. It is net movement, not the
+  furthest the room has been. Of several other sources, the median.
+- *Each source's allowance* is three times the larger of its step and its
+  finest step; 1.5 °C while neither is known. The step belongs here: it is
+  how far the source lets the room move before it reports.
+- *The limit* of the source judged is its allowance, and at least 0.75 °C,
+  the spread up to which a source counts as following the room at all.
+- *The other source's own allowance is taken off what it says.* It may have
+  jumped a whole step while the room barely moved.
+
+**Who is judged, and against whom.** Only healthy sources that follow the
+room: not one that is stuck, learning, absent or only watching. A source is
+never judged against itself, so with no other such source there is no check.
+Where the others, without the lagging source, give no value (none left, or
+two that disagree), the check does not apply and the interval is formed as
+if the rule were not there. It never takes away the last source forming the
+value, and it cannot make an interval fail.
+
+**Why not twice the step, as first proposed.** Run on the same 14 days, a
+limit of twice the larger step with nothing taken off for the other source
+called 11 of the healthy sources not following, in 115 quarter-hours. Two
+causes: a fine source beside a coarse one was blamed whenever the coarse one
+jumped a whole step, and a source that reports about hourly was blamed
+within a single hour of heating. With the other source's allowance taken
+off, the 0.75 °C floor, and three times rather than twice, no healthy
+source was called in those days. Three rather than twice is for a sensor in
+a floor beside air that moves quickly: its nearest approach was 1.35 °C
+against a limit of 1.5 °C, on the step such a sensor is expected to settle
+at; on the steps measured the margin was more than 30 %.
+
+**What it catches, on those days.** Healthy sources were stopped at 30
+random times each, in the hours the home was heated:
+
+- Sources reporting to 0.01 °C: the three hours came first in all but one
+  case. The rule adds nothing for them.
+- Sources reporting to 0.06 °C (14.4 hours): the rule came first in a tenth
+  to a third of cases; in the rest the 14.4 hours did.
+- Sources in 0.5 °C steps (120 hours): two of three were left out by the
+  rule in 28 and 30 of 30 cases, after a median of about two days, which is
+  when the rooms began to move by more than their limits. The third sat in a room
+  that stays warm and was caught by it in 5 of 30.
+- A stopped source is harmless while the room stays where it was, and is
+  not caught then. The rule answers to movement, not to time.
+
+**What is left.** Two sources that follow the room disagree at 1.0 °C (or
+three times the spread). A stopped coarse source is lagging only from
+1.5 °C and the other source's allowance. Between the two the room has no
+reading, as before this rule: in the simulation up to 4 hours for one
+0.5 °C source and up to 42 hours for the one in the warm room.
+
+**Live readings.** Where the app forms a room's temperature from current
+readings, a source last found lagging is set aside until its value changes,
+unless it is the only one left.
+
+**Built** in the same versions as the scaled stuck time (app 0.1.0-beta.260,
+integration 0.9.0-beta.295), under the same `RULES_REVISION` 3: status
+"lagging" with how far the room moved, and a warning of its own, "temperature
+is not following the room", that gives the movement and the limit.
+
+**Checked.** Tests on synthetic rooms: a fine source that shows one value
+while the room moves 1 °C is lagging from 0.9 °C on; a 0.5 °C source is not
+while the room moves 0.4 or 1.0 °C; a source alone, beside a watcher, or
+beside another stopped source is not judged; where the others disagree
+without it the interval is formed as before; the live reading never drops
+its last source.
 
 ### What counts as a humidity jump
 

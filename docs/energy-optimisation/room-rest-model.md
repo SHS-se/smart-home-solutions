@@ -1920,7 +1920,9 @@ State: on `dev` and deployed to TEST. Where this differs from the handover of
   sensor inputs, "Acceptance test"); until it is, that room's fit has broken
   down ("Checked on 1 December 2026").
 - A temperature source is stuck once it has shown one value for three hours,
-  by time alone (room sensor inputs, "Stuck means stuck"); the repaired room's
+  by time alone (room sensor inputs, "Stuck means stuck"; since 13 December the time
+  is three hours for the finest source and longer for a coarser one, "Stuck
+  time scales with the source's step"); the repaired room's
   history was sent again except one stretch of 22 hours whose cause is not
   known.
 - Heat pumps: [their own note](room-heat-pump-model.md), for later.
