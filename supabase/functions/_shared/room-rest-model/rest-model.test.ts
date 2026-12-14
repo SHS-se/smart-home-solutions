@@ -297,6 +297,28 @@ Deno.test("as a plan would have them, the check's forecast is not given the conn
   assertEquals([plan.metered_kwh, plan.model_kwh, plan.heated_days], [told.metered_kwh, told.model_kwh, told.heated_days]);
 });
 
+Deno.test("the Model tab's check tests the room model, not a plan: its forecast is given the connected rooms as measured", () => {
+  const room = SYNTHETIC_ROOM, rows = syntheticRoomRows(room), options = { rated_kw: room.rated_kw };
+  const { series } = fit(room), view = roomRestView(rows, PEERS, options);
+  assert(view.peers.length > 0, "the synthetic room's model uses its connected room");
+  assertEquals(view.check!.connected, "measured");
+  // What the tab draws is the check given the measured connected rooms, and not the one a plan's forecasts of them give.
+  const measured = heldOutRoomRestCheck(series, options)!, planned = heldOutRoomRestCheck(series, options, 14, [], "forecast")!;
+  const drawn = (values: (number | null)[]) => values.map(value => value === null ? null : Math.round(value * 100) / 100);
+  assertEquals(view.check!.model_c, drawn(measured.model_c));
+  assert(JSON.stringify(drawn(planned.model_c)) !== JSON.stringify(view.check!.model_c));
+  // The whole house cooling, as synthetic data: every connected room 6 °C colder through the last 14 days, which
+  // no table made from the days before can show. The tab's forecast follows the connected rooms down; a
+  // forecast fed their usual temperatures would not, and that difference is not the room model's error.
+  const count = series.room_c.length, split = count - 14 * 24;
+  const colder = { ...series, peer_c: series.peer_c.map(values => Float64Array.from(values, (value, t) => t >= split ? value - 6 : value)) };
+  const tab = roomRestViewFromSeries(colder, options).check!;
+  assertEquals(tab.connected, "measured");
+  assertEquals(tab.model_c, drawn(heldOutRoomRestCheck(colder, options)!.model_c));
+  const mean = (values: (number | null)[]) => { const kept = values.filter((value): value is number => value !== null); return kept.reduce((sum, value) => sum + value, 0) / kept.length; };
+  assert(mean(tab.model_c) < mean(view.check!.model_c) - 0.2, `${mean(tab.model_c)} against ${mean(view.check!.model_c)}`);
+});
+
 Deno.test("a connected room that skips single hours is bridged, and a sparse one is used only when it improves held-out forecasts", () => {
   const rows = syntheticRoomRows(SYNTHETIC_ROOM), options = { rated_kw: 1.5 };
   // Two hours in every five are missing: short gaps are estimated between their neighbours.

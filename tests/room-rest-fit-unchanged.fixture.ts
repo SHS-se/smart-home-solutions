@@ -8,6 +8,11 @@
  * delay search with one and with two heater columns, steps with doors, connected heaters, the sun
  * with unreported hours, weights by age and without, and the connected rooms' reference tables.
  *
+ * Rewritten once since, on 14 December 2026, for a change to the Model tab's check and none to the
+ * model: the check is given the connected rooms' measured temperatures (owner: a room model is
+ * independent of the plan). Only heavy_view.check's `connected`, `model_c`, `forecast_error_c` and
+ * `forecast_match` changed; every stored model and every other figure is as 07b8918 wrote it.
+ *
  * Only a deliberate change to the model may rewrite them:
  *   deno run --no-check --sloppy-imports --allow-read --allow-write tests/room-rest-fit-unchanged.fixture.ts
  */

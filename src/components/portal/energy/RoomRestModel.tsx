@@ -203,8 +203,8 @@ function RestBody({ view, roomNames }: { view: RoomRestView; roomNames: Record<s
           })}
           <p className="text-xs text-muted-foreground">{t('Prognosen börjar om vart 24:e timme från den uppmätta temperaturen och använder den uppvärmning som faktiskt skedde.',
             'The forecast starts again every 24 hours from the measured temperature and uses the heating that actually happened.')}
-            {check.connected === 'forecast' && <> {t('De anslutna rummens temperaturer tas inte från vad som uppmättes: de prognostiseras från rummens egen historik, som i en plan. En plan räknar dessutom aldrig ett anslutet rum i Av-läge, eller något rum i ett hem i semesterläge, som varmare än det är just nu.',
-              'The connected rooms\' temperatures are not taken from what was measured: they are forecast from the rooms\' own history, as in a plan. A plan also never takes a connected room in Off mode, or any room of a home in vacation mode, to be warmer than it is now.')}</>}</p>
+            {check.connected === 'measured' && view.peers.length > 0 && <> <span data-testid="room-rest-check-connected">{t('De anslutna rummens temperaturer är de uppmätta, så jämförelsen prövar det här rummets modell och inte en plans prognos för de andra rummen.',
+              'The connected rooms\' temperatures are the measured ones, so the comparison tests this room\'s model and not a plan\'s forecast of the other rooms.')}</span></>}</p>
           <RoomHeatBreakdown check={check} peers={view.peers} roomNames={roomNames} span={span} ticks={ticks} />
           {heated === 0 && <p data-testid="room-rest-electricity">
             <span className="font-medium">{t('El till uppvärmning.', 'Electricity for heating.')}</span>{' '}

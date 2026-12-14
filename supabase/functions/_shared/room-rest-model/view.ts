@@ -368,9 +368,10 @@ export function roomRestViewFromFit(fit: RoomRestFit, options: RoomRestViewOptio
       rest_c: optional(restTemperature(model, outdoor, peerC, given[last]), 2), heater_off_change_c_per_h: round(heaterOffChangeCPerH(model, room, outdoor, peerC, given[last])),
       hold_kw: optional(hold), hold_kwh_per_day: optional(hold === null ? null : hold * 24, 1) };
   }
-  // What the tab shows forecasts each connected room as a plan does. The choices above (which
-  // connected rooms and doors the model uses) are still made with them as measured.
-  const check = heldOutRoomRestCheck(series, connected.length ? { ...options, connected_heaters: connected } : options, 14, fit.doors.map(door => door.peer), "forecast");
+  // What the tab shows tests the room's model and nothing of a plan (owner, 14 December 2026): each forecast
+  // is given the connected rooms' temperatures as measured, like the choices above (which connected rooms and
+  // doors the model uses). How a plan forecasts connected rooms is planning's own and is not judged here.
+  const check = heldOutRoomRestCheck(series, connected.length ? { ...options, connected_heaters: connected } : options, 14, fit.doors.map(door => door.peer), "measured");
   const series2 = (values: (number | null)[]) => values.map(value => optional(value, 2));
   view.check = check && { ...check, forecast_error_c: optional(check.forecast_error_c, 2), forecast_match: optional(check.forecast_match, 2),
     unchanged_error_c: optional(check.unchanged_error_c, 2), metered_kwh: optional(check.metered_kwh, 1), model_kwh: optional(check.model_kwh, 1),

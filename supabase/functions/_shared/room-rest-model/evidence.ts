@@ -178,9 +178,10 @@ export interface RoomRestCheck {
   /** The same for "the temperature stays where the period began". */
   unchanged_error_c: number | null;
   /**
-   * Where each forecast took the connected rooms' temperatures from. "forecast": from each
-   * connected room's own history before the periods and its reading when the forecast starts, as
-   * a plan takes them (connected.ts). "measured": as they turned out, which no plan can know.
+   * Where each forecast took the connected rooms' temperatures from. "measured": as they turned
+   * out, so that the check tests this room's model alone; the Model tab shows this. "forecast":
+   * from each connected room's own history before the periods and its reading when the forecast
+   * starts, as a plan takes them (connected.ts), which also tests those forecasts.
    */
   connected: "measured" | "forecast";
   /**
@@ -223,10 +224,13 @@ export interface RoomRestCheck {
  * in advance. As forecast, each connected room is forecast the way a plan
  * forecasts it (connected.ts), from its own hours before the periods and its
  * reading when the forecast starts, with the measured outdoor temperature
- * standing in for the weather forecast. The Model tab shows the second. The
- * first remains for the choices made with it (which connected rooms and doors a
- * model uses, view.ts), which are unchanged. The electricity in (b) is worked
- * out from measured temperatures either way: that is what it is the price of.
+ * standing in for the weather forecast. The Model tab shows the first, as do
+ * the choices made with this check (which connected rooms and doors a model
+ * uses, view.ts): a room model is judged on its own accuracy, independent of
+ * the plan (owner, 14 December 2026). The second also tests the connected
+ * rooms' forecasts, which are planning's; from 3 to 14 December 2026 the tab
+ * showed it. The electricity in (b) is worked out from measured temperatures
+ * either way: that is what it is the price of.
  *
  * Electricity is compared only over periods in which the heater ran. With the
  * heater off, whatever warmed the room (a door, a neighbour's heat pump, people)
