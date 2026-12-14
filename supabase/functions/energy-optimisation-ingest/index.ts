@@ -9,7 +9,7 @@ import { poolHeaters } from "../_shared/planner/pool-devices.ts";
 import { mergePlanningWarnings, planningWarning } from "../_shared/planner/planning-warnings.ts";
 import { hasNewPublishedPrices, deviationRecommendations, LATE_ACTUAL_QUARTERS, recoveredMeasurementRecommendations, type DeviationActual } from '../_shared/replan-policy.ts';
 import { isolateMeasurements } from '../_shared/planner/measurement-isolation.ts';
-import { deviceContractBreach, roomMapping, type AppDeviceSetup, type IncomingDevice, type RoomMapping, type DeviceMappingStatus } from "./device-contract.ts";
+import { deviceContractBreach, roomMapping, staleDeviceIds, type AppDeviceSetup, type IncomingDevice, type RoomMapping, type DeviceMappingStatus } from "./device-contract.ts";
 import { captureRulesPlanningInput } from "../_shared/rules-planning-capture.ts";
 import { RULES_MODEL_VERSION } from "../_shared/rules-planner-identity.ts";
 import { captureDeviceModels, poolLearningOwner, requestDeviceLearning, variablePowerLearningOwners, weatherHeatingOwners, type DeviceModelBundle } from "../_shared/device-model-store.ts";
@@ -623,11 +623,10 @@ Deno.serve(withTrafficMetrics("energy-optimisation-ingest", async (req, traffic)
         );
         return json({ error: "storage_failed" }, 500);
       }
-      const staleIds = (activeRows ?? [])
-        .filter((row: Record<string, unknown>) =>
-          !deviceKeys.has(row.device_key as string)
-        )
-        .map((row: Record<string, unknown>) => row.id as string);
+      const staleIds = staleDeviceIds(
+        (activeRows ?? []) as { id: string; device_key: string }[],
+        deviceKeys,
+      );
       if (staleIds.length > 0) {
         const { error: retireError } = await supabase
           .from("energy_optimisation_devices")

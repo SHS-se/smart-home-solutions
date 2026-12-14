@@ -2359,7 +2359,8 @@ test.describe('requesting a replan', () => {
     const banner = page.getByTestId('measurement-issues');
     await expect(banner).toBeVisible();
     await expect(banner).toContainText(/Poolen: vattentemperaturen visar 500 °C|Pool: the water temperature reads 500 °C/);
-    await expect(banner).toContainText('sensor.pool_water');
+    // The reading is named by its device; the Home Assistant entity behind it is not shown.
+    await expect(banner).not.toContainText('sensor.');
     await expect(banner).toContainText(/Resten av hemmet planeras som vanligt|The rest of the home is planned as usual/);
     replan.publishedPlan = undefined;
     await page.reload();

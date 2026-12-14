@@ -12,6 +12,18 @@ export interface AppDeviceSetup {
   load_type: DeviceLoadType;
 }
 
+/**
+ * One device of the home's inventory.
+ *
+ * `key` alone identifies the device, for good: it is opaque here, chosen by the
+ * app, and never shown to a user. `statistic_id` is the label the app knows the
+ * device's meter by. It is stored and returned, and history is matched on the
+ * pair, but the website never reads Home Assistant by it and it need not be an
+ * entity that exists. `name` is the device's name as written in the Home
+ * Assistant Energy Dashboard; it replaces the stored name on every inventory
+ * (owner's decision, 15 December 2026, in
+ * docs/energy-optimisation/contracts-and-data.md).
+ */
 export interface IncomingDevice {
   key: string;
   statistic_id: string;
@@ -29,6 +41,18 @@ export interface IncomingDevice {
   mapping_error: string | null;
   mapping_summary: Record<string, unknown>;
 }
+
+/**
+ * The stored devices a complete inventory no longer lists, by row id.
+ *
+ * A device is retired only when its key is absent. Its name and the label of
+ * its meter may be anything, and may change, without retiring it.
+ */
+export const staleDeviceIds = (
+  active: readonly { id: string; device_key: string }[],
+  inventoryKeys: ReadonlySet<string>,
+): string[] =>
+  active.filter((row) => !inventoryKeys.has(row.device_key)).map((row) => row.id);
 
 export interface RoomMapping {
   key: string;

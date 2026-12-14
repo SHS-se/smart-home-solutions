@@ -6,6 +6,11 @@ import { describeMeasurementIssue, type MeasurementIssue } from '@/lib/energy-sh
 /**
  * Devices whose current readings cannot support a new model projection.
  * Only those devices are affected; the rest of the home is planned as usual.
+ *
+ * Each is named by its device and reading. The Home Assistant entity behind a
+ * reading is not shown: an entity ID is not a name the user gave, and it
+ * changes when the entity is renamed (owner's decision, 15 December 2026). The
+ * SHS app shows the same issues with a link to the entity itself.
  */
 export default function MeasurementIssuesAlert({ issues }: { issues: MeasurementIssue[] }) {
   const { t } = useLanguage();
@@ -21,7 +26,6 @@ export default function MeasurementIssuesAlert({ issues }: { issues: Measurement
           {issues.map((issue) => (
             <li key={`${issue.device}:${issue.field}`}>
               {describeMeasurementIssue(issue, t)}
-              {issue.entity_id && <span className="text-muted-foreground"> ({issue.entity_id})</span>}
             </li>
           ))}
         </ul>

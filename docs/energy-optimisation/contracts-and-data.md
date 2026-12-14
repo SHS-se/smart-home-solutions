@@ -19,6 +19,16 @@ The backend stores canonical versioned household intent, tariff assignment, inve
 
 Changing configuration uses validated integration actions or supported UI. HA storage files are not a commissioning interface. Inventory reconciliation distinguishes removal, renaming, temporary unavailability, and explicit withdrawal from service.
 
+### Device identity and names
+
+Owner's decision, 15 December 2026, in his words: "Fix the entity id dependency so that the website does not need it and doesn't care if it changes. One name it should always reflect though is the device name as written in the HA energy dashboard. If I change the device name there, I would like the device name updated in the website too. How it tracks the permanent device id independent of name changes should be hidden from users."
+
+- A device is identified by its `key` and nothing else. The key is opaque here: the app chooses it, it never changes, and it is never shown to a user as the device's identity. Device rows, measured quarters, plans, learned models and accuracy records are filed under it. A device known before the decision keeps the key it had, which was the entity ID its meter had then, so no stored data was moved. A device first seen later is given a key the app makes from Home Assistant's permanent ID of the meter.
+- `statistic_id` is the label the app knows the device's meter by. The app sends the same label for good, whatever the entity is called in Home Assistant. The website stores and returns it, and room history is matched on the pair of key and label, but nothing here reads Home Assistant by it and it need not be an entity that exists. An app from before the decision sent the live entity ID and needed it returned; it still receives it.
+- A meter renamed in Home Assistant is followed inside the app. The website receives the same key and label before and after, so the device keeps its choices, plans, models and history and no row is retired. The inventory retires a device only when a complete inventory no longer lists its key (`staleDeviceIds`).
+- `name` is the device's name as written in the Home Assistant Energy Dashboard. It replaces the stored name on every inventory, so a change in the dashboard is shown here after the next exchange: in device lists, plans, charts and planning notes. A plan already issued keeps the names it was issued with until the next plan. An app from before the decision sends the meter's own name, which is shown as before.
+- What the website still receives that names Home Assistant entities: the sources of a snapshot's readings (`source_entity_ids`), a pool heat pump's setting sources, and the temperature sensors of the heating history's source rows. They are stored as sent and, for the heating history, returned to the app, which is the only reader of Home Assistant; the website does not act on what an entity is called and does not show these IDs to users. The measurement-issues notice names the device and the reading; the entity behind it is shown in the app, which can open it. The meters in the heating history's source rows are device labels as above and do not change.
+
 ## Snapshot and measurement rules
 
 - UTC ISO timestamps; half-open intervals; canonical 900-second slots. Local dates and DST affect schedules, never continuity of the UTC grid. Local-day row counts can be 92, 96, or 100.
