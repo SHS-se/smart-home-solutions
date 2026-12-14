@@ -4,7 +4,7 @@
  * answers at once and works after the reply, so planning never waits for it.
  *
  * One room per request: bring the room's stored hours up to date, and fit it
- * when it has no fit, its fit is a day old or earlier history changed. If
+ * when it has no fit, its fit is 20 hours old (the daily refit) or earlier history changed. If
  * another room of the home is due, the next request is asked for, so rooms
  * follow one another and each has its own CPU allowance. Internal: requires
  * ENERGY_PLANNING_SECRET. See docs/energy-optimisation/room-rest-model.md,

@@ -413,11 +413,16 @@ Deno.test("a room nobody views is kept current one bounded request at a time, an
   now += 3 * HOUR;
   assertEquals((await refresh()).outcome, "fitted");
   assertEquals(stored().fitted_at, new Date(now).toISOString());
-  // Otherwise the fit is made again when it is a day old.
+  // Otherwise the fit is made again when it is ROOM_REST_REFIT_HOURS old.
   now += (ROOM_REST_REFIT_HOURS - 1) * HOUR;
   assertEquals((await refresh()).outcome, "current");
   now += HOUR;
   assertEquals((await refresh()).outcome, "fitted");
+  // A home planned once a day: the capture comes at the same time each day and the refit it wakes ends a few
+  // minutes later, so at the next capture the fit is a few minutes short of 24 hours. It is still refitted.
+  now += 24 * HOUR - 3 * 60_000;
+  assertEquals((await refresh()).outcome, "fitted");
+  assertEquals(stored().fitted_at, new Date(now).toISOString());
 
   // A history that does not get shorter is left alone for a while instead of being read again and again.
   const stuck = household(syntheticRoomRows({ ...SYNTHETIC_ROOM, days: 200 }, START), now);

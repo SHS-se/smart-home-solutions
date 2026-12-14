@@ -20,8 +20,11 @@ import type { SunLocation } from "./sun.ts";
 import { fitRoomRestHistory, type RoomRestFit } from "./view.ts";
 
 const HOUR_MS = 3_600_000, DAY_MS = 24 * HOUR_MS;
-/** A room's fit is made again when it is this old. */
-export const ROOM_REST_REFIT_HOURS = 24;
+/** A room's fit is made again when it is this old. It is the daily refit, and deliberately short of 24 hours:
+ * a refit ends a minute or more after the capture that woke it, so a home planned once a day, at the same
+ * time each day, found every fit a few minutes short of a full day and refitted nothing. Owner, 14 December
+ * 2026: about 20 hours. See docs/energy-optimisation/room-rest-model.md, "As built". */
+export const ROOM_REST_REFIT_HOURS = 20;
 /** After a failed or stalled refresh a room is left alone for this long. So is a room whose request never
  * came back: the claim itself records the attempt with this delay (`claim_energy_room_rest_refit`, which
  * states the same figure), and every refresh that ends normally clears it. */
