@@ -27,6 +27,39 @@ nothing yet. Each stage below says what is implemented and what is not.
    - A refit of one house that takes hours means the approach is wrong.
    - Faster processing is not evidence that plans are correct.
 
+## Owner principles for the room model (14 December 2026)
+
+Stated by the owner on 14 December 2026, in his words. Where older prose in
+this document differs, these stand; the passages they replace are marked
+"Superseded on 14 December 2026" where they occur.
+
+1. **General, never for one house.** "I don't want code for specific rooms to
+   over-optimize for my house and then potentially not work for some
+   customer's house. Fixes need be done in a general way that could apply to
+   other homes." No rule, threshold or term may be written for a named room or
+   for this home's layout. A fix is a rule every room of every home is given.
+2. **Accurate, and independent of the plan.** "Room models should be done in a
+   way to make them accurate to all seasons and all circumstances. They are
+   independent from the plan. Room models should not know about vacation mode.
+   They should try to figure out what is the most accurate thermal model
+   possible." The model is fitted and checked against what was measured. What
+   a plan assumes (how it forecasts connected rooms, Off mode, vacation mode)
+   belongs to planning (`planning.ts`) and is never an input to a fit or to
+   the Model tab's check of one.
+3. **Unattributed heating is a question to answer, not a number to keep.**
+   "Unattributed heating should be considered a problem for the model to
+   figure out what is causing the heating, not simply added as a mysterious
+   number that seems to show up by magic, and we just expect it to always be
+   there." The fitted constant and the `unobserved · (0 °C − T)` sink act
+   together as a hidden room at a fixed temperature, `constant ÷ unobserved`
+   ("What the fixed term is"). That hidden room is the unattributed heating.
+   How to attribute it is being researched separately; the model's form is
+   unchanged until that research is reviewed.
+
+What followed on the same day: the Model tab's check is given the connected
+rooms' measured temperatures again ("The check measures the model, not the
+plan"), and the daily refit is made at 20 hours ("As built").
+
 ## Why a separate model
 
 Findings in the code on 28 November 2026:
@@ -338,10 +371,11 @@ last 14 days and then, for each of those 24-hour periods:
 
 - forecasts the temperature from the period's first reading, using the
   electricity and weather that occurred, never the temperatures inside the
-  period. Since 3 December 2026 the connected rooms' temperatures are forecast
-  too, as a plan forecasts them, and the tab states one figure from 0.00 to
-  1.00 for how closely the two lines agree; see "The check after 3 December
-  2026" below;
+  period. The connected rooms' temperatures are the measured ones (from
+  3 to 14 December 2026 they were forecast as a plan forecasts them; see "The
+  check measures the model, not the plan" below). The tab states one figure
+  from 0.00 to 1.00 for how closely the two lines agree; see "The check after
+  3 December 2026" below;
 - works out the electricity the measured temperatures needed and compares it
   with the meter, in total and per day. The model never sees that meter data.
   A day counts only when the heater heated; standby draw is not heating.
@@ -354,8 +388,13 @@ where 1.00 is exactly the same model and measured temperature lines so that I
 have a simple number across all graphs. The number should only measure the
 data being displayed."
 
+*Superseded on 14 December 2026: the paragraph below describes the check from
+3 to 14 December. The view now asks for `connected: "measured"`; see "The
+check measures the model, not the plan". The figure from 0.00 to 1.00 and the
+heated-day rule of this section stand.*
+
 **Connected rooms are forecast, not measured** (`heldOutRoomRestCheck`,
-`connected: "forecast"`, which the view asks for). The check used to give each
+`connected: "forecast"`, which the view asked for). The check used to give each
 forecast the connected rooms' measured temperatures for the day ahead. Nothing
 knows those in advance, and a room that follows a connected room was handed
 most of its own answer: on the synthetic room of the tests the day-ahead error
@@ -414,6 +453,36 @@ again).
 The tab states where the temperature settles only when the fitted return
 half-life is within 72 hours. Beyond that it says the readings do not yet show
 it. This is wording only; the model and the other figures are unchanged.
+
+### The check measures the model, not the plan (owner, 14 December 2026)
+
+Owner principle 2: a room model is independent of the plan. From 3 to
+14 December the tab's check fed each day-ahead forecast with the connected
+rooms' temperatures as a plan would forecast them, from each room's reference
+table. That measured two things at once: this room's model, and how well a
+reference table predicts another room. In a week when a whole house cools,
+the tables keep the connected rooms near their usual temperatures while the
+rooms themselves fall well below, and the difference appears in this room's
+chart as warming that never happened. The model was blamed for a forecast it
+did not make.
+
+The view (`roomRestViewFromFit`, `view.ts`) now calls `heldOutRoomRestCheck`
+with `connected: "measured"`: each forecast is given the connected rooms'
+temperatures as they turned out, with the electricity, weather and door
+states that occurred, as it always was for those. The check's `connected`
+field says `"measured"`, and the tab says so beside the chart. This is the
+same input the choices of connected rooms and doors (`choosePeers`,
+`chooseDoors`) and every backtest in this document already use, so the tab
+and those figures now describe the same thing.
+
+What this gives up, knowingly: a room that follows a connected room is handed
+that room's temperature for the day ahead, which no plan knows. The figure on
+the tab is therefore the model's accuracy given its inputs, not a plan's
+accuracy. How well a plan forecasts connected rooms is a planning question
+and is measured where plans are judged ("Planner use", forecast accuracy).
+`heldOutRoomRestCheck` still accepts `"forecast"` for that purpose; nothing
+on the Model tab asks for it. Planning is unchanged: `planning.ts` still
+forecasts connected rooms for a plan.
 
 ### Connected rooms with missing readings
 
@@ -728,6 +797,12 @@ assuming no change. The default improves every window but one and does not
 close the autumn gap.
 
 ### What the fixed term is, and why it stays for now
+
+*Superseded in part on 14 December 2026 (owner principle 3): the term is the
+unattributed heating, and it is no longer accepted as a number that is simply
+expected to be there. The description below of what the term is stands. The
+decision "the term stays" stands only until the separate research into what
+causes it is reviewed; the model's form was not changed on 14 December.*
 
 Asked by the owner. The model gives a room three places to lose heat to: the
 outdoor air and the connected rooms, both measured, and everything nobody
@@ -1511,8 +1586,9 @@ Recorded before the build, so that a lost session loses nothing:
 - **Kept current without a view.** A capture that finds a room's history not
   checked for three hours wakes `energy-room-rest-refit`, which takes one room
   per request: it brings the stored hours up to date and refits the room when
-  it has no fit, when its fit is a day old, or when hours older than yesterday
-  changed. Planning never waits for it.
+  it has no fit, when its fit is a day old (*superseded on 14 December 2026:
+  20 hours old, see "As built"*), or when hours older than yesterday changed.
+  Planning never waits for it.
 - **A connected room's reference table is made with the room that reads it,**
   from the connected room's temperatures already in that room's stored hours.
   A room with no heater therefore needs no stored history of its own.
@@ -1555,9 +1631,19 @@ allowance:
 - A request that had to read more than ten days does not also fit; the room
   stays due and the next request takes it again. A history that is not
   getting shorter, or a failure, leaves the room alone for 30 minutes.
-- It fits when the room has no fit, when its fit is 24 hours old, or when a
-  day older than yesterday was read again (a correction). Otherwise it only
-  records that the room was checked.
+- It fits when the room has no fit, when its fit is 20 hours old
+  (`ROOM_REST_REFIT_HOURS`), or when a day older than yesterday was read again
+  (a correction). Otherwise it only records that the room was checked.
+  *Until 14 December 2026 the age was 24 hours, and a home planned once a day
+  missed it:* a refit ends a minute or more after the capture that woke it, so
+  at the next day's capture, at the same time of day, every fit was a few
+  minutes short of 24 hours, every room was reported current, and nothing was
+  refitted until some later capture happened to come. Owner, 14 December
+  2026: "about 20 hours". With 20, a capture at the same time each day always
+  finds yesterday's fit due, whatever the minutes; a home planned more often
+  refits a little more often than daily, at most once per 20 hours per room.
+  The three-hour check (`private.energy_room_rest_due`) is unchanged and has
+  no fit age in it: the age is decided in `refreshStoredRoomRest` only.
 - A room planning has not asked for in two days is no longer refreshed.
 
 **Planning** (`capture.ts`, `planning.ts`, `room-model-capture.ts`). Three
@@ -2009,6 +2095,13 @@ present code writes the same file byte for byte on the development machine.
 figures, so that another machine's last digit of a sine or a power cannot
 fail it.
 
+*Rewritten once, on 14 December 2026,* when the Model tab's check was given
+the connected rooms' measured temperatures ("The check measures the model,
+not the plan"). Four entries of the heavy room's held-out check changed: its
+`connected` field, its forecast line, and the error and match worked out from
+that line. Every stored model, reference table, door, connected heater and
+electricity figure in the file is as commit `07b8918` wrote it.
+
 *Not done, on purpose.*
 
 - No room, door or connected heater is left out because of its size, and no
@@ -2186,7 +2279,9 @@ planned exactly as before, and tests require it.
 
 State: on `dev`. Where this differs from the handovers below, this one stands.
 
-- **The Model tab's check** forecasts connected rooms as planning does, counts
+- **The Model tab's check** forecasts connected rooms as planning does
+  (*superseded on 14 December 2026: it is given their measured temperatures,
+  "The check measures the model, not the plan"*), counts
   a day as heated only on electricity drawn while heating, and states one
   figure from 0.00 to 1.00 for the temperature chart ("The check after
   3 December 2026").
