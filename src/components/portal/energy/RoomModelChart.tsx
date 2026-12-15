@@ -124,8 +124,8 @@ export function RoomModelChart({ startHour, lines, doors = [], selected, selecte
         </g>; })}
         <g clipPath="url(#room-model-plot)">
           {selectedDay !== null && <rect x={x(selectedDay)} y={TOP} width={Math.max(0, x(selectedDay + 23) - x(selectedDay))} height={base - BOTTOM - TOP} className="fill-primary/10" data-testid="room-model-day" />}
-          {lines.map(line => <path key={line.key} data-line={line.key} d={hourlyPath(line.values, x, y, line.restarts ? 24 : 0)} fill="none" stroke={line.colour}
-            strokeWidth={line.strong ? 2.25 : 1.5} strokeOpacity={line.strong ? 1 : 0.45} strokeLinejoin="round" />)}
+          {[...lines].sort((a, b) => Number(!!a.strong) - Number(!!b.strong)).map(line => <path key={line.key} data-line={line.key} d={hourlyPath(line.values, x, y, line.restarts ? 24 : 0)} fill="none" stroke={line.colour}
+            strokeWidth={line.strong ? 3.25 : 2.5} strokeOpacity={line.strong ? 1 : 0.7} strokeLinejoin="round" />)}
           {doors.map((door, k) => <g key={door.label} aria-label={door.label}>
             {spansOf(door.open).filter(span => span.value !== null).map(span => <rect key={span.from} x={x(span.from)} width={Math.max(0.5, x(span.to) - x(span.from))}
               y={base + k * (STRIP + 6)} height={STRIP} className={span.value ? 'fill-primary' : 'fill-foreground/25'} />)}
