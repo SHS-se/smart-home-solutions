@@ -344,8 +344,40 @@ and how something is explained must never change the model's behaviour.
 
 `view.ts` computes every figure from the same `RoomRestModel` that planning
 will use, and the browser draws them as given (`RoomRestModel.tsx`); it fits
-nothing. The section "How this room behaves" sits at the top of the room's
-Model tab.
+nothing.
+
+**The tab from top to bottom (owner, 15 December 2026: on a phone the tab was
+"basically unusable, and adding more content to it will make it even
+worse").** The phone is the first layout; a wider screen gets the same parts
+with more room.
+
+1. Two cards: the model plans use, and the one on trial (see "The all-rooms
+   model, on trial"). Each gives its average error in °C and its match from
+   0.00 to 1.00, over the hours both forecast. The chosen card decides whose
+   heat sources, boxes and electricity are shown below, and stays chosen when
+   another room is opened. Choosing a card changes the view and nothing else.
+2. One chart (`RoomModelChart.tsx`): the measured temperature and both
+   forecasts. The values of the hour being read stand above it, where a finger
+   does not cover them.
+3. "What warmed or cooled the room" (`RoomHeatSources.tsx`): one bar per
+   source, for an average day or the day read in the chart. It replaces the
+   stacked chart per day, whose segments could not be read on a phone. The
+   three rooms that matter most have rows of their own and the rest share one
+   that opens. What no measured source explains has its own hatched bar,
+   "Unexplained" (owner principle 3). A day with no forecast is said to be
+   missing and is never shown as zero.
+4. "Right now": the four boxes below.
+5. Everything else is one line each until it is opened: the rooms used, how the
+   models are checked, electricity for heating, the readings left out, the
+   house as a whole, and the history with its download.
+
+On a phone the room and the view (schedule or model) are chosen in one bar that
+stays under the page's header; the frames, the introduction and the pool card
+are not shown around a model. Another room opens in the view already chosen.
+One finger sideways reads the chart, up or down scrolls the page, and two
+fingers zoom the days inside the chart while the page keeps its size. With a
+keyboard the arrow keys read it. Dates and hours are the home's own, wherever
+the page is read.
 
 **Four boxes at most (owner, 4 December 2026: "horribly noisy … too much text
 and overexplaining … 4 boxes is more than enough").** Each box is a title, one
@@ -2108,8 +2140,8 @@ its first fit is stored, and for a home whose history gives no fit.
 
 ### What the UI shows
 
-A card "The house as a whole" on the Model tab, under the room's own
-(`HouseRestModel.tsx`), from the stored fit (`view: "house"` of
+A part "The house as a whole" of the Model tab, one line with the cooling rate
+until it is opened (`HouseRestModel.tsx`), from the stored fit (`view: "house"` of
 `energy-room-diagnostics`: one row by primary key, nothing fitted). Three
 boxes, rounded as the room's are:
 
@@ -2179,6 +2211,54 @@ log line with `house: true` after the first deployment.
    wants it routine.
 3. **The first quarter after an Off stretch** steps back to the ordinary
    forecast, as above.
+
+## The all-rooms model, on trial (owner, 15 December 2026)
+
+The owner approved showing a second model beside each room's own, with plans
+unchanged. It answers owner principle 3: unattributed heating is a question to
+answer, not a number to accept.
+
+It is the same equation, solver, history, recency weights, sun and heater as
+the room's own model, with two differences that are the same for every room
+and home (`all-rooms.ts`):
+
+- **Every measured room is a candidate**, not only those connected by a
+  doorway, because heat also passes walls and floors. Rates stay at zero or
+  above, so a room that explains nothing gets nothing. A room is a candidate
+  when its thermometer has a reading in 95 % of the hours, both of the whole
+  history and of the days the model is judged on.
+- **No place that nothing measures** (`fixed_sink: false`). Warmth that is left
+  is a steady figure, shown as "Unexplained".
+
+A heater in another room is given to it only where the room's own model was
+given that heater. Humidity doors are not used. It knows nothing about vacation
+mode or any other mode (owner principles).
+
+**Fair comparison.** Both models are kept from the last 14 days, forecast the
+same 24-hour periods from the same readings with the measured temperatures of
+the other rooms, and are scored on the hours both forecast. The history the
+trial reads ends at the hour where the room's own check ends.
+
+**What has been found so far.** On one home, with the day-ahead check at the
+end of four different periods, the trial was clearly better in the days of a
+long unheated cold spell and about level in the heated weeks before it. It was
+not better in every room. It needs the whole stored history; on the
+last 120 days alone it was worse. That is evidence from one home and one cold
+spell, and not enough to plan with. The decision waits until heating has
+resumed after the vacation and the two have been compared in normal winter
+weeks.
+
+**What it does not show.** The check gives the model the other rooms' measured
+temperatures. A plan would have to forecast every room together, which is a
+larger change than this and is not built.
+
+**Limits.** `view: "all-rooms"` of `energy-room-diagnostics`, with the hour the
+check ends. It authorises the caller as the room's own view does, reads the
+stored days of each room by primary key, one room per statement, never raw
+readings, and writes nothing. The browser asks for it once the room's own view
+is complete, so it costs one request per room viewed and nothing when nobody
+looks. Planning and ingest must not import it
+(`tests/planner-component-boundaries.test.ts`).
 
 ## Sunlight in the stored days (13 December 2026)
 
@@ -2786,6 +2866,7 @@ save on a second click.
 | 2c. [Backup thermometer and humidity](room-sensor-inputs.md) in the SHS app and their use by the model | Decided 29 November 2026; not built |
 | 3. Planning reads this model | Built 2 December 2026 at the owner's go-ahead of 1 December, 23:18; see "Switching planning to this model", "As built". Not yet verified on the test site |
 | 3a. A connected room's temperature over a plan (`connected.ts`) | Built and tested 1 December 2026; read by planning since 2 December 2026 |
+| 3b. The all-rooms model beside the room's own on the Model tab, read by no plan | On trial from December 2026 |
 | 4. Acceptance on real days; owner decides on Controlling | Not started |
 | 5. Remove the superseded learner and search | Not started. Its room fits are switched off for every home from 1 December 2026 (below) |
 

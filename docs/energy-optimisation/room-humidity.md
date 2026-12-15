@@ -3,7 +3,7 @@
 Started 3 December 2026 at the owner's instruction: make the room
 resting-temperature model use room humidity, starting with the door state
 between connected rooms, without regressions, and keep it explainable in the
-room's "What warmed or cooled the room — estimate" chart.
+room's "What warmed or cooled the room" bars.
 
 This is the design. It was written before any code, and each section says
 what is built. It extends [the room resting-temperature model](room-rest-model.md)
