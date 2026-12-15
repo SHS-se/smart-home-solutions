@@ -1202,6 +1202,73 @@ test.describe('requesting a replan', () => {
     await expect(model.getByText(/0[,.]50 kW|86 × 15 min/)).toHaveCount(0);
   });
 
+  test('pool device Model shows the expected draw the plan uses beside the reserved maximum', async ({ page, context }) => {
+    // Independently generated synthetic equipment and figures; no household measurements.
+    const heater = 'synthetic-pool-heat-pump', pump = 'synthetic-pool-pump';
+    const member = (key: string, name: string, pool_role: string, active_power_w: number, setting: number) => ({
+      ...mixedModeFixture.plan.device_models[0], key, name, statistic_id: `sensor.${key.replaceAll('-', '_')}_energy`,
+      category: 'pool_heating', planning_service: 'pool', pool_role, control_type: 'switch_schedule',
+      active_power_w, power_setting: { value: setting }, profile_sample_count: 120 });
+    replan.publishedPlan = { ...PLAN, device_models: [
+      member(heater, 'Synthetic pool heat pump', 'heater', 3450, 12), member(pump, 'Synthetic pool pump', 'circulation', 780, 80)] };
+    const point = (heaterSetting: number, heaterW: number, last: string, recent: Record<string, unknown> = {}) => ({
+      settings: { [heater]: heaterSetting, [pump]: 80 }, running_hours: 44, steady_hours: 40,
+      electric_w: { [heater]: heaterW, [pump]: 410 }, heat_sessions: 0, electric_kwh: 0, heat_kwh: null, cop: null,
+      first_observed_at: '2026-10-01T10:00:00Z', last_observed_at: last, ...recent });
+    let points: unknown[] = [point(8, 1650, '2026-11-20T10:00:00Z'), point(12, 3050, '2026-11-10T10:00:00Z',
+      { recent_electric_w: { [heater]: 2700, [pump]: 380 }, recent_steady_hours: 5.5, recent_window_days: 14 })];
+    await context.route('**/rest/v1/energy_optimisation_device_operating_points*', route => route.fulfill({ json: [] }));
+    await context.route('**/rest/v1/energy_optimisation_pool_model*', route => {
+      const filters = new URL(route.request().url()).searchParams;
+      expect(filters.get('home_id')).toBe(`eq.${HOME_ID}`);
+      expect(filters.get('select')).toBe('operating_points');
+      return route.fulfill({ json: { operating_points: { method: 'operating_points_v1', points } } });
+    });
+    await page.goto(`/portal/energy-modeling?tab=devices&device=${heater}`);
+    const openModel = () => page.getByRole('tab', { name: /^(Modell|Model)$/ }).click();
+    await openModel();
+    const model = page.getByRole('tabpanel', { name: /^(Modell|Model)$/ });
+    // The point for the reported settings, at its recent figure; the bound is a separate figure.
+    await expect(model.getByText(/^(Förväntad effekt|Expected draw)$/)).toBeVisible();
+    await expect(model.getByText(/^2[,.]70 kW$/)).toBeVisible();
+    await expect(model.getByText(/Median (av|of) 5[,.]5 h .* 14 /)).toBeVisible();
+    await expect(model.getByText(/(inställning|setting) 12/)).toBeVisible();
+    await expect(model.getByText(/^(Reserverad maxeffekt|Reserved maximum)$/)).toBeVisible();
+    await expect(model.getByText(/^3[,.]45 kW$/)).toBeVisible();
+    await expect(model.getByText(/uppskattning|estimate/i)).toHaveCount(0);
+    await expect(model.getByText(/^(Aktiv effekt|Active power)$/)).toHaveCount(0);
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await model.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+
+    // Too few recent hours: the mean of the whole window.
+    points = [point(12, 3050, '2026-11-10T10:00:00Z',
+      { recent_electric_w: { [heater]: 2700, [pump]: 380 }, recent_steady_hours: 1.5, recent_window_days: 14 })];
+    await page.reload(); await openModel();
+    await expect(model.getByText(/^3[,.]05 kW$/)).toBeVisible();
+    await expect(model.getByText(/(Medelvärde av|Mean of) 40 h/)).toBeVisible();
+
+    // The present settings have never run: the settings that ran most recently, said so, not the bound.
+    points = [point(8, 1650, '2026-11-20T10:00:00Z'), point(10, 2400, '2026-11-02T10:00:00Z')];
+    await page.reload(); await openModel();
+    await expect(model.getByText(/^1[,.]65 kW$/)).toBeVisible();
+    await expect(model.getByText(/(inställning|setting) 8/)).toBeVisible();
+    await expect(model.getByText(/har inte mätts än|have not been measured yet/)).toBeVisible();
+    await expect(model.getByText(/^3[,.]45 kW$/)).toHaveCount(1);
+
+    // Nothing measured at all: the reserved maximum, said so.
+    points = [];
+    await page.reload(); await openModel();
+    await expect(model.getByText(/^3[,.]45 kW$/)).toHaveCount(2);
+    await expect(model.getByText(/Ingen effekt har mätts|No draw has been measured/)).toBeVisible();
+
+    // The pump has its own two figures from the same point.
+    points = [point(12, 3050, '2026-11-10T10:00:00Z')];
+    await page.goto(`/portal/energy-modeling?tab=devices&device=${pump}`);
+    await openModel();
+    await expect(model.getByText(/^0[,.]41 kW$/)).toBeVisible();
+    await expect(model.getByText(/^0[,.]78 kW$/)).toBeVisible();
+  });
+
   test('device colours match every reference and survive refresh, reorder, configuration changes and additions', async ({ page, context }, testInfo) => {
     const rgb = (colour: string) => `rgb(${[1, 3, 5].map(at => parseInt(colour.slice(at, at + 2), 16)).join(', ')})`;
     const guestColour = rgb(TEST_DEVICE_COLOURS[2]), poolColour = rgb(TEST_DEVICE_COLOURS[10]);

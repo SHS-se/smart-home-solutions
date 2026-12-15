@@ -14,6 +14,7 @@ export type { EmpiricalEnergyDevice } from '@/lib/energy-shift/device-colours';
 import type { EmpiricalEnergyDevice } from '@/lib/energy-shift/device-colours';
 import DeviceName from './DeviceName';
 import DeviceHeatingPowerModel from './DeviceHeatingPowerModel';
+import PoolDevicePower from './PoolDevicePower';
 
 const PlanningToggle: React.FC<{
   name: string; included: boolean; disabled: boolean; onChange: (included: boolean) => void;
@@ -177,6 +178,9 @@ const EmpiricalDeviceModelsCard: React.FC<{
   const status = planStatus(device ?? null);
   const runningPower = device?.active_power_w;
   const historyQuarters = device?.profile_sample_count ?? 0;
+  // The pool's devices as the latest plan captured them, current or not: their
+  // settings and bounds choose the expected draw the Model tab shows.
+  const poolMembers = (plan?.device_models ?? []).filter(model => model.planning_service === 'pool');
   const name = device?.name ?? t('Husbatteri', 'House battery');
   const selectedRoom = device && roomKey(device);
   const roomName = device?.mapping_summary?.room_name;
@@ -249,13 +253,15 @@ const EmpiricalDeviceModelsCard: React.FC<{
               </TabsContent>
               <TabsContent value="model">
                 {device ? <DeviceHeatingPowerModel homeId={homeId} deviceKey={device.device_key} heating={device.category === 'heating'}>
-                  <dl className="grid gap-4 rounded-md border p-4 text-sm sm:grid-cols-2">
+                  {poolMembers.some(member => member.key === device.device_key)
+                    ? <PoolDevicePower homeId={homeId} deviceKey={device.device_key} members={poolMembers} historyQuarters={historyQuarters} />
+                    : <dl className="grid gap-4 rounded-md border p-4 text-sm sm:grid-cols-2">
                     <div><dt className="text-muted-foreground">{device.category === 'heating'
                       ? t('Effekt vid uppvärmning', 'Running power while heating') : t('Aktiv effekt', 'Active power')}</dt>
                       <dd>{runningPower == null ? '—' : `${(runningPower / 1_000).toFixed(2)} kW`}</dd></div>
                     <div><dt className="text-muted-foreground">{t('Historik', 'History')}</dt>
                       <dd>{historyQuarters > 0 ? `${historyQuarters} × 15 min` : t('Samlas in', 'Collecting')}</dd></div>
-                  </dl>
+                  </dl>}
                 </DeviceHeatingPowerModel> : <p className="rounded-md border p-4 text-sm">{t('Batteriets modell och prognos visas i energiplanen.', 'The energy plan shows the battery model and forecast.')}</p>}
               </TabsContent>
             </Tabs>
