@@ -1,3 +1,4 @@
+import { homeDayBounds } from './home-time.ts';
 import type { RoomRestSync, RoomRestView } from '../../../supabase/functions/_shared/room-rest-model/view';
 
 export type { RoomRestSync, RoomRestView };
@@ -14,18 +15,21 @@ export function readRoomRestView(data: unknown): RoomRestView | null {
   return rest as unknown as RoomRestView;
 }
 
+/** The all-rooms model on trial, in the same shape; null when the home's history does not give one yet. */
+export const readAllRoomsView = (data: unknown): RoomRestView | null => readRoomRestView({ rest: record(data) ? data.all_rooms : null });
+
 /**
- * Chart ticks at the viewer's local midnights within a span given in hours
- * since the epoch, every `every` days. A date label then marks where that date begins.
+ * Chart ticks at the home's midnights within a span given in hours since the epoch, every `every` days. A
+ * date label then marks where that date begins in the house, wherever the page is read from.
  */
-export function midnightTicks(fromHour: number, toHour: number, every = 2): number[] {
+export function midnightTicks(fromHour: number, toHour: number, timeZone: string, every = 2): number[] {
   const ticks: number[] = [], hourMs = 3_600_000;
   if (!Number.isFinite(fromHour) || !Number.isFinite(toHour) || toHour < fromHour || toHour - fromHour > 24 * 400) return ticks;
-  const at = new Date(fromHour * hourMs);
-  at.setHours(0, 0, 0, 0);
-  if (at.getTime() < fromHour * hourMs) at.setDate(at.getDate() + 1);
-  // Stepping the calendar date keeps the tick on midnight across a clock change.
-  for (; at.getTime() <= toHour * hourMs; at.setDate(at.getDate() + Math.max(1, Math.round(every)))) ticks.push(at.getTime() / hourMs);
+  let at = homeDayBounds(fromHour * hourMs, 0, timeZone).startMs;
+  if (at < fromHour * hourMs) at = homeDayBounds(fromHour * hourMs, 1, timeZone).startMs;
+  const first = at;
+  // Stepping the home's calendar date keeps the tick on midnight across a clock change.
+  for (let step = Math.max(1, Math.round(every)), days = 0; at <= toHour * hourMs; days += step, at = homeDayBounds(first, days, timeZone).startMs) ticks.push(at / hourMs);
   return ticks;
 }
 

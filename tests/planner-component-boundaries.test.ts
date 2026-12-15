@@ -72,11 +72,12 @@ Deno.test("ingest and model capture cannot reach fitting or planning kernels", (
   // Planning reads the stored fits of the room resting-temperature model and never makes one: the modules
   // that read a room's history or fit it (the Model tab's view and the refit) are out of its reach too.
   // So is the module that makes the home's own fit of how the house cools (house-fit.ts): planning reads that fit stored.
+  // And the all-rooms model (all-rooms.ts): it is on trial on the Model tab, and no plan may read it.
   const forbidden = (path: string) => path.startsWith(learning) || path.startsWith(shared + "device-model-learning/") ||
     /(?:rules-planner\.ts|rules-room-services\.ts|room-heating-schedule\.ts|planner-wasm\/(?:runtime|core|solver-bytes)\.ts)$/.test(path) ||
-    /room-rest-model\/(?:archive|stored|read|view|evidence|house-fit)\.ts$/.test(path);
+    /room-rest-model\/(?:archive|stored|read|view|evidence|house-fit|all-rooms)\.ts$/.test(path);
   assertEquals([...reach(tree, entries)].filter(forbidden), []);
-  for (const accidental of ["./device-learning/room/fit.ts", "./rules-planner.ts", "./room-rest-model/stored.ts", "./room-rest-model/view.ts", "./room-rest-model/house-fit.ts"]) {
+  for (const accidental of ["./device-learning/room/fit.ts", "./rules-planner.ts", "./room-rest-model/stored.ts", "./room-rest-model/view.ts", "./room-rest-model/house-fit.ts", "./room-rest-model/all-rooms.ts"]) {
     const infected = { ...tree, read: (p: string) => tree.read(p) + (p === shared + "room-model-capture.ts"
       ? `\nimport "${accidental}";` : "") };
     assert([...reach(infected, entries)].some(forbidden));

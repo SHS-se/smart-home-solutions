@@ -4,11 +4,12 @@ import { useLanguage } from '@/contexts/LanguageContext';
 import { supabase } from '@/integrations/supabase/client';
 import { readHouseRestView } from '@/lib/energy-shift/house-rest-view';
 import { roomKeyLabel } from '@/lib/energy-shift/room-rest-view';
+import { ModelFold } from './ModelFold';
 
 function Figure({ title, value, children }: { title: string; value: string; children?: ReactNode }) {
-  return <div className="rounded-md border p-3">
+  return <div className="min-w-0 border-b py-3">
     <div className="text-xs text-muted-foreground">{title}</div>
-    <div className="text-2xl font-semibold">{value}</div>
+    <div className="text-lg font-semibold leading-snug text-foreground">{value}</div>
     {children && <p className="text-xs text-muted-foreground">{children}</p>}
   </div>;
 }
@@ -34,8 +35,10 @@ export default function HouseRestModel({ homeId, roomId, roomNames = {} }: { hom
   const name = (key: string) => roomNames[key] ?? roomKeyLabel(key);
   const change = now?.unheated_change_c_per_h ?? 0, steady = Math.abs(change) < 0.005;
   const since = view ? new Date(view.from_at).toLocaleDateString(language, { day: 'numeric', month: 'short', year: 'numeric' }) : '';
-  return <section aria-label={t('Huset som helhet', 'The house as a whole')} className="min-w-0 space-y-3 rounded-md border p-4 text-sm" data-testid="house-rest">
-    <h3 className="font-semibold">{t('Huset som helhet', 'The house as a whole')}</h3>
+  const title = t('Huset som helhet', 'The house as a whole');
+  const cooling = !now ? null : steady ? t('Håller sig stilla', 'Holds steady') : change < 0 ? t(`Svalnar ${rate(-change)} °C per timme`, `Cools ${rate(-change)} °C per hour`)
+    : t(`Värms ${rate(change)} °C per timme`, `Warms ${rate(change)} °C per hour`);
+  return <section aria-label={title} data-testid="house-rest"><ModelFold title={title} summary={cooling}>
     {query.isPending ? <p role="status" className="text-muted-foreground">{t('Läser husets modell…', 'Reading the house\'s model…')}</p>
       : query.isError ? <p role="alert" className="text-muted-foreground">{t('Husets modell är inte tillgänglig just nu.', 'The house\'s model is not available right now.')}</p>
         : !view || !now ? <p role="status" className="text-muted-foreground" data-testid="house-rest-pending">
@@ -43,11 +46,9 @@ export default function HouseRestModel({ homeId, roomId, roomNames = {} }: { hom
             'How the house cools has not been learned yet. It is learned once a day from the rooms\' stored hourly history. Until then a plan takes a connected room in Off mode to stay at its present temperature.')}
         </p>
           : <>
-            <div className={now.hold_kwh_per_day !== null ? 'grid gap-3 md:grid-cols-3' : 'grid gap-3 sm:grid-cols-2'}>
+            <div className={now.hold_kwh_per_day !== null ? 'grid border-t md:grid-cols-3 md:gap-x-6' : 'grid border-t sm:grid-cols-2 sm:gap-x-6'}>
               <Figure title={t('Utan uppvärmning', 'With no heating')}
-                value={steady ? t('Håller sig stilla', 'Holds steady')
-                  : change < 0 ? t(`Svalnar ${rate(-change)} °C per timme`, `Cools ${rate(-change)} °C per hour`)
-                    : t(`Värms ${rate(change)} °C per timme`, `Warms ${rate(change)} °C per hour`)}>
+                value={cooling!}>
                 <span data-testid="house-rest-now">{t(`Huset ${degrees(now.house_c)} °C, ute ${degrees(now.outdoor_c)} °C. Stannar vid ${degrees(now.rest_c)} °C.`,
                   `House ${degrees(now.house_c)} °C, outdoors ${degrees(now.outdoor_c)} °C. Levels off at ${degrees(now.rest_c)} °C.`)}</span>
               </Figure>
@@ -60,16 +61,16 @@ export default function HouseRestModel({ homeId, roomId, roomNames = {} }: { hom
                 <span data-testid="house-rest-hold">{t('All uppmätt rumsvärme tillsammans.', 'All metered room heating together.')}</span>
               </Figure>}
             </div>
-            <p className="text-xs text-muted-foreground" data-testid="house-rest-basis">
+            <p data-testid="house-rest-basis">
               {t(`Huset är medelvärdet av ${view.rooms} rums termometrar. Lärt en gång per dygn från rummens sparade timhistorik sedan ${since}, mot utetemperaturen och all uppmätt rumsvärme. Nyare timmar väger tyngre.`,
                 `The house is the mean of ${view.rooms} rooms' thermometers. Learned once a day from the rooms' stored hourly history since ${since}, against the outdoor temperature and all metered room heating. Recent hours count for more.`)}
             </p>
-            <p className="text-xs text-muted-foreground" data-testid="house-rest-planning">
+            <p data-testid="house-rest-planning">
               {t('En plan använder detta för anslutna rum i Av-läge eller under semesterläge: rummet antas svalna så här från sin nuvarande temperatur, som om inget värmde det, i stället för att stå kvar där det är. Det antas aldrig vara varmare än planen räknade med förut.',
                 'A plan uses this for connected rooms in Off mode or during vacation mode: the room is taken to cool like this from its present temperature, as if nothing heated it, instead of staying where it is. It is never taken to be warmer than the plan took it before.')}
               {view.steady_rooms.length > 0 && <>{' '}<span data-testid="house-rest-steady">{t(`Rum som enligt sin egen historik håller temperaturen bättre än huset antas svalna långsammare eller mindre: ${view.steady_rooms.map(name).join(', ')}.`,
                 `Rooms whose own history shows them keeping their temperature better than the house are taken to cool more slowly or less far: ${view.steady_rooms.map(name).join(', ')}.`)}</span></>}
             </p>
           </>}
-  </section>;
+  </ModelFold></section>;
 }

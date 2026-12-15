@@ -612,7 +612,7 @@ test.describe('staff navigation shell', () => {
     });
   }
 
-  test('room Model describes the room in plain figures and checks them against held-out days', async ({page, context}, testInfo) => {
+  test('room Model shows the model plans use beside the one on trial, and works on a phone', async ({page, context}, testInfo) => {
     // Independently synthetic numbers and series, never household data.
     await mockComfortLink(context);
     const requests: unknown[] = [];
@@ -627,9 +627,9 @@ test.describe('staff navigation shell', () => {
         from_at: '2026-02-01T00:00:00Z', to_at: '2026-05-29T23:00:00Z', return_per_h: .021, steady_rooms: ['unheated store'],
         now: {at: '2026-05-29T23:00:00Z', house_c: 17.6, outdoor_c: 4, rest_c: 9.3, unheated_change_c_per_h: -.174, hold_kwh_per_day: 31.6, after_day_c: 14.3, after_three_days_c: 11.1}}}});
       // The earlier learner's charts are gone, and with them the request that carried no view.
-      if (body?.view !== 'rest') return route.fulfill({status: 400, json: {error: 'invalid_body'}});
+      if (body?.view !== 'rest' && body?.view !== 'all-rooms') return route.fulfill({status: 400, json: {error: 'invalid_body'}});
       const views = requests.filter(sent => (sent as {view?: string} | null)?.view === 'rest').length;
-      return route.fulfill({json: {rest: {kind: 'room_rest_v2', from_at: '2026-03-01T00:00:00Z', to_at: '2026-05-30T00:00:00Z',
+      const own = {kind: 'room_rest_v2', from_at: '2026-03-01T00:00:00Z', to_at: '2026-05-30T00:00:00Z',
         history: {reduced_days: 10, pending_days: views > 1 ? 0 : 80, failed: false},
         thermometers: [{at: '2026-11-09T10:00:00.000Z', offset_c: -0.9}],
         hours: {total: 2160, usable: 2100, unmoving: 37, assumed_heating: 412}, peers: ['library', 'unheated store'], omitted_peers: ['attic_store'], peer_coverage: [{key: 'attic_store', share: .12}],
@@ -657,8 +657,16 @@ test.describe('staff navigation shell', () => {
               peers_c: [.6, -.25], background_c: modeled - heater + 1.6 + i * .05 - .2 - .6 + .25,
               measured_c: Math.sin((i * 24 + hours) / 4) - Math.sin(i * 24 / 4), modeled_c: modeled};
           }).filter((_, i) => i !== 8),
-          measured_c: Array.from({length: 336}, (_, i) => 20 + Math.sin(i / 4)), model_c: Array.from({length: 336}, (_, i) => 20.1 + Math.sin(i / 4)),
-          heater_kw: Array.from({length: 336}, (_, i) => i % 6 ? 0 : 1.5)}}}});
+          measured_c: Array.from({length: 336}, (_, i) => 20 + Math.sin(i / 4)), model_c: Array.from({length: 336}, (_, i) => 20.3 + Math.sin(i / 4)),
+          heater_kw: Array.from({length: 336}, (_, i) => i % 6 ? 0 : 1.5)}};
+      if (body.view === 'rest') return route.fulfill({json: {rest: own}});
+      // The model on trial: six rooms, no unmeasured place, and forecasts 0.1 °C closer. SYNTHETIC throughout.
+      const peers = ['library', 'unheated store', 'attic_store', 'den', 'loft', 'porch'];
+      return route.fulfill({json: {all_rooms: {...own, peers, omitted_peers: [], peer_coverage: [], doors: [], connected_heaters: [], thermometers: [], history: undefined,
+        model: {...own.model, peers, constant_c_per_h: .01, unobserved_per_h: 0, peers_per_h: [.03, .01, .01, .005, .005, 0]},
+        now: {...own.now, peer_c: [21, 17, 12, 20, 19, 8], hold_kwh_per_day: 14.1},
+        check: {...own.check, doors: [], model_kwh: 59.3, model_c: own.check.measured_c.map(value => value + .2),
+          breakdown: own.check.breakdown.map(row => ({...row, peers_c: [.9, -.6, .4, .3, -.2, 0], background_c: row.background_c - .45}))}}}});
     });
     await login(page); await page.goto(COMFORT_LINK);
     const panel = page.getByRole('region', {name: 'Valt rum'});
@@ -680,44 +688,63 @@ test.describe('staff navigation shell', () => {
     await expect(rest.getByTestId('room-rest-connected-heater')).toContainText('0,49 °C per timme medan den går');
     await expect(rest.getByTestId('room-rest-connected-planning')).toContainText('En plan räknar med att varje sådan värmare går som den brukar');
     await expect(rest.getByTestId('room-rest-connected-unused')).toContainText('det rummet är kallare än det här medan värmaren går');
-    await expect(rest.getByTestId('room-rest-check')).toContainText('Överensstämmelse: 0,70.');
+    // Two models side by side, on the same days: the one plans use is shown first.
+    const current = rest.getByTestId('room-model-current'), trial = rest.getByTestId('room-model-trial');
+    await expect(current).toContainText('0,3 °C fel');
+    await expect(current).toContainText('Överensstämmelse 0,70');
+    await expect(current).toContainText('Används av planen');
+    await expect(trial).toContainText('0,2 °C fel');
+    await expect(trial).toContainText('Överensstämmelse 0,80');
+    await expect(trial).toContainText('Bara på prov');
+    await expect(current).toHaveAttribute('aria-pressed', 'true');
+    expect(requests.filter(sent => (sent as {view?: string} | null)?.view === 'all-rooms')).toEqual([{home_id: LINKED_HOME_ID, room_key: 'studio', view: 'all-rooms', to_hour: start + 336}]);
     await expect(rest.getByTestId('room-rest-check')).toContainText('0,00 är 1 °C eller mer');
-    await expect(rest.getByTestId('room-rest-check-connected')).toHaveText('De anslutna rummens temperaturer är de uppmätta, så jämförelsen prövar det här rummets modell och inte en plans prognos för de andra rummen.');
+    await expect(rest.getByTestId('room-rest-check-connected')).toHaveText('De andra rummens temperaturer är de uppmätta, så jämförelsen prövar det här rummets modell och inte en plans prognos för de andra rummen.');
     await expect(rest.getByTestId('room-rest-electricity')).toContainText('De 12 av 14 dygn då värmaren gick: uppmätt 58,2 kWh.');
     await expect(rest.getByTestId('room-rest-electricity')).toContainText('krävde 61,4 kWh');
     await expect(rest.getByTestId('room-rest-heater-off')).toContainText('värmaren värmde för mindre än 0,1 kWh');
     await expect(rest.getByTestId('room-rest-below-zero')).toContainText('En stapel under noll');
-    await expect(rest.getByRole('img', {name: 'Uppmätt temperatur och modellens prognos', exact: true}).locator('.recharts-line-curve')).toHaveCount(2);
-    await expect(rest.getByRole('img', {name: 'Uppmätt el och modellens el per dygn', exact: true}).locator('.recharts-bar-rectangle')).toHaveCount(28);
-    // A date is at the same place in both charts: the same marks, at the same distance from the left.
-    const marks = (name: string) => rest.getByRole('img', {name, exact: true}).locator('.recharts-xAxis .recharts-cartesian-axis-tick-value')
-      .evaluateAll(nodes => nodes.map(node => `${node.textContent} at ${Math.round(node.getBoundingClientRect().left)}`));
-    const temperatureMarks = await marks('Uppmätt temperatur och modellens prognos');
-    expect(temperatureMarks.length).toBeGreaterThanOrEqual(3);
-    expect(await marks('Uppmätt el och modellens el per dygn')).toEqual(temperatureMarks);
-    const breakdown = rest.getByRole('region', {name: 'Vad värmde eller kylde rummet — uppskattning', exact: true});
-    const heatChart = breakdown.getByRole('img', {name: 'Vad värmde eller kylde rummet — uppskattning', exact: true});
-    await expect(heatChart.locator('.recharts-yAxis .recharts-label')).toHaveText('°C');
-    await expect(heatChart.locator('.recharts-bar')).toHaveCount(6);
-    await expect(heatChart.locator('.recharts-line-curve')).toHaveCount(2);
-    await expect(breakdown.getByText('Library', {exact: true}).filter({visible: true})).toBeVisible();
-    await expect(breakdown.getByText('Unheated store', {exact: true}).filter({visible: true})).toBeVisible();
-    await expect(breakdown.getByText('Modellens summa', {exact: true}).filter({visible: true})).toBeVisible();
-    await expect(breakdown.getByText('Uppmätt temperaturändring', {exact: true}).filter({visible: true})).toBeVisible();
-    await page.mouse.move(0, 0);
-    await breakdown.screenshot({path: testInfo.outputPath('room-heat-breakdown-desktop.png')});
-    await breakdown.getByText('Visa dygnets värden och täckning').click();
-    await expect(breakdown).toContainText('12 timmars prognos och mätningar');
-    await expect(breakdown.getByRole('rowheader', {name: 'Library', exact: true})).toBeVisible();
-    await expect(breakdown.getByRole('rowheader', {name: 'Unheated store', exact: true})).toBeVisible();
-    await expect(breakdown.getByRole('rowheader', {name: 'Uppmätt minus modellen', exact: true})).toBeVisible();
-    await breakdown.getByRole('combobox').selectOption(String(start + 8 * 24));
-    await expect(breakdown).toContainText('Saknade värden visas inte som noll.');
-    await page.setViewportSize({width: 390, height: 844});
-    await expect(breakdown).toBeVisible();
-    expect(await breakdown.evaluate(node => node.scrollWidth <= node.clientWidth)).toBe(true);
-    await breakdown.getByText('Visa dygnets värden och täckning').click();
-    await breakdown.screenshot({path: testInfo.outputPath('room-heat-breakdown-mobile.png')});
+    const chart = rest.getByRole('slider'), reading = rest.getByTestId('room-model-reading'), row = (key: string) => rest.locator(`[data-source="${key}"]`);
+    await expect(chart.locator('path[data-line]')).toHaveCount(3);
+    // The chart starts at the newest hour, and the arrow keys read it hour by hour.
+    await chart.focus();
+    await page.keyboard.press('Home');
+    await expect(reading).toContainText('02:00');
+    await expect(reading).toContainText('20,0°');
+    await expect(reading).toContainText('20,3°');
+    await page.keyboard.press('PageUp');
+    await expect(reading).toContainText('17 maj');
+    // What warmed the room: an average day first, then the day picked in the chart.
+    await expect(row('library')).toContainText('+0,6');
+    await expect(row('unexplained')).toContainText('Oförklarat');
+    const total = rest.getByTestId('room-heat-total');
+    await expect(total).toContainText('Höger värmer, vänster kyler.');
+    await rest.getByRole('button', {name: '17 maj – 18 maj', exact: true}).click();
+    await expect(total).toContainText('°C över 23 timmar');
+    await expect(row('outdoor')).toContainText('−1,7');
+    // A day without a forecast is said to be missing, never shown as zero.
+    for (let i = 0; i < 7; i++) { await chart.focus(); await page.keyboard.press('PageUp'); }
+    await expect(rest).toContainText('Saknade värden visas inte som noll.');
+    await page.keyboard.press('End');
+    await expect(total).toContainText('°C över 12 timmar');
+    await rest.getByRole('button', {name: 'Ett medeldygn', exact: true}).click();
+    // The same room through the model on trial: its own bars, with the smallest rooms behind one row.
+    await trial.click();
+    await expect(trial).toHaveAttribute('aria-pressed', 'true');
+    await expect(row('library')).toContainText('+0,9');
+    await expect(row('den')).toHaveCount(0);
+    await rest.getByRole('button', {name: '2 rum till', exact: true}).click();
+    await expect(row('den')).toContainText('+0,3');
+    await expect(rest).toContainText('14 kWh per dygn');
+    await expect(rest.getByTestId('room-model-trial-rooms')).toContainText('Library, Unheated store, Attic store, Den, Loft.');
+    await current.click();
+    await rest.screenshot({path: testInfo.outputPath('room-model-desktop.png')});
+    // The details are one line each until opened.
+    const fold = async (title: string) => { await rest.locator('summary').filter({hasText: title}).click(); };
+    const electricity = rest.getByRole('img', {name: 'Uppmätt el och modellens el per dygn', exact: true});
+    await expect(electricity).toBeHidden();
+    await fold('El till uppvärmning');
+    await expect(electricity.locator('.recharts-bar-rectangle')).toHaveCount(28);
     // The door: said beside the connected rooms, and drawn under the temperature chart on the same days.
     await expect(rest.getByTestId('room-rest-door')).toHaveCount(2);
     await expect(rest.getByTestId('room-rest-door').first()).toContainText('Dörren till Library: öppen just nu.');
@@ -725,8 +752,8 @@ test.describe('staff navigation shell', () => {
     await expect(rest.getByTestId('room-rest-door').nth(1)).toContainText('Dörren till Unheated store används inte');
     const doorStrip = rest.getByTestId('room-rest-door-strip');
     await expect(doorStrip).toHaveCount(1);
-    await expect(doorStrip.getByRole('img', {name: 'Dörren till Library — uppskattning från luftfuktighet', exact: true})).toBeVisible();
-    await expect(doorStrip.locator('.recharts-area-area')).toHaveCount(2);
+    await expect(doorStrip).toContainText('Dörren till Library öppen');
+    await fold('Historik');
     await expect(rest.getByRole('button', {name: 'Ladda ner alla rums timhistorik'})).toBeVisible();
     await expect(rest.getByTestId('room-rest-history')).toHaveText('Bygger på rummets sparade timhistorik sedan 1 mars 2026. Nyare timmar väger tyngre.');
     expect(requests).toContainEqual({home_id: LINKED_HOME_ID, room_key: 'studio', view: 'rest'});
@@ -747,11 +774,42 @@ test.describe('staff navigation shell', () => {
     await expect(page.getByText('Visa temperaturhistorik', {exact: true})).toHaveCount(0);
     expect(requests.filter(sent => (sent as {view?: string} | null)?.view === 'rest-sync')).toEqual([{home_id: LINKED_HOME_ID, room_key: 'studio', view: 'rest-sync'}]);
     expect(requests.filter(sent => (sent as {view?: string} | null)?.view === 'rest')).toHaveLength(2);
-    await page.setViewportSize({width: 1280, height: 900});
+    // A phone: nothing wider than the screen, and the room and the view are chosen in a bar that stays at the top.
+    await page.setViewportSize({width: 390, height: 844});
+    const bar = page.getByTestId('room-bar'), sideways = () => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    await expect(bar).toBeVisible();
+    await expect(page.getByRole('navigation', {name: 'Rum', exact: true})).toBeHidden();
+    expect(await sideways()).toBeLessThanOrEqual(0);
+    expect((await chart.boundingBox())!.width).toBeGreaterThanOrEqual(340);
+    for (const button of [current, trial, bar.getByRole('combobox'), bar.getByRole('button', {name: 'Modell', exact: true})]) expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(40);
+    await rest.screenshot({path: testInfo.outputPath('room-model-phone.png')});
+    await rest.locator('summary').last().scrollIntoViewIfNeeded();
+    await expect(bar).toBeInViewport();
+    await page.evaluate(() => window.scrollTo(0, 0));
+    // Two fingers zoom the days inside the chart, not the page; one tap brings every day back.
+    await chart.scrollIntoViewIfNeeded();
+    const touches = await context.newCDPSession(page), frame = (await chart.boundingBox())!, middle = frame.y + frame.height / 2;
+    const touch = (type: 'touchStart' | 'touchMove' | 'touchEnd', xs: number[]) => touches.send('Input.dispatchTouchEvent', {type, touchPoints: xs.map((x, id) => ({x, y: middle, id}))});
+    await touch('touchStart', [170, 230]);
+    for (let i = 1; i <= 8; i++) await touch('touchMove', [170 - i * 8, 230 + i * 8]);
+    await touch('touchEnd', []);
+    await expect(rest.getByRole('button', {name: 'Visa alla dygn', exact: true})).toBeVisible();
+    expect(await page.evaluate(() => window.visualViewport!.scale)).toBe(1);
+    await rest.getByRole('button', {name: 'Visa alla dygn', exact: true}).click();
+    await expect(rest.getByRole('button', {name: 'Visa alla dygn', exact: true})).toHaveCount(0);
+    // One finger sideways reads the chart without moving the page.
+    const before = await reading.innerText(), scrolled = await page.evaluate(() => window.scrollY);
+    await touch('touchStart', [300]);
+    for (let i = 1; i <= 8; i++) await touch('touchMove', [300 - i * 15]);
+    await touch('touchEnd', []);
+    await expect.poll(() => reading.innerText()).not.toBe(before);
+    expect(await page.evaluate(() => window.scrollY)).toBe(scrolled);
+    // Another room opens in the same view.
+    await bar.getByRole('combobox').selectOption({label: 'Library'});
+    await expect.poll(() => requests.some(sent => (sent as {view?: string; room_key?: string} | null)?.view === 'rest' && (sent as {room_key?: string}).room_key === 'library')).toBe(true);
     await page.getByRole('button', {name: 'Toggle language', exact: true}).click();
-    const englishBreakdown = page.getByRole('region', {name: 'What warmed or cooled the room — estimate', exact: true});
-    await expect(englishBreakdown).toBeVisible();
-    await englishBreakdown.screenshot({path: testInfo.outputPath('room-heat-breakdown-english.png')});
+    await expect(page.getByRole('heading', {name: 'What warmed or cooled the room', exact: true})).toBeVisible();
+    expect(await sideways()).toBeLessThanOrEqual(0);
   });
 
   test('planning toggles preserve methods across Monitoring and reload without rewriting existing choices', async ({ page, context }) => {

@@ -225,7 +225,7 @@ const CustomerViewBanner: React.FC<{ customerView: CustomerViewInfo }> = ({ cust
     : customerView.customerName || t('Namnlös kund', 'Unnamed customer');
 
   return (
-    <div className="sticky top-14 z-30 border-b border-primary/20 bg-primary/10 backdrop-blur-sm">
+    <div data-shell-sticky className="sticky top-14 z-30 border-b border-primary/20 bg-primary/10 backdrop-blur-sm">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2 px-4 py-2 md:px-6">
         <div className="flex min-w-0 items-center gap-2 text-sm">
           <Eye className="h-4 w-4 shrink-0 text-primary" />
@@ -332,7 +332,7 @@ const AppShell: React.FC<AppShellProps> = ({ customerView, children }) => {
           </div>
         )}
 
-        <header className="sticky top-0 z-40 flex h-14 items-center gap-2 border-b border-border bg-background/95 px-4 backdrop-blur-sm md:px-6">
+        <header data-shell-sticky className="sticky top-0 z-40 flex h-14 items-center gap-2 border-b border-border bg-background/95 px-4 backdrop-blur-sm md:px-6">
           <SidebarTrigger />
           <Separator orientation="vertical" className="h-5" />
           <nav className="flex min-w-0 items-center gap-1.5 text-sm" aria-label="Breadcrumb">

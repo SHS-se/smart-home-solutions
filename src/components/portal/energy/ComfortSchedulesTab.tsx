@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import {
-  Check,
+  Check, ChevronDown,
   Clock3,
   Copy,
   Loader2,
@@ -26,8 +26,8 @@ import { useToast } from '@/hooks/use-toast';
 import { supabase } from '@/integrations/supabase/client';
 import { cn } from '@/lib/utils';
 import { useHomeTimeZone } from './HomeTimeZoneContext';
+import { useShellTop } from '@/hooks/use-shell-top';
 import ComfortTargetsCard from './ComfortTargetsCard';
-import HouseRestModel from './HouseRestModel';
 import RoomRestModel from './RoomRestModel';
 import { formatHomeStamp } from '@/lib/energy-shift/home-time';
 import {
@@ -102,6 +102,7 @@ const ComfortSchedulesTab: React.FC<{
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const painting = useRef(false);
+  const stickyTop = useShellTop();
 
   const modeLabel: Record<ComfortMode, string> = {
     off: t('Av / frostskydd', 'Off / frost protection'),
@@ -323,17 +324,21 @@ const ComfortSchedulesTab: React.FC<{
     return <div className="flex items-center gap-2 py-12 text-sm text-muted-foreground"><Loader2 className="h-4 w-4 animate-spin" />{t('Laddar komfortschema…', 'Loading comfort schedule…')}</div>;
   }
 
+  // On a phone the room and the view are chosen in one bar that stays at the top, and a room's model is read
+  // without the page's frames and introduction around it. From `md` up the page is laid out as before.
+  const modelView = view === 'model' && Boolean(selectedZone);
+
   return (
     <div className="space-y-4">
-      <ComfortTargetsCard key={homeId} customerId={customerId} homeId={homeId} />
+      <div className={cn(modelView && 'hidden md:block')}><ComfortTargetsCard key={homeId} customerId={customerId} homeId={homeId} /></div>
       {error && (
         <Alert variant="destructive">
           <AlertTitle>{t('Komfortschemat behöver åtgärdas', 'The comfort schedule needs attention')}</AlertTitle>
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       )}
-      <Card>
-        <CardHeader className="pb-3">
+      <Card className="max-md:border-0 max-md:bg-transparent max-md:shadow-none">
+        <CardHeader className={cn('pb-3 max-md:px-0', modelView && 'hidden md:flex')}>
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div>
               <CardTitle className="flex items-center gap-2 text-lg">
@@ -353,7 +358,7 @@ const ComfortSchedulesTab: React.FC<{
             </div>
           </div>
         </CardHeader>
-        <CardContent>
+        <CardContent className="max-md:p-0">
           {roomFromLink && !selectedZone && (
             <p role="status" className="mb-4 text-sm text-muted-foreground">{t(
               'Rummet i länken har inget komfortschema här.',
@@ -372,18 +377,33 @@ const ComfortSchedulesTab: React.FC<{
               </p>
             </div>
           ) : (
-            <div className="grid min-w-0 overflow-hidden rounded-lg border md:grid-cols-[minmax(10rem,13rem)_minmax(0,1fr)]">
-              <nav aria-label={t('Rum', 'Rooms')} className="space-y-1 border-b bg-muted/25 p-3 md:border-b-0 md:border-r">
+            <div className="grid min-w-0 md:grid-cols-[minmax(10rem,13rem)_minmax(0,1fr)] md:overflow-hidden md:rounded-lg md:border">
+              <div className="sticky z-20 -mx-4 flex items-center gap-2 border-b bg-background/95 px-4 py-2 backdrop-blur-sm md:hidden" style={{ top: stickyTop }} data-testid="room-bar">
+                <div className="relative min-w-0 flex-1">
+                  <select aria-label={t('Rum', 'Room')} value={selectedId ?? ''} onChange={event => setSelectedId(event.target.value)}
+                    className="min-h-11 w-full appearance-none truncate rounded-md bg-transparent pr-7 text-lg font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+                    {!selectedZone && <option value="">{t('Välj rum', 'Choose a room')}</option>}
+                    {zones.map(zone => <option key={zone.id} value={zone.id}>{zone.name}{sameSchedule(drafts[zone.id], stored[zone.id]) ? '' : ` • ${t('osparat', 'unsaved')}`}</option>)}
+                  </select>
+                  <ChevronDown aria-hidden className="pointer-events-none absolute right-1 top-1/2 h-5 w-5 -translate-y-1/2" />
+                </div>
+                {selectedZone && <div className="flex shrink-0 rounded-lg bg-muted p-1" role="group" aria-label={t('Rumsvyer', 'Room views')}>
+                  {([['schedule', t('Schema', 'Schedule')], ['model', t('Modell', 'Model')]] as const).map(([key, label]) =>
+                    <button key={key} type="button" aria-pressed={view === key} onClick={() => setView(key)}
+                      className={cn('min-h-10 rounded-md px-3 text-sm', view === key ? 'bg-background font-medium shadow-sm' : 'text-muted-foreground')}>{label}</button>)}
+                </div>}
+              </div>
+              <nav aria-label={t('Rum', 'Rooms')} className="hidden space-y-1 bg-muted/25 p-3 md:block md:border-r">
                 <p className="mb-2 px-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">{t('Rum', 'Rooms')}</p>
-                <div className="flex gap-1 overflow-x-auto pb-2 md:block md:space-y-1 md:overflow-visible">
+                <div className="space-y-1">
                   {zones.map(zone => (
                     <Button
                       key={zone.id}
                       type="button"
                       variant={selectedId === zone.id ? 'secondary' : 'ghost'}
-                      className="h-auto min-h-11 min-w-max justify-start px-3 py-2 md:w-full md:min-w-0"
+                      className="h-auto min-h-11 w-full min-w-0 justify-start px-3 py-2"
                       aria-current={selectedId === zone.id ? 'true' : undefined}
-                      onClick={() => { setSelectedId(zone.id); setView('schedule'); }}
+                      onClick={() => setSelectedId(zone.id)}
                     >
                       <span className="truncate">{zone.name}</span>
                       {!sameSchedule(drafts[zone.id], stored[zone.id])
@@ -393,18 +413,16 @@ const ComfortSchedulesTab: React.FC<{
                   ))}
                 </div>
               </nav>
-              <section className="min-w-0 space-y-4 p-4 sm:p-6" aria-label={t('Valt rum', 'Selected room')}>
+              <section className="min-w-0 space-y-4 py-4 md:p-6" aria-label={t('Valt rum', 'Selected room')}>
               {selectedZone && <>
-                <h2 className="text-xl font-semibold">{selectedZone.name}</h2>
-                <div className="flex gap-2 border-b" aria-label={t('Rumsvyer', 'Room views')}>
+                <h2 className="text-xl font-semibold max-md:sr-only">{selectedZone.name}</h2>
+                <div className="hidden gap-2 border-b md:flex" aria-label={t('Rumsvyer', 'Room views')}>
                   <Button type="button" variant={view === 'schedule' ? 'secondary' : 'ghost'} aria-pressed={view === 'schedule'}
                     onClick={() => setView('schedule')}>{t('Komfortschema', 'Comfort schedule')}</Button>
                   <Button type="button" variant={view === 'model' ? 'secondary' : 'ghost'} aria-pressed={view === 'model'}
                     onClick={() => setView('model')}>{t('Modell', 'Model')}</Button>
                 </div>
                 {view === 'model' && homeId && <RoomRestModel homeId={homeId} roomId={selectedZone.id}
-                  roomNames={Object.fromEntries(zones.map(zone => [zone.id, zone.name]))} />}
-                {view === 'model' && homeId && <HouseRestModel homeId={homeId} roomId={selectedZone.id}
                   roomNames={Object.fromEntries(zones.map(zone => [zone.id, zone.name]))} />}
               </>}
               {view === 'schedule' && selectedZone && !canEdit && (
