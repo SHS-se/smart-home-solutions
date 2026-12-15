@@ -16,6 +16,11 @@
  * one combination, because a heat meter may report its heat after the
  * electricity.
  *
+ * Beside the mean over the whole window each point carries a recent figure,
+ * the median of its steady quarters in the last `RECENT_WINDOW_DAYS`, so a
+ * change in how the equipment runs reaches a plan within days. It comes from
+ * the same quarters as the mean; no other history is read for it.
+ *
  * Every point is recomputed from the stored quarters on each refit; nothing
  * here is persisted as a measurement of its own. Late or missing quarters are
  * never read as idle: a quarter next to one is not steady, and a session next
@@ -31,6 +36,8 @@ const RUNNING_KWH = 0.005;
  * through this many quarters after a session, and sessions closer together
  * than this are one session. */
 export const HEAT_TAIL_QUARTERS = 8;
+/** The recent figure covers the steady quarters of this many days before the window's end. */
+export const RECENT_WINDOW_DAYS = 14;
 
 export interface DeviceQuarter {
   start_ms: number;
@@ -49,6 +56,13 @@ export interface OperatingPoint {
   steady_hours: number;
   /** Mean draw by device while running steadily, W. */
   electric_w: Record<string, number>;
+  /** Median draw by device over the steady quarters of the last
+   * `recent_window_days`, W. Empty when none ran then; absent from a point
+   * stored before the recent figure was learned. */
+  recent_electric_w?: Record<string, number>;
+  /** Steady quarters in the recent window, h. */
+  recent_steady_hours?: number;
+  recent_window_days?: number;
   /** Whole sessions at this combination whose heat was metered completely, and their totals. */
   heat_sessions: number;
   electric_kwh: number;
@@ -75,11 +89,16 @@ export interface OperatingPoints {
 interface Totals {
   settings: Record<string, number>; running: number;
   steady: Map<string, { kwh: number; quarters: number }>; steady_quarters: number;
+  recent: Map<string, number[]>; recent_quarters: number;
   heat_sessions: number; electric_kwh: number; heat_kwh: number;
   first: number; last: number;
 }
 
 const round = (value: number, places: number) => Math.round(value * 10 ** places) / 10 ** places;
+const median = (values: number[]) => {
+  const sorted = [...values].sort((a, b) => a - b), middle = sorted.length >> 1;
+  return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
+};
 
 export function learnOperatingPoints(
   quarters: readonly DeviceQuarter[],
@@ -89,6 +108,7 @@ export function learnOperatingPoints(
   toMs: number,
 ): OperatingPoints {
   const from = Math.ceil(fromMs / SLOT_MS) * SLOT_MS;
+  const recentFrom = toMs - RECENT_WINDOW_DAYS * 86_400_000;
   const result: OperatingPoints = { method: "operating_points_v1",
     from: new Date(from).toISOString(), to: new Date(toMs).toISOString(), points: [],
     unattributed_sessions: 0, unbounded_sessions: 0, pending_sessions: 0 };
@@ -140,7 +160,7 @@ export function learnOperatingPoints(
   const totals = (settings: Record<string, number>, at: number): Totals => {
     const id = JSON.stringify(Object.entries(settings).sort(([a], [b]) => a.localeCompare(b)));
     const found = points.get(id) ?? { settings, running: 0, steady: new Map(), steady_quarters: 0,
-      heat_sessions: 0, electric_kwh: 0, heat_kwh: 0, first: at, last: at };
+      recent: new Map(), recent_quarters: 0, heat_sessions: 0, electric_kwh: 0, heat_kwh: 0, first: at, last: at };
     found.first = Math.min(found.first, at);
     found.last = Math.max(found.last, at);
     points.set(id, found);
@@ -156,12 +176,18 @@ export function learnOperatingPoints(
     point.running += 1;
     if (!running(at - SLOT_MS) || !running(at + SLOT_MS)) continue;
     point.steady_quarters += 1;
+    const recent = at >= recentFrom;
+    if (recent) point.recent_quarters += 1;
     for (const key of members) {
       const row = byStart.get(at)!.get(key);
       if (!row) continue;
       const steady = point.steady.get(key) ?? { kwh: 0, quarters: 0 };
       steady.kwh += row.energy_kwh; steady.quarters += 1;
       point.steady.set(key, steady);
+      if (!recent) continue;
+      const held = point.recent.get(key) ?? [];
+      held.push(row.energy_kwh);
+      point.recent.set(key, held);
     }
   }
 
@@ -225,6 +251,10 @@ export function learnOperatingPoints(
     steady_hours: round(t.steady_quarters * SLOT_HOURS, 2),
     electric_w: Object.fromEntries([...t.steady.entries()].sort(([a], [b]) => a.localeCompare(b))
       .map(([key, s]) => [key, round(s.kwh / (s.quarters * SLOT_HOURS) * 1000, 1)])),
+    recent_electric_w: Object.fromEntries([...t.recent.entries()].sort(([a], [b]) => a.localeCompare(b))
+      .map(([key, kwh]) => [key, round(median(kwh) / SLOT_HOURS * 1000, 1)])),
+    recent_steady_hours: round(t.recent_quarters * SLOT_HOURS, 2),
+    recent_window_days: RECENT_WINDOW_DAYS,
     heat_sessions: t.heat_sessions,
     electric_kwh: round(t.electric_kwh, 3),
     heat_kwh: t.heat_sessions ? round(t.heat_kwh, 3) : null,

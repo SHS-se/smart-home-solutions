@@ -1,6 +1,6 @@
 // Independently generated synthetic equipment; no captured household inputs.
 import { assertAlmostEquals, assertEquals } from "@std/assert";
-import { HEAT_TAIL_QUARTERS, learnOperatingPoints, type DeviceQuarter } from "./operating-points.ts";
+import { HEAT_TAIL_QUARTERS, learnOperatingPoints, RECENT_WINDOW_DAYS, type DeviceQuarter } from "./operating-points.ts";
 
 const Q = 900_000;
 const T0 = Date.parse("2026-11-01T00:00:00Z");
@@ -149,4 +149,48 @@ Deno.test("a charger whose current changes during a session learns its draw at e
 Deno.test("no primary keys or no quarters learn nothing and never throw", () => {
   assertEquals(learnOperatingPoints([], [HEATER], [PUMP], T0, T0 + Q).points, []);
   assertEquals(learnOperatingPoints(world([]).rows, [], [PUMP], T0, T0 + 400 * Q).points, []);
+});
+
+/** One device over twenty days: an old run at 3000 W and a newer one at 2400 W with one 3600 W quarter. */
+function twentyDays(recentSetting = 16) {
+  const quarters = 20 * 96, rows: DeviceQuarter[] = [];
+  for (let i = 0; i < quarters; i++) {
+    const old = i >= 10 && i <= 50, recent = i >= 1800 && i <= 1830;
+    rows.push({ start_ms: T0 + i * Q, device_key: CHARGER, heat_kwh: null, power_setting: recent ? recentSetting : 16,
+      energy_kwh: old ? 0.75 : recent ? (i === 1815 ? 0.9 : 0.6) : 0 });
+  }
+  return { rows, to: T0 + quarters * Q };
+}
+const learnOne = (rows: DeviceQuarter[], to: number) => learnOperatingPoints(rows, [CHARGER], [], T0, to).points;
+
+Deno.test("a point carries the median of its last fourteen days beside the mean of the whole window", () => {
+  assertEquals(RECENT_WINDOW_DAYS, 14);
+  const { rows, to } = twentyDays();
+  const [learned] = learnOne(rows, to);
+  // 39 steady quarters of the old run and 29 of the newer one; the first and last of a run are not steady.
+  assertEquals([learned.steady_hours, learned.recent_steady_hours, learned.recent_window_days], [17, 7.25, 14]);
+  assertEquals(learned.electric_w, { [CHARGER]: Math.round((39 * 0.75 + 28 * 0.6 + 0.9) / 68 * 4000 * 10) / 10 });
+  // The median ignores the one high quarter and the older, higher run.
+  assertEquals(learned.recent_electric_w, { [CHARGER]: 2400 });
+});
+
+Deno.test("settings that have not run in the last fourteen days keep their point, with no recent figure", () => {
+  const { rows, to } = twentyDays(10);
+  const [newer, older] = learnOne(rows, to);
+  assertEquals([newer.settings[CHARGER], newer.recent_electric_w, newer.recent_steady_hours], [10, { [CHARGER]: 2400 }, 7.25]);
+  assertEquals([older.settings[CHARGER], older.electric_w, older.recent_electric_w, older.recent_steady_hours, older.recent_window_days],
+    [16, { [CHARGER]: 3000 }, {}, 0, 14]);
+});
+
+Deno.test("a late or missing recent quarter shortens the recent figure, and is never read as idle", () => {
+  const { rows, to } = twentyDays();
+  // The newest completed quarters have not arrived, and one in the middle of the run is missing.
+  const late = rows.filter(row => row.start_ms < T0 + 1826 * Q && row.start_ms !== T0 + 1810 * Q);
+  const [learned] = learnOne(late, to);
+  // Steady: 1801..1808 and 1812..1824; the quarters beside a gap are not, and 1825 has no neighbour yet.
+  assertEquals([learned.recent_steady_hours, learned.recent_electric_w], [5.25, { [CHARGER]: 2400 }]);
+  // An even count takes the middle pair's mean.
+  const even = rows.filter(row => row.start_ms < T0 + 1806 * Q).map(row =>
+    row.start_ms === T0 + 1803 * Q || row.start_ms === T0 + 1804 * Q ? { ...row, energy_kwh: 0.7 } : row);
+  assertEquals(learnOne(even, to)[0].recent_electric_w, { [CHARGER]: 2600 });
 });
