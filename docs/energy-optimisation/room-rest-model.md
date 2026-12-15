@@ -1933,6 +1933,10 @@ plan carries a warning naming both rooms (`room_connected_heater_off_unknown`).
 The code is not in the routine list of `planner/planning-warnings.ts`, so it
 shows as a warning and no planner artifact changes.
 
+**Since 16 December 2026** the share is what is counted only until the
+heater's own room has been planned: its plan then takes the share's place (next
+section). What follows describes the share itself.
+
 **Why it cannot overstate.** The share is what the heater's own room needs
 with no help from this plan's other decisions. If the plan heats that room
 more (to warm it up, or because electricity is cheap), the neighbour gets
@@ -1951,6 +1955,68 @@ recorded here for the owner.
 
 **Cost.** Closed form: two steps of the room's equation per quarter for each
 room whose heater another room uses. Nothing is read, fitted or stored.
+
+### A room's planned heat is passed on to the next room (owner, 16 December 2026)
+
+**What the holding share cost.** The share above credits the room next to a
+heat pump only with what holds the heat pump's own room, spread evenly over
+the time. The plan then runs the heat pump in runs of its own, for more than
+that share, and the room beside it was still planned with its own resistive
+heater for warmth the plan had already bought.
+
+**Decision (owner, 16 December 2026).** "If one room is planned at a time and
+the rooms need to share the planned heat, then the rooms with the most
+efficient heaters and share the most heat to other rooms should be planned
+first." The rooms whose heaters warm other rooms are planned first, and their
+planned running and planned temperature are passed on to the rooms they warm.
+This is still not the joint simulation rejected on 14 December: one pass, no
+room is planned twice, nothing is iterated.
+
+**As built** (`room-shared-heat.ts`).
+
+1. *Order* (`sharingOrder`, at capture). A room comes after every room whose
+   heater warms it. Among the rooms that are ready, the one whose heater gives
+   other rooms the most warmth per kWh goes first: the learned °C per kWh, or
+   the learned °C per running hour over the rated power, summed over the rooms
+   it warms. Rooms that share nothing keep the order they had. Where rooms
+   warm each other, the one that shares most goes first and is itself planned
+   with what the capture counted.
+2. *What is passed on* (`withPlannedNeighbours`, when the warmed room is
+   planned). The capture keeps, for each connected heater, what it counted for
+   it and the temperature it took its room to have. Both give way to the plan
+   just made: the learned warming times the planned running, and the planned
+   mean temperature of each quarter. The sun, the weather and every other
+   connected room stay as captured.
+3. *Running.* A heater learned as warming the room while it runs counts for
+   the whole of each quarter it is planned to run; a quarter in which a run
+   starts or ends counts for its share of the run's highest draw. A heater
+   learned per kWh gives its planned energy.
+
+It applies in every mode and to every home: a heater's planned running is a
+better figure than how it usually runs as well as than its holding share.
+
+**When there is nothing to pass on.** The connected room is planned on its
+measured electricity, has no temperature for some quarter, is planned later
+(rooms that warm each other), or its figures are not numbers: the room is
+planned exactly as the capture counted it. It is never left out for this and
+nothing throws.
+
+**What can overstate it.** The plan now counts on its own runs. If a heat pump
+does not run as planned, the room beside it is short of that warmth until the
+next plan, which starts from measured temperatures. The learned warming per
+running hour is a mean over all its runs, at part load too.
+
+**What was checked.** On one home's measured aircon runs, counting the actual
+running gave a clearly better forecast for one of the two rooms concerned than
+the holding share; for the other the result depended on the history learned
+from. That is evidence from one home and a few days.
+
+**Not part of it.** No heater is chosen because it is cheaper: a heat pump is
+not run longer to spare its neighbour's heater. That is a separate change and
+needs the owner's decision.
+
+**Cost.** Arithmetic once per quarter for each such heater, in the request
+that plans the room. The snapshot grows by two series per such heater.
 
 ## The house as a whole (owner, 15 December 2026)
 
