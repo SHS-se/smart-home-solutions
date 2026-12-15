@@ -346,13 +346,36 @@ joined at admission as `pool_model.operating_draw`. It sets the forecast
 electricity and, through the fitted heat per kWh, the temperature projection.
 The published heater then carries the bound as a separate `reservation`, which
 native admission fits under the import limit; energy, cost and heat never read
-it, and a measured draw can raise it but never lower it. With no point for the
-present settings (never observed running, or a home that does not report its
-settings) the bound stands in for the expected draw as before, which can only
-overstate it, and a home that reports settings gets the routine
-`pool_draw_estimated` note. A setting that cannot be read at capture takes the
-point most recently observed and says so the same way.
-When pool rescheduling is unavailable, accepted ON intervals retain full draw
+it, and a measured draw can raise it but never lower it.
+
+The bound is never the first choice for the expected draw (owner decision, 15
+December 2026; see
+[the expected pool draw](models-and-forecasts.md#expected-pool-draw-and-recency--15-december-2026)).
+`resolvePoolOperatingDraw` chooses, in order:
+
+1. the point for exactly the settings the home reports (`reported_settings`);
+2. with a setting that cannot be read at capture, the point most recently
+   observed that agrees with the settings that could be read (`last_observed`);
+3. with no such point (the combination has not run in the window, the home
+   does not report settings, or the stored points are keyed by other devices),
+   the point whose combination ran most recently (`last_run`);
+4. only with no usable point at all, the bound, as before.
+
+Each point carries its 90-day mean and a recent figure, the median of its
+steady quarters in the last 14 days. The recent figure is used once it covers
+3 h of steady running, the 90-day mean otherwise; a stored point from before
+the recent figure was learned plans on its mean. A figure that stands in for
+unmeasured settings (2 and 3) is capped at each device's bound, so it cannot
+exceed what admission reserves; the point for the reported settings is used as
+measured. Every case but 1 carries the routine `pool_draw_estimated` note,
+which names the devices and says which settings and which figure were assumed,
+or that the bound was. A setting selected for the first time that is higher
+than any that has run is understated until it has run and the next daily refit
+has measured it; the reservation, which is unchanged, still protects the
+import limit meanwhile. The portal's Model tab runs the same function on the
+stored points and the plan's devices, so it shows the figure the plan used.
+When pool rescheduling is unavailable, accepted ON intervals retain the
+expected draw as their load and the bound as their command reservation,
 and accepted OFF intervals remain OFF. The retained schedule covers its actual
 UTC intervals only and retains its accepted thermostat target. Uncovered
 intervals carry explicit null permission, no commanded watts and measured
@@ -388,7 +411,8 @@ is a `device` owner of its own, with the same daily cadence, lease, fence and
 revision as a room or the pool. Draw is learned from quarters inside a run in
 which every setting held; heat per kWh from whole sessions at one combination,
 with the heat that arrives after them. Each refit recomputes the points from
-the stored quarters over 90 days (the pool's clamped to its heat-pump epoch). A
+the stored quarters over 90 days (the pool's clamped to its heat-pump epoch),
+and from the same quarters each point's recent figure over the last 14 days. A
 quarter next to a missing one is not steady, and a session next to one, with
 heat still arriving, or with a setting that changed or was unknown is left out
 of the COP and counted, never read as idle; a later refit includes it once its

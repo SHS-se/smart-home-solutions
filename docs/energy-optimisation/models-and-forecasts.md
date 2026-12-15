@@ -124,6 +124,78 @@ This commissioning scope remains [D6](../../ENERGY_OPTIMISATION_ARCHITECTURE_REV
 
 Native interlocks and observed transition availability remain physical evidence. Retire generic SHS minimum-on/off configuration and run-duration locks in the target; do not introduce equivalent commissioning settings through a model. If native equipment declines or delays a request, retain possible draw and update the model/observation rather than assuming instantaneous compliance.
 
+## Expected pool draw and recency — 15 December 2026
+
+Owner decision, 15 December 2026. The pool was planned at the greatest draw the
+home has ever recorded whenever no learned operating point matched the present
+power settings exactly. That figure is a safety bound, and using it as the
+expected draw overstated the pool's electricity, its cost and its heating rate.
+
+Evidence, as the code stood when this was decided:
+
+- The home sends each pool device's `active_power_w` as its retained bound, not
+  a running draw (`planning-contracts.ts:238-243`, and the electrical boundary
+  in [component ownership](planner-component-boundaries.md)).
+- `resolvePoolOperatingDraw` returned a point only for an exact match of every
+  reported setting, otherwise none
+  (`supabase/functions/_shared/planner/models/pool/electrical.ts:61-88`).
+- `poolElectricalDemand` then took the bound as the expected draw
+  (`electrical.ts:100-116`), and the pool's heat is scaled from that draw
+  (`supabase/functions/_shared/planner/pool-physics.ts:57-72`).
+- Retained pool instructions used the bound as the pool's load without asking
+  for the expected draw (`supabase/functions/_shared/rules-service-continuity.ts:106-113`).
+- Admission said so with `pool_draw_estimated`
+  (`supabase/functions/energy-optimisation-ingest/index.ts:1235-1250`).
+- The portal showed the bound as the device's "Active power"
+  (`src/components/portal/energy/EmpiricalDeviceModelsCard.tsx:178`).
+- A point was one mean over up to 90 days
+  (`supabase/functions/_shared/device-learning/operating-points.ts:216-229`), so
+  a change in how the equipment runs reached the plan slowly.
+
+Decided:
+
+1. **The bound is the last resort for the expected draw.** With no point for
+   the present settings, the plan uses the point whose settings ran most
+   recently; only with no usable point at all does the bound stand in. A figure
+   standing in for unmeasured settings is capped at each device's bound. The
+   reservation against the import limit is unchanged: it stays the bound.
+   Retained pool instructions use the same expected draw as their load. Every
+   fallback keeps a note that names the devices and says what was assumed.
+   Known limit, accepted: a setting chosen for the first time that is higher
+   than any that has run is understated until it has run and the next daily
+   refit has measured it. The reservation still holds the import limit then.
+2. **Each operating point also carries a recent figure**: the median draw of
+   its steady quarters in the last 14 days, from the rows the daily refit
+   already reads (no further database reads, no refit per replan). Stored as
+   `recent_electric_w`, `recent_steady_hours` and `recent_window_days` beside
+   the 90-day mean. The planner uses it once it covers 3 hours of steady
+   running (12 quarters, so one unusual quarter does not move the median)
+   and the 90-day mean otherwise. Too few recent hours never
+   drops a point or a device. Points stored before this have no recent figure
+   and plan on their mean until the next refit. The learner writes the same
+   fields for every variable-power device; the planner still reads points only
+   for the pool.
+3. **The portal shows two labelled figures** for a pool device: the expected
+   draw the plan uses, with the hours it was measured over and when those
+   settings last ran, and the reserved maximum.
+
+Not chosen for now:
+
+- Making the home's bound recent or corroborated (changing what the
+  integration sends as `active_power_w` for pool devices). The bound and the
+  reservation stay as they are.
+- A generic statistic in the integration, such as a share of the recorded
+  maximum, as the expected draw.
+- A fallback to the integration's recent on-state figure: for pool devices the
+  integration replaces it with the bound before upload, so it does not reach
+  the planner, and no transport was added for it.
+- Automatic detection of an equipment change.
+- A staff-set equipment-change date for devices outside the pool, like the
+  pool's `heat_pump_epoch_start`. It needs a column on a table shared with
+  another learner, a way to set it and a publication path that preserves it,
+  and the planner does not read those devices' points yet. Follow-up, to be
+  done when it does.
+
 ## Forecast sources and evidence
 
 Every forecast identifies its origin, issue time, coverage, and whether it is published, modelled, calibrated, or assumed. A proposed intermittent-PV model needs correlated subquarter net-surplus trajectories or a validated equivalent, including gross battery throughput, clipping and source-routing response. Daily yield and quarter averages alone cannot establish profitable headroom creation. Preserve high-resolution evaluation evidence and as-issued information; empirical replay has not yet established accuracy or runtime. This modelling requirement does not change privacy/upload permissions or deploy new data collection. Preserve as-issued forecasts separately from later observations. Forecast error is evaluated by lead time and operating season.
