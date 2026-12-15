@@ -12,7 +12,7 @@
       "boiler": false,
       "ev": false
     },
-    "model_version": "rules-planner-v35:4f08367bb7318b27401b63e10fa2f72680ede15b4b2acfe024279789c83aa34e",
+    "model_version": "rules-planner-v35:d9f39c39e509665ca2854e4a0f66f91f83beb6050d49d9964d447606007e6620",
     "decision_diagnostics_version": 2,
     "plan_id": "9c8cbe63-5b50-4f4c-a0e5-a7bc4d945c43",
     "snapshot_id": "9c8cbe63-5b50-4f4c-a0e5-a7bc4d945c43",
@@ -4526,7 +4526,7 @@
         "boiler": false,
         "ev": false
       },
-      "model_version": "rules-planner-v35:4f08367bb7318b27401b63e10fa2f72680ede15b4b2acfe024279789c83aa34e",
+      "model_version": "rules-planner-v35:d9f39c39e509665ca2854e4a0f66f91f83beb6050d49d9964d447606007e6620",
       "decision_diagnostics_version": 2,
       "plan_id": "9c8cbe63-5b50-4f4c-a0e5-a7bc4d945c43",
       "snapshot_id": "9c8cbe63-5b50-4f4c-a0e5-a7bc4d945c43",
@@ -8972,7 +8972,7 @@
       "generation": 1,
       "mode": "controlling",
       "scope_revision": "fixture-whole-house",
-      "model_revision": "sha256:3df611939541ef4391de168cc1615cf055ede488b8e040983367c49cf01390f3",
+      "model_revision": "sha256:6266898d98cc5498de51b3210e45e01e9709e8346b064c4babcbb32a37e8cce0",
       "energy_basis": "stored_energy_mwh",
       "capacity_mwh": 18080000,
       "minimum_mwh": 904000,

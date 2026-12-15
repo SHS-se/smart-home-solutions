@@ -12,7 +12,7 @@ import {
 } from "./comfort-schedule.ts";
 import { resolveRoomTargets, type RoomTargetContext } from "./room-targets.ts";
 import type { PreparedRoom } from "./prepared-energy-forecasts.ts";
-import type { OptimisationSnapshot, ThermalZonePlanningInput } from "./planner/planning-contracts.ts";
+import type { OptimisationSnapshot, SharedHeatSource, ThermalZonePlanningInput } from "./planner/planning-contracts.ts";
 import { planningWarning, type PlanningWarning } from "./planner/planning-warnings.ts";
 import { isEquilibrium, storedHeat, usesHouse } from "./planner/models/room/thermal.ts";
 import { roomResponseEvidenceLimited } from "./planner/room-response.ts";
@@ -31,6 +31,8 @@ export interface RoomEvidence {
   passive_heat_c_per_h?: ReadonlyMap<string, number[]>;
   /** The temperature each room exchanges heat with besides outdoors, per quarter. */
   doorway_boundary_c?: ReadonlyMap<string, number[]>;
+  /** The connected rooms' heaters that warm each room, with what `passive_heat_c_per_h` counts for them. */
+  shared_heat?: ReadonlyMap<string, SharedHeatSource[]>;
   /** A vacation and each room's dew point, where the plan has them (room-targets.ts). */
   targets?: ReadonlyMap<string, RoomTargetContext>;
 }
@@ -114,6 +116,7 @@ export function roomPlanningZones(
       start_temperature_c: start, start_stored_heat_c: usable ? delivered : null, rated_power_w: room.rated_power_w,
       ...(usable && passive ? { passive_heat_c_per_h: passive } : {}),
       ...(usable && doorway ? { doorway_boundary_c: doorway } : {}),
+      ...(usable && passive && evidence.shared_heat?.get(room.key)?.length ? { shared_heat: evidence.shared_heat.get(room.key)! } : {}),
       ...(usable && room.heat_pump_draw ? { heat_pump_draw: room.heat_pump_draw } : {}),
       comfort_min_c: forecast.comfort_min_c, target_c: forecast.target_c, comfort_max_c: forecast.comfort_max_c,
       maximum_power_w_by_slot: room.maximum_power_w_by_slot, unplanned_power_w: forecast.power_w });

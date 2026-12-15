@@ -3,7 +3,7 @@ import { assert, assertAlmostEquals, assertEquals } from "@std/assert";
 import { createClient } from "@supabase/supabase-js";
 import { cpuPlanningSource } from "../../../tests/planner-handler-cpu.fixture.ts";
 import { prepareRoomModels, captureRoomPlanningState, type RoomDeviceMapping } from "./room-model-capture.ts";
-import { prepareRoomServices } from "./rules-room-services.ts";
+import { prepareRoomBatch, prepareRoomServices } from "./rules-room-services.ts";
 import type { DeviceModelBundle } from "./device-model-store.ts";
 import { actionablePlanningWarnings } from "./planner/planning-warnings.ts";
 import { connectedRoomReference } from "./room-rest-model/connected.ts";
@@ -494,6 +494,70 @@ Deno.test("a connected room in Off mode is held at its reading and its heater co
   assert(unread.notes[0].message.startsWith(`${mapping.room!.name}: `) && unread.notes[0].message.includes("Unheated passage") && unread.notes[0].consequence.includes("Unheated passage"), unread.notes[0].message);
   assert(passageAlone(unread.boundary, n - 1, 7) > 18, "with no reading the passage keeps its reference");
   assertEquals(actionablePlanningWarnings(unread.notes).length, 1);
+});
+
+Deno.test("a room is planned after the room whose heater warms it, with that heater's planned running, however the work is divided", async () => {
+  const { snapshot, mappings, bundle } = syntheticCapture();
+  snapshot.slots = snapshot.slots.slice(0, 96);
+  // The warmed room comes first in the inventory; its neighbour's heater warms it while it runs.
+  const [mapping, neighbour, apart] = mappings, key = mapping.room!.key, next = neighbour.room!.key;
+  const used = [mapping, neighbour, apart];
+  snapshot.device_models = snapshot.device_models.filter(device => used.some(item => item.key === device.key));
+  for (const device of snapshot.device_models) device.forecast_w_by_slot = snapshot.slots.map(() => 200);
+  snapshot.outdoor_temperature_c = snapshot.slots.map(() => -2);
+  snapshot.house_temperature_c = undefined;
+  const cold = { constant_c_per_h: 0.6 }, own = restModel({ ...cold, peers: [next], peers_per_h: [0.03] });
+  const given = { ...own, connected_heaters: [{ peer: next, form: "runs" as const, c_per_h_running: 0.5 }] };
+  const running = { version: 1 as const, outdoor_from_c: -10, outdoor_step_c: 1.5, drive_m: Array.from({ length: 24 }, () => Array(12).fill(100)), mean_m: 100, hours: 900 };
+  const run = async (neighbourFit: boolean) => {
+    const fits = [{ ...storedFit(key, own), connected: { model: given, heaters: [{ peer: next, form: "runs" as const, running }] } },
+      ...(neighbourFit ? [storedFit(next, restModel({ constant_c_per_h: 0.8 }))] : []), storedFit(apart.room!.key, restModel())];
+    const prepared = prepareRoomModels(structuredClone(snapshot), used, bundle, capture(fits)), keys = prepared.rooms.map(room => room.key);
+    const db = database({
+      get_energy_latest_room_temperatures: () => latest(keys, snapshot.captured_at, 16.2),
+      energy_optimisation_comfort_schedules: () => routine(keys, 20).map(row => ({ ...row, weekday_modes: Array(96).fill("off"), weekend_modes: Array(96).fill("off") })),
+      get_energy_room_planning_history: () => [], capture_energy_room_dew_points: () => [], get_energy_doorway_probes: () => [],
+    });
+    return await captureRoomPlanningState(db, "synthetic-customer", "synthetic-home", prepared.snapshot, prepared.rooms, prepared.rest);
+  };
+  const result = await run(true), zones = result.thermal_zones!, room = zones.find(zone => zone.key === key)!, n = snapshot.slots.length;
+  assertEquals(zones.map(zone => zone.key), [next, key, apart.room!.key]);
+  const [shared] = room.shared_heat!;
+  // What the capture counted is on the heater's own account: with no sun, it is all the room is given.
+  for (let i = 0; i < n; i++) assertAlmostEquals(shared.counted_c_per_h[i], room.passive_heat_c_per_h![i], 1e-5);
+  assertAlmostEquals(shared.boundary_per_c, plannerRoomModel(given).boundary_c([1])! - plannerRoomModel(given).boundary_c([0])!, 1e-12);
+
+  const services = prepareRoomServices(structuredClone(result)), power = services.room_power[next], warm = services.temperature[next] as number[];
+  assert(power.some(watts => watts > 50), `the neighbour's heater runs: ${power.map(Math.round)}`);
+  // The plan's temperatures are the room model's with the neighbour as planned: step it and compare.
+  let state = { temperature_c: room.start_temperature_c!, delayed_kw: 0 }, most = 0, i = 0;
+  const share = power.map(() => 0);
+  while (i < n) { if (!(power[i] > 50)) { i++; continue; } let end = i; most = 0; while (end < n && power[end] > 50) most = Math.max(most, power[end++]); for (; i < end; i++) share[i] = power[i] / most; }
+  for (i = 0; i < n; i++) {
+    const beside = (warm[i] + (i ? warm[i - 1] : zones[0].start_temperature_c!)) / 2;
+    state = stepRoomRest(given, state, { outdoor_c: -2, peer_c: [beside], sun_c_per_h: 0.5 * share[i], heater_kw: services.room_power[key][i] / 1000 }, 0.25);
+    // Within a quarter the plan may heat for only a part of it, which the step spreads over the whole.
+    assertAlmostEquals(services.temperature[key][i]!, state.temperature_c, 2e-3);
+  }
+  // With the capture's count alone the same room is planned with more electricity of its own.
+  const total = (values: number[]) => values.reduce((sum, watts) => sum + watts, 0);
+  const alone = structuredClone(result); for (const zone of alone.thermal_zones!) delete zone.shared_heat;
+  const before = prepareRoomServices(alone);
+  assertEquals(before.room_power[next], power);
+  assertEquals(before.room_power[apart.room!.key], services.room_power[apart.room!.key]);
+  assert(total(services.room_power[key]) < total(before.room_power[key]), `${total(services.room_power[key])} W against ${total(before.room_power[key])} W`);
+
+  // One room per request, its progress stored in between, is the same plan.
+  const inputs = { snapshot: structuredClone(result), retained: [] };
+  let progress = prepareRoomBatch(inputs, undefined, null, 1);
+  while (progress.next_room < zones.length) progress = prepareRoomBatch(inputs, undefined, structuredClone(progress), 1);
+  assertEquals([progress.services.room_power, progress.services.temperature], [services.room_power, services.temperature]);
+
+  // The neighbour has no fit: it has no plan to pass on, and the room is planned exactly as the capture counted it.
+  const unfitted = await run(false), cleared = structuredClone(unfitted);
+  for (const zone of cleared.thermal_zones!) delete zone.shared_heat;
+  assertEquals(prepareRoomServices(unfitted).room_power, prepareRoomServices(cleared).room_power);
+  assert(unfitted.thermal_zones!.find(zone => zone.key === key)!.model, "the room is still planned from its model");
 });
 
 Deno.test("with the home's fit a connected room in Off mode cools along the house's curve; without it the room stays put and the plan names it", async () => {

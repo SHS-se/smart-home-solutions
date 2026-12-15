@@ -241,6 +241,20 @@ export interface RoomRestPlanForcing {
   /** Each connected room's temperature per interval, in the model's order, as `boundary_c` was made from them
    * (zeros for a connected room with no share): what `roomRestHeaterHolding` steps the room's own equation with. */
   peers_c: number[][];
+  /** Each connected room's heater that warms this room, with its part of `given_c_per_h` per interval: what a plan
+   * made for that room takes the place of (room-shared-heat.ts). `addConnectedHolding` adds its part here too. */
+  shared: RoomRestSharedHeater[];
+}
+
+/** One connected room's heater in a room's forcing. */
+export interface RoomRestSharedHeater {
+  peer: string;
+  form: ConnectedHeaterInput["form"];
+  rate: number;
+  counted_c_per_h: number[];
+  /** Its room's temperature per interval as the forcing took it, and what one °C of it adds to `boundary_c`. */
+  taken_c: number[];
+  boundary_per_c: number;
 }
 
 /** For each connected room by room key, the intervals of a plan in which it is in Off mode; absent or null when in none. */
@@ -307,18 +321,21 @@ export function roomRestPlanForcing(stored: { model: RoomRestModel; peer_referen
   // Nor does a heater whose room is in Off mode give anything in those intervals: how it usually runs is how it
   // ran while its room was heated.
   let heaters = 0;
+  const zero = compiled.boundary_c(model.peers.map(() => 0)), shared: RoomRestSharedHeater[] = [];
   for (const heater of stored.heaters ?? []) {
     if (!(finite(heater.rate) && heater.rate > 0)) continue;
-    const off = offOf(heater.peer);
+    const off = offOf(heater.peer), j = model.peers.indexOf(heater.peer), counted = new Array<number>(count).fill(0);
+    const one = zero === null || j < 0 ? null : compiled.boundary_c(model.peers.map((_, k) => k === j ? 1 : 0));
+    shared.push({ peer: heater.peer, form: heater.form, rate: heater.rate, counted_c_per_h: counted,
+      taken_c: j < 0 ? new Array<number>(count).fill(0) : peers[j], boundary_per_c: one === null ? 0 : one - zero! });
     connectedHeaterAhead(heater.running, weather.outdoor_now_c, ahead).forEach((drive, i) => {
       if (off?.[i] === true) return;
-      given[i] += heater.rate * drive; heaters += heater.rate * drive;
+      given[i] += heater.rate * drive; heaters += heater.rate * drive; counted[i] += heater.rate * drive;
     });
   }
-  const coupled = compiled.boundary_c(model.peers.map(() => 0)) !== null;
-  const boundary = coupled && !unknown.length ? weather.starts_ms.map((_, i) => compiled.boundary_c(peers.map(values => values[i]))!) : null;
+  const boundary = zero !== null && !unknown.length ? weather.starts_ms.map((_, i) => compiled.boundary_c(peers.map(values => values[i]))!) : null;
   return { model: compiled.model, boundary_c: boundary, given_c_per_h: given, colder, unknown_peers: unknown, mean_sun: meanSun, mean_surroundings: meanSurroundings,
-    heaters_mean_c_per_h: count ? heaters / count : 0, off_unread_peers: unread, off_held_peers: kept, peers_c: peers };
+    heaters_mean_c_per_h: count ? heaters / count : 0, off_unread_peers: unread, off_held_peers: kept, peers_c: peers, shared };
 }
 
 /**
@@ -377,21 +394,24 @@ export function roomRestHeaterHolding(model: RoomRestModel, forcing: Pick<RoomRe
  * that holds its room at part load runs for longer than that, so the share understates it. A heater
  * counted per kWh gives its kW. Intervals outside Off mode are not touched. Returns the connected rooms
  * whose heater's need is not known (`holding_kw` null, or no rated power for a share): those heaters keep
- * counting for nothing, for the plan's warning.
+ * counting for nothing, for the plan's warning. What is added is also put on each heater's own account in
+ * `shared`, the forcing's.
  */
 export function addConnectedHolding(given: number[], heaters: readonly RoomRestPlanHeater[], peerOff: RoomRestPeerOff,
-  holding: (peer: string) => { holding_kw: readonly number[] | null; rated_kw: number | null | undefined } | null): string[] {
+  holding: (peer: string) => { holding_kw: readonly number[] | null; rated_kw: number | null | undefined } | null, shared: readonly RoomRestSharedHeater[] = []): string[] {
   const unknown: string[] = [];
   for (const heater of heaters) {
     if (!(finite(heater.rate) && heater.rate > 0)) continue;
     const off = peerOff[heater.peer];
     if (!Array.isArray(off) || !off.some(flag => flag === true)) continue;
-    const own = holding(heater.peer), rated = own?.rated_kw;
+    const own = holding(heater.peer), rated = own?.rated_kw, account = shared.find(entry => entry.peer === heater.peer)?.counted_c_per_h;
     if (!own?.holding_kw || heater.form === "runs" && !(finite(rated) && rated > 0)) { if (!unknown.includes(heater.peer)) unknown.push(heater.peer); continue; }
     for (let i = 0; i < given.length; i++) {
       const kw = own.holding_kw[i];
       if (off[i] !== true || !finite(kw) || !(kw > 0)) continue;
-      given[i] += heater.rate * (heater.form === "runs" ? Math.min(1, kw / rated!) : kw);
+      const added = heater.rate * (heater.form === "runs" ? Math.min(1, kw / rated!) : kw);
+      given[i] += added;
+      if (account) account[i] += added;
     }
   }
   return unknown;

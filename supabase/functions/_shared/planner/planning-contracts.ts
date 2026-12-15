@@ -283,6 +283,22 @@ export interface EmpiricalDeviceModelInput {
   forecast_w_by_slot: number[];
 }
 
+/** A connected room's heater that also warms this room, with what the capture counted for it, so that the
+ * connected room's own plan can take its place (room-shared-heat.ts). */
+export interface SharedHeatSource {
+  room_key: string;
+  /** "runs": it warms this room while it runs, whatever it draws. "kwh": in proportion to its electricity. */
+  form: "runs" | "kwh";
+  /** °C per hour while it runs, or °C per kWh. */
+  rate: number;
+  /** Its part of `passive_heat_c_per_h`, per quarter. */
+  counted_c_per_h: number[];
+  /** Its room's temperature as `doorway_boundary_c` was made from it, per quarter. */
+  taken_c: number[];
+  /** What one °C in its room adds to `doorway_boundary_c`; 0 when the two rooms' air does not exchange heat. */
+  boundary_per_c: number;
+}
+
 export interface ThermalZonePlanningInput {
   key: string;
   name: string;
@@ -305,6 +321,9 @@ export interface ThermalZonePlanningInput {
   /** The temperature the room exchanges heat with besides outdoors, per quarter: its connected rooms'
    * forecast temperatures and its unmeasured surroundings in the model's own proportions. */
   doorway_boundary_c?: number[];
+  /** The connected rooms' heaters that warm this room. Each gives way to its own room's plan when that is
+   * made first; absent when none does, and in snapshots from before 16 December 2026. */
+  shared_heat?: SharedHeatSource[];
   rated_power_w: number;
   comfort_min_c: number[];
   target_c: number[];

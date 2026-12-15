@@ -19,11 +19,12 @@ import type { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.57.2
 import { isEquilibrium, storedRoomHeat } from "./planner/models/room/thermal.ts";
 import { ROOM_HISTORY_QUARTER_MS as SLOT_MS, roomHistoryWarning } from "./room-history-warnings.ts";
 import { roomPlanningZones } from "./room-planning-zones.ts";
+import { sharingOrder } from "./room-shared-heat.ts";
 import { isZoneComfortSchedule, summerHeatingLockoutForStarts, type ZoneComfortSchedule } from "./comfort-schedule.ts";
 import { classifyOutdoorSeries } from "./outdoor-forecast.ts";
 import { mergePlanningWarnings, planningWarning } from "./planner/planning-warnings.ts";
 import { plannerRoomModel } from "./room-rest-model/forecast.ts";
-import { addConnectedHolding, roomRestConnectedPlan, roomRestDoorPlan, roomRestHeaterHolding, roomRestPlanForcing, roomRestPlanWeather, type RoomHumidityNow, type RoomRestPlanForcing, type RoomRestPlanHeater, type StoredRoomConnected, type StoredRoomDoor, type StoredRoomRest } from "./room-rest-model/planning.ts";
+import { addConnectedHolding, roomRestConnectedPlan, roomRestDoorPlan, roomRestHeaterHolding, roomRestPlanForcing, roomRestPlanWeather, type RoomHumidityNow, type RoomRestPlanForcing, type RoomRestSharedHeater, type RoomRestPlanHeater, type StoredRoomConnected, type StoredRoomDoor, type StoredRoomRest } from "./room-rest-model/planning.ts";
 import { EMPTY_ROOM_REST_CAPTURE, type RoomRestCapture } from "./room-rest-model/capture.ts";
 import type { RoomRestModel } from "./room-rest-model/fit.ts";
 import type { SunLocation } from "./room-rest-model/sun.ts";
@@ -36,6 +37,8 @@ export interface RoomDeviceMapping {
   room: { key: string; name: string } | null;
 }
 type RoomEvidenceDatabase = Pick<SupabaseClient, "rpc" | "from">;
+/** Kept in the snapshot for every quarter, so only as fine as it matters. */
+const fine = (value: number) => Math.round(value * 1e5) / 1e5;
 /** A day of recorded heat supplies the existing delayed-heat initial condition. */
 const RECENT_HEAT_QUARTERS = 24 * 4;
 
@@ -464,7 +467,7 @@ export async function captureRoomPlanningState(
   };
   // Each room's forcing as it was built, and the rooms given a connected heater whose own room is in Off mode.
   const built = new Map<string, { model: RoomRestModel; forcing: RoomRestPlanForcing }>();
-  const warmedByOff: { room: CapturedRoom; heaters: RoomRestPlanHeater[]; off: Record<string, readonly boolean[]>; given: number[] }[] = [];
+  const warmedByOff: { room: CapturedRoom; heaters: RoomRestPlanHeater[]; off: Record<string, readonly boolean[]>; given: number[]; shared: RoomRestSharedHeater[] }[] = [];
   const forcedRooms = rooms.map(room => {
     if (!room.rest) return room;
     const now: Record<string, number> = {}, peerOff: Record<string, readonly boolean[]> = {};
@@ -530,7 +533,7 @@ export async function captureRoomPlanningState(
     if (forcing.boundary_c) boundaries.set(room.key, forcing.boundary_c);
     given.set(room.key, forcing.given_c_per_h);
     built.set(room.key, { model: connected.model, forcing });
-    if (connected.heaters.some(heater => peerOff[heater.peer])) warmedByOff.push({ room, heaters: connected.heaters, off: peerOff, given: forcing.given_c_per_h });
+    if (connected.heaters.some(heater => peerOff[heater.peer])) warmedByOff.push({ room, heaters: connected.heaters, off: peerOff, given: forcing.given_c_per_h, shared: forcing.shared });
     // The planner's form of the model the forcing was made with: the door model at its figure for this plan,
     // or the model with connected rooms' heaters.
     return connected.model !== room.rest.model ? { ...room, model: forcing.model, rest: { ...room.rest, model: connected.model } } : room;
@@ -561,7 +564,7 @@ export async function captureRoomPlanningState(
       holding.set(key, { holding_kw: kw, rated_kw: most });
     }
     for (const entry of warmedByOff) {
-      const unknown = addConnectedHolding(entry.given, entry.heaters, entry.off, key => holding.get(key) ?? null);
+      const unknown = addConnectedHolding(entry.given, entry.heaters, entry.off, key => holding.get(key) ?? null, entry.shared);
       if (!unknown.length) continue;
       const peers = unknown.map(roomName).join(", ");
       historyWarnings.push(planningWarning("room_connected_heater_off_unknown", entry.room.key,
@@ -661,16 +664,20 @@ export async function captureRoomPlanningState(
   }
   if (runs.size) snapshot = { ...snapshot, device_models: snapshot.device_models.map(model =>
     model.heat_pump_run && runs.has(model.key) ? { ...model, heat_pump_run: { ...model.heat_pump_run, run: runs.get(model.key)! } } : model) };
+  // A room is planned after the rooms whose heaters warm it, and their plans then take the place of what was
+  // counted for those heaters above (room-shared-heat.ts; owner, 16 December 2026).
+  const sharedHeat = new Map([...built].map(([key, { forcing }]) => [key, forcing.shared.filter(heater => heater.peer !== key && built.has(heater.peer)).map(({ peer, ...heater }) =>
+    ({ room_key: peer, ...heater, counted_c_per_h: heater.counted_c_per_h.map(fine), taken_c: heater.taken_c.map(fine) }))]));
   const { zones, warnings } = roomPlanningZones(snapshot, initializedRooms, {
     schedules, temperature_c: temperature, temperature_observation: observations, recent_heat_w: recent, stored_heat_c: stored,
-    passive_heat_c_per_h: given, doorway_boundary_c: boundaries, targets: targetContexts,
+    passive_heat_c_per_h: given, doorway_boundary_c: boundaries, shared_heat: sharedHeat, targets: targetContexts,
   });
   // Silent degradation is worse than none, so what was skipped is said out loud.
   if (warnings.length > 0) {
     console.info(`[ENERGY-OPTIMISATION] ${warnings.length} of ${rooms.length} rooms not comfort-forecast: ` +
       warnings.map(warning => warning.message).join("; "));
   }
-  return { ...snapshot, thermal_zones: zones, planning_warnings: mergePlanningWarnings(snapshot.planning_warnings, historyWarnings, targetNotes, warnings) };
+  return { ...snapshot, thermal_zones: sharingOrder(zones), planning_warnings: mergePlanningWarnings(snapshot.planning_warnings, historyWarnings, targetNotes, warnings) };
 }
 
 /** Complete the durable observation stage before native room preparation. */

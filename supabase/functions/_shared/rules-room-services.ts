@@ -19,6 +19,7 @@ import { heatPumpRoomBaseline, planHeatPumpRoom, type HeatPumpRoomQuarter } from
 import { heatPumpDrawMaxW, isHeatPumpDrawResponse, type HeatPumpDrawResponse } from "./planner/models/room/heat-pump-draw.ts";
 import { commandOwner, unavailableOwner } from "./rules-commitments.ts";
 import type { PlanningTrace } from "./planning-trace.ts";
+import { withPlannedNeighbours } from "./room-shared-heat.ts";
 
 export interface RoomServices {
   commands: Record<string, DeviceCommand[]>;
@@ -192,7 +193,8 @@ function advanceRoomPreparation(inputs: RoomPlanningInputs,
     const limitedFit = roomResponseEvidenceLimited(zone.model_warnings) || !!connectedModel && !connectedRoomHeaterSupported(connectedModel);
     if (!disabled.has(zone.key) && !limitedFit && !executionUnknown && relays.length + thermostats.length && members.length <= MAX_ROOM_RELAYS && zone.model && !isEquilibrium(zone.model) && temperature !== null &&
       outdoorKnown && houseKnown && members.every(m => roomHeater(m) !== null) && thermostats.every(m => schedulableRoomThermostat(m, snapshot.operating_scope) && (m.active_power_w ?? 0) > 0) && heaterResponse(zone.model) >= 0 && (isEquilibrium(zone.model) || zone.model.cooling_constant_per_h >= 0)) {
-      const scheduled = scheduleRoom(snapshot, zone, thermostats, relays, retained, remaining, surplus, prices, result, trace);
+      // With the heat its neighbours' plans, made before it, give it.
+      const scheduled = scheduleRoom(snapshot, withPlannedNeighbours(zone, zones, result), thermostats, relays, retained, remaining, surplus, prices, result, trace);
       comfortMisses=scheduled.misses;
       if(roomNetwork)networkPlans={...networkPlans,[zone.key]:scheduled.plan};
       if (comfortMisses) result.warnings.push(shortfall(zone, comfortMisses));

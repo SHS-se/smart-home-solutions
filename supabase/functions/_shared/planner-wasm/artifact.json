@@ -1,7 +1,7 @@
 {
   "abi": 18,
   "wasm_sha256": "58dae0a3ecf5bedb60a43b16aa2b3ff4b8043cb4ad0d942ec4aa7fa7b1a992fd",
-  "source_sha256": "799535f862bb867347bd4ddd8f909fec803db97458f8104c9355df606e16b7fa",
+  "source_sha256": "dfc68a18f4578e19f40cfc1134b66ac68b4fde0791f052c06f0a4fef678e6301",
   "rust": "1.99.0",
   "target": "wasm32-unknown-unknown",
   "profile": "release",
@@ -128,6 +128,7 @@
     "supabase/functions/_shared/room-network-repair.ts",
     "supabase/functions/_shared/room-outdoor.ts",
     "supabase/functions/_shared/room-scheduling-inputs.ts",
+    "supabase/functions/_shared/room-shared-heat.ts",
     "supabase/functions/_shared/rules-baseline.ts",
     "supabase/functions/_shared/rules-commitments.ts",
     "supabase/functions/_shared/rules-connected-room-services.ts",
