@@ -451,10 +451,11 @@ export interface OptimisationSnapshot {
     hardware?: PoolHardwareInput;
     heater_response?: HeatPumpResponse;
     /**
-     * The learned operating point for the power settings the home reports,
-     * joined at admission from the pool learner's daily output. The expected
-     * draw of each pool device; the devices' `active_power_w` stay the
-     * electrical reservation. Absent while those settings are unobserved.
+     * The learned operating point the pool's expected draw comes from, joined
+     * at admission from the pool learner's daily output: the point for the
+     * settings the home reports, else the one that ran most recently (its
+     * `basis` says which). The devices' `active_power_w` stay the electrical
+     * reservation. Absent only while no usable point exists.
      */
     operating_draw?: PoolOperatingDraw | null;
     /** Null while only the measured response exists; the seeded loss stands in then. */

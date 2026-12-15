@@ -2,6 +2,7 @@ import { roomHeater, roomHeaterState } from "./planner/room-heater.ts";
 import type { OptimisationSnapshot } from "./planner/planning-contracts.ts";
 import type { DeviceCommand } from "./planner/device-commands.ts";
 import { chargerLevels, type ChargerModel } from "./planner/device-models.ts";
+import { poolElectricalDemand } from "./planner/models/pool/electrical.ts";
 import { planningWarning, type PlanningWarning } from "./planner/planning-warnings.ts";
 import { commandOwner, evCurrentCeiling, unavailableOwner } from "./rules-commitments.ts";
 import type { PublishedCommandReference, PublishedCommandSlot } from "./rules-planner.ts";
@@ -71,6 +72,7 @@ export function retainUnavailableServices(snapshot: OptimisationSnapshot, refere
       result.ev_charger = { voltage_v, phase_count, min_current_a, max_current_a, current_step_a };
     }
   } catch { /* An unreadable equipment contract retains settings, never an invented current range. */ }
+  let poolExpected: Record<string, number> | null = null;
   const copy = (model: Model, i: number, command: DeviceCommand, watts: number) => {
     (result.commands[model.key] ??= Array(n))[i] = structuredClone(command);
     (result.power[model.key] ??= model.forecast_w_by_slot.slice())[i] = watts;
@@ -105,12 +107,21 @@ export function retainUnavailableServices(snapshot: OptimisationSnapshot, refere
         model.control_type === "variable_power" && old.device_commands?.[model.key]?.type === "unavailable")) {
       const bounds = pool.map(model => model.active_power_w);
       if (!old.pool_permitted || bounds.every(watts => finite(watts) && watts > 0)) {
-        const watts = old.pool_permitted ? bounds.reduce<number>((sum, value) => sum + value!, 0) : 0;
+        // The command reserves the bound; the load is the expected draw, the
+        // same figure a rescheduled pool is forecast at.
+        // An unreadable equipment model leaves the bound, never a failed plan.
+        if (!poolExpected) try { poolExpected = poolElectricalDemand(snapshot).member_w; } catch { poolExpected = {}; }
+        const expected = pool.map((model, j) => {
+          const watts = poolExpected![model.key];
+          return finite(watts) && watts > 0 ? watts : bounds[j]!;
+        });
+        const total = (values: Array<number | null>) => values.reduce<number>((sum, value) => sum + value!, 0);
+        const watts = old.pool_permitted ? Math.max(total(bounds), total(expected)) : 0;
         result.pool[i] = { pool_permitted: old.pool_permitted, pool_command_w: watts };
         result.pool_stop_temperature_c = reference.pool_stop_temperature_c;
         pool.forEach((model, j) => copy(model, i, old.device_commands?.[model.key] ??
           { type: "unavailable", reason: "Dedicated pool owner supplies the retained enable command" },
-        old.pool_permitted ? bounds[j]! : 0));
+        old.pool_permitted ? expected[j] : 0));
       }
     }
     for (const model of eligible) {

@@ -10,82 +10,24 @@
  *   device's `active_power_w`: the greatest draw it has recorded, the same
  *   retained bound its own executor admits against.
  *
- * The expected draw is the daily learner's operating point for the settings
- * the home reports. Without one, the reservation stands in for it, as it did
- * before operating points were learned, and the plan says so.
+ * The expected draw is a measured operating point chosen by
+ * `resolvePoolOperatingDraw` (operating-draw.ts): the point for the settings
+ * the home reports, else the point that ran most recently, never above the
+ * bound. Only with no usable point does the reservation stand in for it, and
+ * the plan says so.
  */
 import type { OptimisationSnapshot } from "../../planning-contracts.ts";
 import { operatingPoint } from "../../device-models.ts";
 import { deviceMembers, allocateDevicePower } from "../../device-power-allocation.ts";
 import { poolHeaters } from "../../pool-devices.ts";
+import type { PoolOperatingDraw } from "./operating-draw.ts";
+export { resolvePoolOperatingDraw, type PoolOperatingDraw } from "./operating-draw.ts";
 // Thermal dynamics, water state and comfort intent are deliberately absent.
 type PoolElectricalInput = Pick<OptimisationSnapshot, "device_models" | "device_physics"> & {
   pool_model?: { operating_draw?: PoolOperatingDraw | null } | null;
 };
 const sum = (v: number[]) => v.reduce((a, b) => a + b, 0);
 const positive = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v > 0;
-const record = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
-
-/** The measured operating point a pool's equipment is running at. */
-export interface PoolOperatingDraw {
-  /** Mean draw of each pool device while running steadily at `settings`, W. */
-  member_w: Record<string, number>;
-  /** The power setting each device with one held while that was measured. */
-  settings: Record<string, number>;
-  /** Hours of steady running the draw is measured over. */
-  steady_hours: number;
-  last_observed_at: string;
-  /** `reported_settings`: the point for the settings the home read at capture.
-   * `last_observed`: a setting could not be read, so the point most recently
-   * observed stands for it. */
-  basis: "reported_settings" | "last_observed";
-}
-
-type Member = { key: string; power_setting?: { value: number | null } | null };
-
-/** Choose the learned operating point for the settings the home reports.
- *
- * `learned` is the pool learner's stored `operating_points`, read as untrusted
- * JSON: anything malformed yields no point, never a throw. Each device says
- * what its own power setting holds now: `null` for a device with none, a value,
- * or a `null` value when it cannot be read at the moment. A home that says
- * nothing about a device's setting (an app from before settings were reported)
- * gets no point: quarters learned before settings were recorded are keyed by
- * none, and may mix every setting the equipment has run at.
- *
- * A point is used only when it is keyed by exactly the devices that have a
- * setting and agrees with every value that could be read. No point for the
- * present settings means they have not been observed running yet; the next
- * refit after they have supplies one.
- */
-export function resolvePoolOperatingDraw(learned: unknown, members: readonly Member[], heaterKeys: readonly string[]): PoolOperatingDraw | null {
-  if (!record(learned) || learned.method !== "operating_points_v1" || !Array.isArray(learned.points)) return null;
-  if (!members.length || members.some(member => member.power_setting === undefined)) return null;
-  const keyed = new Set(members.filter(member => member.power_setting !== null).map(member => member.key));
-  let best: PoolOperatingDraw | null = null;
-  for (const point of learned.points) {
-    if (!record(point) || !record(point.settings) || !record(point.electric_w) || !positive(point.steady_hours)) continue;
-    const settings = point.settings, electric = point.electric_w, observed = Date.parse(String(point.last_observed_at));
-    if (!Number.isFinite(observed)) continue;
-    const keys = Object.keys(settings);
-    if (keys.length !== keyed.size || keys.some(key => !keyed.has(key) || typeof settings[key] !== "number" || !Number.isFinite(settings[key]))) continue;
-    let assumed = false, agrees = true;
-    for (const member of members) {
-      const value = member.power_setting?.value;
-      if (member.power_setting === null || member.power_setting === undefined) continue;
-      if (value === null) assumed = true;
-      else if (settings[member.key] !== value) { agrees = false; break; }
-    }
-    if (!agrees || heaterKeys.some(key => !positive(electric[key]))) continue;
-    const draw: PoolOperatingDraw = {
-      member_w: Object.fromEntries(members.flatMap(member => positive(electric[member.key]) ? [[member.key, electric[member.key] as number]] : [])),
-      settings: settings as Record<string, number>, steady_hours: point.steady_hours,
-      last_observed_at: new Date(observed).toISOString(), basis: assumed ? "last_observed" : "reported_settings" };
-    // Every setting read: at most one point agrees. One unread: the newest.
-    if (!best || Date.parse(best.last_observed_at) < observed) best = draw;
-  }
-  return best;
-}
 
 interface PoolElectricalDraw { compressor_w: number; auxiliary_w: number; member_w: Record<string, number> }
 
@@ -96,14 +38,21 @@ function pool(snapshot: PoolElectricalInput) {
 }
 
 /** Expected ON electricity: a measured operating point, else the supported ON
- * draw. A device fact, never a historical duty average or a thermal fit. */
+ * draw. An assumed point is capped at each device's bound. A device fact,
+ * never a historical duty average or a thermal fit. */
 export function poolElectricalDemand(snapshot: PoolElectricalInput): PoolElectricalDraw {
   const { heaters, others } = pool(snapshot);
   const supplied = snapshot.device_physics?.pool?.heater;
-  const measured = supplied ? undefined : snapshot.pool_model?.operating_draw?.member_w;
+  const draw = supplied ? undefined : snapshot.pool_model?.operating_draw;
+  const measured = draw?.member_w;
+  // The point for the reported settings is used as measured. A point standing
+  // in for unmeasured settings is an assumption, and never exceeds the bound.
+  const assumed = draw !== undefined && draw !== null && draw.basis !== "reported_settings";
+  const figure = (m: { key: string; active_power_w: number | null }) =>
+    assumed && positive(m.active_power_w) ? Math.min(measured![m.key], m.active_power_w) : measured![m.key];
   // A device without a measured draw is expected at its own bound.
   const expected = (m: { key: string; active_power_w: number | null }) =>
-    positive(measured?.[m.key]) ? measured[m.key] : m.active_power_w ?? 0;
+    positive(measured?.[m.key]) ? figure(m) : m.active_power_w ?? 0;
   const compressor = supplied ? operatingPoint(supplied, supplied.selected_setting).electric_w : sum(heaters.map(expected));
   const auxiliary = supplied?.auxiliary_w ?? sum(others.map(expected));
   const member_w: Record<string, number> = {};

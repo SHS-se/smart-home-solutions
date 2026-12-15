@@ -1,7 +1,7 @@
 {
   "abi": 18,
   "wasm_sha256": "58dae0a3ecf5bedb60a43b16aa2b3ff4b8043cb4ad0d942ec4aa7fa7b1a992fd",
-  "source_sha256": "ccc89fa2d4d2d20d5792db8f5ead18c0553f7412083355aaed0c6d7be3f4c5a1",
+  "source_sha256": "799535f862bb867347bd4ddd8f909fec803db97458f8104c9355df606e16b7fa",
   "rust": "1.99.0",
   "target": "wasm32-unknown-unknown",
   "profile": "release",
@@ -95,6 +95,7 @@
     "supabase/functions/_shared/planner/input-error.ts",
     "supabase/functions/_shared/planner/measurement-isolation.ts",
     "supabase/functions/_shared/planner/models/pool/electrical.ts",
+    "supabase/functions/_shared/planner/models/pool/operating-draw.ts",
     "supabase/functions/_shared/planner/models/room/connected-exchange.ts",
     "supabase/functions/_shared/planner/models/room/control.ts",
     "supabase/functions/_shared/planner/models/room/heat-pump-draw.ts",

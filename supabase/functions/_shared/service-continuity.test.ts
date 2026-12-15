@@ -29,6 +29,26 @@ function household() {
   return { snapshot, reference };
 }
 
+Deno.test("a retained pool instruction is forecast at the measured draw and still commands the bound", () => {
+  const { snapshot, reference } = household();
+  // The heater the home bounds at 3600 W is measured at 3000 W at its present setting.
+  snapshot.pool_model!.operating_draw = { member_w: { synthetic_pool: 3000 }, settings: { synthetic_pool: 12 },
+    steady_hours: 40, last_observed_at: snapshot.captured_at, basis: "reported_settings" };
+  const slots = runRulesPlanner({ snapshot, now: snapshot.captured_at, price_archive: [] }, reference).plan.plans.priority.slots;
+  for (let i = 0; i < 8; i++) {
+    assertEquals([slots[i].device_loads_w.synthetic_pool, slots[i].pool_w, slots[i].pool_command_w],
+      i % 2 ? [0, 0, 0] : [3000, 3000, 3600]);
+  }
+  // A point assumed for unmeasured settings is never drawn above the bound.
+  snapshot.pool_model!.operating_draw = { ...snapshot.pool_model!.operating_draw, member_w: { synthetic_pool: 3900 }, basis: "last_run" };
+  const assumed = retainUnavailableServices(snapshot, reference, new Set());
+  assertEquals([assumed.power.synthetic_pool[0], assumed.pool[0]!.pool_command_w], [3600, 3600]);
+  // A measured point above a stale bound is drawn, and commanded.
+  snapshot.pool_model!.operating_draw = { ...snapshot.pool_model!.operating_draw, basis: "reported_settings" };
+  const above = retainUnavailableServices(snapshot, reference, new Set());
+  assertEquals([above.power.synthetic_pool[0], above.pool[0]!.pool_command_w], [3900, 3900]);
+});
+
 Deno.test("missing store observations retain accepted supported requests and full ON draw without inventing state", () => {
   const { snapshot, reference } = household();
   const before = structuredClone(reference);

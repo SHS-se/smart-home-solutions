@@ -159,8 +159,13 @@ Decided:
    recently; only with no usable point at all does the bound stand in. A figure
    standing in for unmeasured settings is capped at each device's bound. The
    reservation against the import limit is unchanged: it stays the bound.
-   Retained pool instructions use the same expected draw as their load. Every
+   Retained pool instructions use the same expected draw as their load, and
+   their command still carries the bound. Loads planned beside a retained
+   instruction therefore count the expected draw, as they already did when a
+   pool reschedule fails; the home's executor admits against the bound. Every
    fallback keeps a note that names the devices and says what was assumed.
+   The point for the reported settings is still used as measured, including
+   above a stale bound (contract POOL-5, unchanged).
    Known limit, accepted: a setting chosen for the first time that is higher
    than any that has run is understated until it has run and the next daily
    refit has measured it. The reservation still holds the import limit then.

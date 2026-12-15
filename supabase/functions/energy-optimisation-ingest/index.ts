@@ -4,7 +4,7 @@ import { classifyPlanningFailure, PlanningError } from "../_shared/planning-erro
 import { recordPlanningActivity } from '../_shared/planning-log.ts';
 import { readPlannerLocation, withPlannerLocation } from "../_shared/home-planning-location.ts";
 import { prepareActualUpload, upsertGroups } from "../_shared/actual-upload.ts";
-import { resolvePoolOperatingDraw } from "../_shared/planner/models/pool/electrical.ts";
+import { describePoolDrawFallback, resolvePoolOperatingDraw } from "../_shared/planner/models/pool/operating-draw.ts";
 import { poolHeaters } from "../_shared/planner/pool-devices.ts";
 import { mergePlanningWarnings, planningWarning } from "../_shared/planner/planning-warnings.ts";
 import { hasNewPublishedPrices, deviationRecommendations, LATE_ACTUAL_QUARTERS, recoveredMeasurementRecommendations, type DeviationActual } from '../_shared/replan-policy.ts';
@@ -1231,22 +1231,19 @@ Deno.serve(withTrafficMetrics("energy-optimisation-ingest", async (req, traffic)
         try { if(poolModel?.heater_response) heaterResponse=parseHeaterResponse(poolModel.heater_response); }
         catch(error) { snapshot.planning_warnings=mergePlanningWarnings(snapshot.planning_warnings,[planningWarning("pool_response_evidence","pool",
           describeThrown(error),"Pool thermostat permission remains active using empirical demand.")]); }
-        // The daily learner's operating point for the power settings the home
-        // reports: the pool's expected draw. The devices' own `active_power_w`
-        // remain what an ON command reserves. With no point for these settings
-        // the reservation stands in, which can only overstate the draw.
+        // The pool's expected draw: the daily learner's operating point for the
+        // power settings the home reports, else the point that ran most
+        // recently, never above the bound. The devices' own `active_power_w`
+        // remain what an ON command reserves, and stand in for the expected
+        // draw only when no point is usable. Every case but the first says so.
         const poolMembers = snapshot.device_models.filter(model => model.planning_service === "pool");
         const operatingDraw = snapshot.device_physics?.pool ? null : resolvePoolOperatingDraw(
           poolModel?.operating_points, poolMembers, poolHeaters(poolMembers).map(model => model.key));
-        // A home that does not report its settings plans as it always has.
-        if (!snapshot.device_physics?.pool && poolMembers.length && operatingDraw?.basis !== "reported_settings" &&
-          poolMembers.every(model => model.power_setting !== undefined)) {
-          snapshot.planning_warnings = mergePlanningWarnings(snapshot.planning_warnings, [operatingDraw
-            ? planningWarning("pool_draw_estimated", "pool", "A pool power setting could not be read.",
-              "Pool planning uses the draw most recently measured for the pool equipment.",
-              { steady_hours: operatingDraw.steady_hours, last_observed_at: operatingDraw.last_observed_at })
-            : planningWarning("pool_draw_estimated", "pool", "The pool equipment's draw at its present power settings has not been measured yet.",
-              "Pool planning uses the greatest draw recorded for the equipment, so its electricity and heating rate may be overstated until it has run at these settings.")]);
+        const assumedDraw = snapshot.device_physics?.pool ? null
+          : describePoolDrawFallback(operatingDraw, poolMembers, snapshot.timezone);
+        if (assumedDraw) {
+          snapshot.planning_warnings = mergePlanningWarnings(snapshot.planning_warnings, [planningWarning(
+            "pool_draw_estimated", "pool", assumedDraw.message, assumedDraw.consequence, assumedDraw.evidence)]);
         }
         if (lossKwPerK || poolResponse || heaterResponse || poolHardware || operatingDraw) {
           snapshot = {
