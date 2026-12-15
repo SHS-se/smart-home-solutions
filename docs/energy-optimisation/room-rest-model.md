@@ -265,7 +265,9 @@ since 2 December 2026 (stage 3). As built, the same for every room:
   nothing is known returns no value, for the caller to handle as it does a
   room without a thermometer.
 - *A connected room in Off mode* (since 13 December 2026) is never forecast
-  warmer than it is now; see "Connected rooms in Off mode".
+  warmer than it is now; see "Connected rooms in Off mode". Since 15 December
+  2026 it also cools from there along the house's own cooling curve; see "The
+  house as a whole".
 
 Checked on the owner's home the same evening, on every heated room and the
 connected rooms without a heater; the figures stay outside this repository.
@@ -1677,6 +1679,7 @@ room; none takes a device out of the plan.
 | A connected room has no reading now | Its reference temperatures alone |
 | Nothing at all is known about a connected room the model reads | The room's measured electricity; the note names both rooms |
 | The forecast is colder than a connected room's history | Its reference continued along its change with the cold; the note names both rooms and the coldest outdoor temperature in that history |
+| The home's fit of how the house cools, or any outdoor temperature (since 15 December 2026) | A connected room in Off mode stays at its present reading, as before that fit existed; one note for the home names those rooms |
 | The irradiance forecast or the home's coordinates | The room's mean warming from the sun over its history |
 | Most of the last day's outdoor temperature | The room's mean warming from its surroundings |
 
@@ -1691,7 +1694,8 @@ learning, not room learning, and is unchanged.
 
 **The boundary is tested.** Ingest and the capture cannot reach the modules
 that read a room's history or fit it (`archive`, `stored`, `read`, `view`,
-`evidence`): `tests/planner-component-boundaries.test.ts`.
+`evidence`, and since 15 December 2026 `house-fit`, which makes the home's
+own fit): `tests/planner-component-boundaries.test.ts`.
 
 **Measured** on synthetic rooms by `deno task test:planner-handler-cpu`, the
 median of three cold processes on the development machine of the day, and
@@ -1773,7 +1777,11 @@ mode is Off. In a flagged quarter:
 
 - the connected room is taken at its present reading, or at its ordinary
   forecast where that is colder: never warmer than it is now
-  (`forecastConnectedRoom`, its `off` argument);
+  (`forecastConnectedRoom`, its `off` argument).
+  *Superseded on 15 December 2026:* that figure is now where the room starts
+  and the most it is ever taken at. Through each Off stretch it cools from
+  there along the house's cooling curve; see "The house as a whole". Where the
+  home has no such curve, this is still exactly what is done;
 - a connected room's heater gives nothing (`roomRestPlanForcing` multiplies
   its drive by zero there). A heater the plan does run in such a quarter is
   not counted, which cannot overstate the planned room's warmth.
@@ -1795,7 +1803,8 @@ connected room and quarter. Nothing is fitted or stored: the Model tab's check
 and the fit do not pass flags and are unchanged.
 
 **What this leaves approximate.** A held connected room does not cool over the
-plan, although an unheated one does; a room in Off mode that the plan heats up
+plan, although an unheated one does (*superseded on 15 December 2026: it now
+cools along the house's curve, "The house as a whole"*); a room in Off mode that the plan heats up
 to its Off target is taken at its present, colder, reading; and the fading
 difference restarts from the reference in the first quarter after the Off
 stretch. Each new plan starts again from the present readings.
@@ -1824,6 +1833,9 @@ things were different:
   at the colder of its reading and its forecast changed nothing in that home.
   It still matters for a home whose connected rooms are forecast from their
   reference, and is left as built.
+  *Superseded on 15 December 2026:* the method no longer decides this. A held
+  room in Off mode is read after the Off flags and cools along the house's
+  curve like any other; see "The house as a whole".
 - The production fits had stopped at 2 December. Daylight hours without
   sunlight were dropped from the stored days ("Sunlight in the stored days",
   fixed the same day in commit 1e00b52), so no later hour could be fitted, and the rooms' fitted
@@ -1907,6 +1919,266 @@ recorded here for the owner.
 
 **Cost.** Closed form: two steps of the room's equation per quarter for each
 room whose heater another room uses. Nothing is read, fitted or stored.
+
+## The house as a whole (owner, 15 December 2026)
+
+Approved by the owner on 15 December 2026 as "Step 1, the whole-house cooling
+curve". It is on the planning side. The rooms' own models are unchanged: the
+same equation, the same fits, the same fixed term. Shifting a room's fixed
+surroundings with the house ("Step 2") is not part of it and is being
+researched separately.
+
+**What happened.** A home on vacation has every room in Off mode. In Off
+quarters a plan took each connected room at its present reading for all 72
+hours ("Connected rooms in Off mode"). On 15 December a plan was captured
+while a heat pump had briefly warmed a connected room, a room with no heater
+of its own that most of the home's other rooms read, to a peak several
+degrees above where it settles between runs. That peak was carried through
+the whole plan: unheated rooms were projected to warm over three days, no
+heating was planned, and the measured rooms cooled. No room was in danger,
+because the app holds each room's minimum from its own thermometer; the plan
+was wrong, not the house cold. The figures stay outside this repository.
+
+**Decision.** Learn once a day how the house as a whole cools, and in the
+quarters in which a connected room is in Off mode, or inside a vacation, take
+that room to relax from its present reading along the house's cooling curve,
+as if nothing heated it, instead of keeping it flat. It is never taken warmer
+than the plan took it before for the same quarter. That applies to a
+connected room of either method, "hold" included. In every quarter outside
+Off mode and vacation the forcing is number for number what it was, and a
+test compares them exactly. The room search, the heater-share rule and the
+solver do not change, and the rooms are still planned one by one: this is not
+the joint simulation the owner rejected on 14 December.
+
+### The fit
+
+`house-fit.ts`. One fit per home, of the room model's own equation and solver
+(`fitRoomRest`) with no connected rooms:
+
+    dT/dt = constant + outdoor · (T_outdoor − T) + unobserved · (0 °C − T)
+          + surroundings · T_day + heater · S
+
+`T` is the mean of the home's room thermometers and `S` all its metered room
+heating. The fit knows nothing of vacation or Off mode: it is given what was
+measured, like a room's.
+
+- *The mean* (`houseHourlySeries`). Every room with a thermometer counts once,
+  whether it has stored days of its own or is only stored as another room's
+  connected room. Readings that do not move for half a day are left out and
+  gaps of up to three hours are bridged, as for a room's fit. A room is part
+  of the mean when it has a reading in 80 % of the hours, the share a
+  connected room needs to be part of a room's model. A thermometer that drops
+  out must not move the mean by being absent, so each room counts by its
+  difference from the mean of all of them in the newest hour every one had a
+  reading; an hour with under half of the rooms is unknown.
+- *The heating.* The sum of the electricity each room's own meter recorded as
+  heating, a heat pump whose direction was not recorded counted as it is in
+  its own room's fit. An hour is unknown when it is unknown for any room that
+  has a meter: unknown electricity is not zero.
+- *The window.* The last 120 stored days (`HOUSE_REST_DAYS`), recent hours
+  counting for more by the rooms' own 45-day half-life. An hour older than
+  that counts for under a sixth of a new one, and the read stays the same
+  size however long the history grows.
+- *The sun* is not a term of its own, so its mean warming is in the constant.
+  The curve a plan follows is for an unheated house in ordinary daylight.
+- *No fit.* A history with fewer usable hours than the equation has numbers,
+  or one that shows no return to anywhere, stores no model. A plan then does
+  exactly what it did before the curve existed.
+
+### Each room's own curve
+
+Found while backtesting, before anything was deployed. A connected room that
+is kept warm by something other than metered room heating does not follow the
+house. On the owner's home one such room, with no heater of its own, stayed
+where it was throughout the vacation; the plain house curve took it far
+down in three days, and the one room that reads it was then planned
+colder than it was and would have been heated for nothing. Any rule for that
+has to be the same for every room and every home (owner principle 1), and
+must not be a choice between "hold" and "curve" made on recent heated weeks:
+in a heated house holding looks best for every room, including those that do
+cool when the heating stops.
+
+**As built.** In the same piece of work the same equation is fitted once more
+for each room's thermometer alone, against the outdoors and the same metered
+heating (`room_curves` in the stored fit). From it a plan takes two bounds on
+the house's curve for that room (`roomCoolingAhead`, `house.ts`), with no
+threshold:
+
+- *No faster than the room itself.* The room closes its gap at the house's
+  pace, or at its own where that is slower. A room that has never been seen
+  to change quickly is not taken to cool quickly.
+- *No further than the room itself,* for a room with no metered heater of its
+  own: it cools towards the warmer of where the house settles and where the
+  room settles by itself with no room heating. A room kept warm by something
+  that is not metered settles, by its own history, near where that keeps it.
+
+A room with a metered heater of its own is given the first bound only. Its
+history is of a thermostat holding it, which says where the thermostat was
+set and nothing of where the room settles unheated; and its heater is the
+one thing that is known to stop in Off mode.
+
+So every connected room is taken somewhere between the house's curve and
+where it was taken before the curve existed, never outside them. A room with
+no curve of its own cools as the house does.
+
+**What was tried and not built.** Measured on the owner's home on the
+vacation days, each as a three-day forecast of the connected rooms themselves
+from fits made before the vacation; the figures stay outside this
+repository.
+
+- *Each room's own curve alone* (its own pace and its own resting
+  temperature): right for the room that keeps its temperature, and badly cold
+  for several rooms with heaters of their own, whose fit against the house's
+  total heating put far too much of their warmth down to heating.
+- *The room with the house's mean as its one connected room:* good for some
+  rooms and worse than holding for others; in a heated house the fit gives
+  the house little or no share for a room that is warmed some other way.
+- *A share of the house's curve from how far the room's day-to-day changes
+  follow the house's:* it separates the rooms once a week of unheated days is
+  in the history, and not before. This is the trap named above.
+- *The room's own pace alone:* best on that home, but a synthetic room held
+  steady by an unmetered thermostat showed why it is not enough. Its
+  thermometer's small noise makes it look quick, so its pace bounds nothing;
+  what keeps it is that it settles where the thermostat holds it. That is why
+  the second bound exists.
+
+**What this leaves approximate, for the owner to know.**
+
+- It does not separate the rooms cleanly. On the owner's home the room that
+  kept its temperature is still taken to drift down a little over three
+  days, where holding it was closer. The room
+  that reads it is forecast about as well as before the change, not better.
+- A room with no metered heater that follows the house a little less than
+  the others is taken to cool a little less far than the plain curve would
+  take it. On the owner's home that made one such room slightly worse than
+  the plain curve and still better than holding.
+- A connected room with a heater of its own is in fact held at its own Off
+  minimum by the app. The approved version assumes no heating, so such a room
+  is taken below its minimum late in a plan. See "Open, for the owner".
+
+### Its use in planning
+
+`connected.ts` (`forecastConnectedRoom`, its `cooling` argument), `house.ts`,
+`planning.ts`, `room-model-capture.ts`.
+
+- The capture reads the home's stored fit in the statement that reads the
+  rooms' fits (`capture_energy_room_rest_models`, one more row by primary
+  key). It fits nothing and reads no history.
+- From the fit and the plan's outdoor forecast it works out once where the
+  house settles in each quarter (`houseCoolingAhead`), and for each connected
+  room the two bounds above.
+- In `forecastConnectedRoom`, a quarter in which the room is in Off mode is
+  first given exactly what it was given before: the present reading, or the
+  reference where that is colder. That figure is where the first quarter of
+  an Off stretch starts. Through the stretch the room closes its gap to the
+  resting temperature at its pace, quarter by quarter (the exact step of the
+  equation), and each quarter is the lesser of that and the figure it was
+  given before. It can therefore never be warmer than before, and a room
+  already colder than where the house settles is not warmed.
+- A held room is read after the Off flags now, so "hold" is no longer a way
+  round them.
+- Each Off stretch starts again from what the room is taken at in its first
+  quarter. A room in Off mode by its own routine for some hours a day is not
+  taken to have been cooling since the plan was made.
+- The first quarter after an Off stretch is exactly what it was before: the
+  room's ordinary forecast (its reference with the fading difference, or its
+  present reading when it is held). The room is taken back there in one step.
+  This is the approximation "Connected rooms in Off mode" already records,
+  and it is larger now that the room has been taken colder inside the stretch.
+- A connected heater's share while its own room is in Off mode ("A connected
+  heater in Off mode counts for what holds its own room") is worked out as
+  before, from the forcing that now holds the cooled connected rooms.
+
+**When it cannot be worked out.** No stored fit for the home, one that is not
+a sound set of numbers (`readStoredHouseRest`: every rate a number and not
+negative, a return above zero), or no outdoor temperature at all: the
+connected room stays at its present reading through its Off quarters, exactly
+as before, and the plan carries one note for the home that names the rooms
+kept (`room_connected_off_held`). A connected room with no present reading is
+forecast from its reference as before, with the note it already had
+(`room_connected_off_unread`). A quarter with no outdoor forecast takes the
+nearest one before it. Nothing throws, and no room or device is left out.
+The check on the stored fit is only that it is numbers a curve can be made
+of; no bound on how fast or how far a house may cool was added.
+
+The new note's code is not in the routine list of
+`planner/planning-warnings.ts`, which is part of the planner artifact's
+sources, so it shows as a warning. It appears for a home's first day, until
+its first fit is stored, and for a home whose history gives no fit.
+
+### What the UI shows
+
+A card "The house as a whole" on the Model tab, under the room's own
+(`HouseRestModel.tsx`), from the stored fit (`view: "house"` of
+`energy-room-diagnostics`: one row by primary key, nothing fitted). Three
+boxes, rounded as the room's are:
+
+1. **With no heating:** "Cools 0.2 °C per hour", then "House 18 °C, outdoors
+   4 °C. Levels off at 9 °C."
+2. **After three days with no heating:** "11 °C", then "14 °C after one day,
+   at 4 °C outdoors."
+3. **Keeping 18 °C at 4 °C outdoors:** "32 kWh per day", "All metered room
+   heating together." Left out for a home with no metered room heating.
+
+Then how many rooms the mean is of and since when, and what a plan does with
+it. Rooms that a plan takes to stay at least 2 °C above the house three days
+into an unheated spell are named ("keeping their temperature better than the
+house"); the 2 °C is for that list only. A home with no fit yet is told that
+it is learned once a day and what a plan does until then. Swedish and
+English.
+
+### Performance
+
+- **Its own piece of work.** `energy-room-rest-refit` takes one room per
+  request. When a request finds no room left to take, that request makes the
+  home's fit if it is due (`refreshStoredHouseRest`); it has fitted no room,
+  so the house never shares a heavy room's CPU. After a home's last room one
+  more request is asked for, which is the one that finds none.
+- **Once a day.** Due when the home has no fit or its fit is 20 hours old,
+  the rooms' own age (`ROOM_REST_REFIT_HOURS`, passed to
+  `claim_energy_home_rest_refit`). The claim shares the rooms' advisory lock
+  and is not handed out while a room of the home is claimed. It records the
+  attempt as a room's claim does: a request that never comes back is not
+  repeated for 30 minutes, and never holds up a room.
+- **The read, for a cold cache.** The last 120 days of each room's
+  `energy_room_rest_days`, one room per statement by primary key range, one
+  after another: 121 rows per room, five of the row's arrays. Raw
+  observations are never read.
+- **Stored:** `energy_home_rest_models`, one row per home (migration
+  `20261215233000_house_rest_model.sql`), with the row-level security and
+  grants of `energy_room_rest_models`.
+
+Measured on a SYNTHETIC home of fifteen rooms (twelve with stored days, each
+naming two connected rooms) by `deno task test:planner-handler-cpu`, a cold
+process with its input parsed (`tests/house-rest-cpu.fixture.ts`):
+
+| Work | CPU measured | Baseline CPU | Size |
+|---|---|---|---|
+| A home's fit: 121 stored days of each room parsed, the mean and its fit, and each of fifteen rooms' own curves | 222 ms | 115 ms | 1.3 MB read, 1.5 kB stored |
+
+It is held to the check's 1,000 ms preparation budget. The same run measured
+one room's refit at 515 baseline ms and one plan's admission from thirteen
+stored fits at 72 baseline ms; admission now also reads the home's fit and
+makes each connected room's curve only for rooms in Off mode. On that
+machine, at about half the baseline's speed, the check's `connected-stiff`
+stage of the superseded learner exceeded its budget by a few milliseconds
+with and without this change; nothing here touches that stage.
+
+Hosted CPU and the pages read are to be taken from the `[ROOM-REST-REFIT]`
+log line with `house: true` after the first deployment.
+
+### Open, for the owner
+
+1. **Stop at the room's own Off minimum?** A connected room with a heater the
+   app controls does not cool below its own minimum. The curve could stop
+   there for such a room. The approved version assumes no heating. What the
+   alternative would change, measured on the owner's home, was reported to
+   him; it is not built.
+2. **The note for a home with no fit** shows as a warning until the planner
+   artifact is next rebuilt with its code in the routine list, if the owner
+   wants it routine.
+3. **The first quarter after an Off stretch** steps back to the ordinary
+   forecast, as above.
 
 ## Sunlight in the stored days (13 December 2026)
 

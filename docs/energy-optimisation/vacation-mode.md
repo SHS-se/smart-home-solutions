@@ -338,6 +338,9 @@ is in Off mode, that room is not assumed warm:
   temperature in those quarters, never warmer. Where its ordinary forecast is
   colder than that, the colder figure stands, so the change can only lower
   what a neighbour is taken to give.
+  *Superseded on 15 December 2026 (owner approved):* that figure is where the
+  room starts and the most it is taken at. It is no longer kept there for the
+  whole plan; see "A cold neighbour keeps cooling" below.
 - *Its heater.* Since 14 December 2026 a connected room's heater counts in
   those quarters for what its own room needs to hold its own minimum, worked
   out from that room's own stored fit, one room at a time, and never for more
@@ -350,6 +353,33 @@ is in Off mode, that room is not assumed warm:
   room is left out and nothing fails.
 - *Everywhere else* nothing changes: a home with no vacation and no connected
   room in Off mode is given exactly what it was given before.
+
+**A cold neighbour keeps cooling (owner, 15 December 2026).** Keeping a
+connected room at its present reading for three days carried whatever that
+reading happened to be through the whole plan. A plan captured just after a
+heat pump had warmed a room with no heater of its own took that peak as the
+room's temperature for 72 hours, projected the rooms beside it warm, and
+planned no heating while the house cooled.
+
+The website now learns once a day how the house as a whole cools: the mean of
+the home's room thermometers against the outdoor temperature and all metered
+room heating. In the quarters above, a connected room is taken to cool from
+its present reading along that curve, as if nothing heated it, and never
+warmer than it was taken before. A room whose own history shows it keeping
+its temperature better than the house (one kept warm by something that is
+not a room heater) is taken to cool more slowly or less far, by the same
+rule for every room. A home with no such fit yet, or a plan with no outdoor
+forecast, keeps the rooms at their present reading as before and says so in
+a note that names them (`room_connected_off_held`). The fit itself knows
+nothing of vacation mode. Design, limits and what was measured:
+[the room resting-temperature model](room-rest-model.md), "The house as a
+whole".
+
+Not changed by this: a connected room that has a heater the app controls is
+in fact held at its own Off temperature and does not cool below it. The curve
+assumes no heating and can take such a room below that figure late in a plan,
+which makes the rooms beside it plan a little more heating than they need.
+Stopping the curve at the room's own Off temperature is open for the owner.
 
 Counting a neighbour's heater exactly when the plan runs it, and a neighbour's
 temperature as the plan's own projection of it, needs the rooms planned
