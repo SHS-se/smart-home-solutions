@@ -1,9 +1,10 @@
 // SYNTHETIC homes and rooms; no household data.
 import {PGlite} from 'npm:@electric-sql/pglite@0.3.14';
 import {assert, assertEquals, assertRejects} from '@std/assert';
-import {ROOM_REST_RETRY_MINUTES} from '../supabase/functions/_shared/room-rest-model/stored.ts';
+import {ROOM_REST_REFIT_HOURS, ROOM_REST_RETRY_MINUTES} from '../supabase/functions/_shared/room-rest-model/stored.ts';
 
 const MODELS = 'supabase/migrations/20261201233000_room_rest_models.sql', ATTEMPT = 'supabase/migrations/20261213150000_room_rest_refit_attempt.sql';
+const HOUSE = 'supabase/migrations/20261215233000_house_rest_model.sql';
 
 Deno.test('stored room fits are read in one statement, and due rooms are handed out one at a time per home', async () => {
   const db = new PGlite(), home = '11111111-1111-4111-8111-111111111111', other = '22222222-2222-4222-8222-222222222222';
@@ -129,5 +130,63 @@ Deno.test('a room whose refit never comes back is put off by its own claim and r
     await db.exec(`UPDATE energy_room_rest_models SET checked_at=now()-interval '5 hours' WHERE room_key='attic'`);
     await db.exec(`UPDATE energy_room_rest_models SET checked_at=now()-interval '4 hours' WHERE room_key IN ('hall','study')`);
     assertEquals((await claim())?.room_key, 'attic');
+  } finally { await db.close(); }
+});
+
+Deno.test('a home\'s own fit is handed out once a day after its rooms, read with the rooms\' fits, and put off by its own claim', async () => {
+  const db = new PGlite(), home = '11111111-1111-4111-8111-111111111111', other = '22222222-2222-4222-8222-222222222222';
+  try {
+    await db.exec(`CREATE ROLE anon; CREATE ROLE authenticated; CREATE ROLE service_role BYPASSRLS;
+      CREATE SCHEMA private;
+      CREATE TABLE homes(id uuid PRIMARY KEY);
+      CREATE FUNCTION energy_home_matches_customer(uuid,uuid) RETURNS bool LANGUAGE sql AS $$SELECT $1=$2$$;
+      CREATE TABLE energy_room_profiles(home_id uuid PRIMARY KEY, rooms jsonb NOT NULL DEFAULT '{}', connections jsonb NOT NULL DEFAULT '[]', revision integer NOT NULL DEFAULT 0);
+      CREATE TABLE energy_home_locations(home_id uuid PRIMARY KEY, latitude double precision NOT NULL, longitude double precision NOT NULL);
+      INSERT INTO homes VALUES('${home}'),('${other}');`);
+    for (const migration of [MODELS, ATTEMPT, HOUSE]) await db.exec(await Deno.readTextFile(migration));
+    // The claim states the delay a failed room waits, as a room's own claim does.
+    assert((await Deno.readTextFile(HOUSE)).includes(`interval '${ROOM_REST_RETRY_MINUTES} minutes'`));
+    type Capture = {rooms: unknown[]; house: unknown; due: boolean};
+    const capture = async (id = home) => (await db.query<{c: Capture}>('SELECT capture_energy_room_rest_models($1,$1,$2) c', [id, ['attic', 'study']])).rows[0].c;
+    const roomClaim = async () => (await db.query<{c: {room_key: string} | null}>('SELECT claim_energy_room_rest_refit($1) c', [home])).rows[0].c;
+    const claim = async (id = home) => (await db.query<{c: {room_keys: string[]} | null}>('SELECT claim_energy_home_rest_refit($1,$2) c', [id, ROOM_REST_REFIT_HOURS])).rows[0].c;
+    const row = async () => (await db.query<{waits: boolean; held: boolean; customer_id: string}>(
+      `SELECT retry_after > now() + interval '29 minutes' AND retry_after <= now() + interval '30 minutes' AS waits, claimed_until > now() AS held, customer_id FROM energy_home_rest_models WHERE home_id=$1`, [home])).rows[0];
+
+    // A home planning has never asked for has no rooms: nothing is handed out and no row is made.
+    assertEquals(await claim(), null);
+    // A home with no fit yet still answers a capture: no house, and every other field as before.
+    assertEquals(await capture(), {rooms: [], names: {}, location: null, house: null, due: true});
+    // While a room of the home is being refreshed, the home's own fit is not handed out.
+    assertEquals((await roomClaim())?.room_key, 'attic');
+    assertEquals(await claim(), null);
+    await db.exec(`UPDATE energy_room_rest_models SET checked_at=now(), claimed_until=NULL, retry_after=NULL`);
+    // Then it is: with the rooms whose stored days are to be read, and the attempt recorded with the claim.
+    assertEquals(await claim(), {room_keys: ['attic', 'study']});
+    assertEquals(await row(), {waits: true, held: true, customer_id: home});
+    // Held: not handed out twice. A request that never came back: its claim expires, and its delay still holds it off.
+    assertEquals(await claim(), null);
+    await db.exec(`UPDATE energy_home_rest_models SET claimed_until=now()-interval '1 second'`);
+    assertEquals(await claim(), null);
+    await db.exec(`UPDATE energy_home_rest_models SET retry_after=now()-interval '1 second'`);
+    assertEquals((await claim())?.room_keys.length, 2);
+    // The request ends normally: the fit is stored and read by the next capture in the same statement as the rooms' fits.
+    await db.exec(`UPDATE energy_home_rest_models SET model='{"version":1,"return_per_h":0.02}', fitted_at=now(), claimed_until=NULL, retry_after=NULL`);
+    assertEquals((await capture()).house, {version: 1, return_per_h: 0.02});
+    assertEquals((await capture(other)).house, null);
+    // Not again until it is the rooms' daily age old; then once more.
+    assertEquals(await claim(), null);
+    await db.exec(`UPDATE energy_home_rest_models SET fitted_at=now()-interval '${ROOM_REST_REFIT_HOURS - 1} hours 59 minutes'`);
+    assertEquals(await claim(), null);
+    await db.exec(`UPDATE energy_home_rest_models SET fitted_at=now()-interval '${ROOM_REST_REFIT_HOURS} hours 1 minute'`);
+    assertEquals((await claim())?.room_keys, ['attic', 'study']);
+    // A home planning stopped asking for two days ago is no longer fitted.
+    await db.exec(`UPDATE energy_home_rest_models SET fitted_at=now()-interval '3 days', claimed_until=NULL, retry_after=NULL;
+      UPDATE energy_room_rest_models SET wanted_at=now()-interval '3 days'`);
+    assertEquals(await claim(), null);
+
+    await db.exec('SET ROLE authenticated;');
+    await assertRejects(() => db.exec('SELECT * FROM energy_home_rest_models'), Error, 'permission denied');
+    await assertRejects(() => db.query('SELECT claim_energy_home_rest_refit($1,20)', [home]), Error, 'permission denied');
   } finally { await db.close(); }
 });

@@ -11,7 +11,7 @@
  * reading never throws: it is replaced by the nearest thing known and reported.
  * See docs/energy-optimisation/room-rest-model.md, "Switching planning to this model".
  */
-import { forecastConnectedRoom, type ConnectedRoomReference } from "./connected.ts";
+import { type ConnectedRoomCooling, forecastConnectedRoom, type ConnectedRoomReference } from "./connected.ts";
 import { connectedHeaterAhead, usableConnectedHeaterReference, type ConnectedHeaterReference } from "./connected-heater-plan.ts";
 import { dewPointC, doorPlanShare, type DoorSplit } from "./door.ts";
 import type { ConnectedHeaterInput, RoomRestModel } from "./fit.ts";
@@ -234,6 +234,10 @@ export interface RoomRestPlanForcing {
   /** Connected rooms in Off mode in some interval that have no reading now, so could not be held at it:
    * they are forecast from their reference as if no interval were Off, for the plan's note. */
   off_unread_peers: string[];
+  /** Connected rooms in Off mode in some interval, with a reading now, that were not followed along the house's
+   * cooling curve because none was given: they stay at that reading (or their colder reference) throughout
+   * those intervals, as before the curve was used, for the plan's note. */
+  off_held_peers: string[];
   /** Each connected room's temperature per interval, in the model's order, as `boundary_c` was made from them
    * (zeros for a connected room with no share): what `roomRestHeaterHolding` steps the room's own equation with. */
   peers_c: number[][];
@@ -255,21 +259,30 @@ export type RoomRestPeerOff = Readonly<Record<string, readonly boolean[] | null 
  * (`roomRestHeaterHolding`, `addConnectedHolding`; owner, 14 December 2026),
  * and leaves the nothing where that cannot be worked out. Without `peerOff`,
  * or with no interval set, the forcing is exactly what it was before.
+ *
+ * `cooling` gives, for a connected room, how the house as a whole cools over
+ * this plan at that room's pace (house.ts, `houseCoolingAhead` and
+ * `roomCoolingAhead`; owner, 15 December 2026). With it a connected room in
+ * Off mode cools from its reading along that curve through each Off stretch
+ * and is never taken warmer than it was taken without it. It is read in Off
+ * intervals only: everywhere else, and without it, every number is the same.
  */
 export function roomRestPlanForcing(stored: { model: RoomRestModel; peer_references: Record<string, ConnectedRoomReference | null>; heaters?: readonly RoomRestPlanHeater[] },
-  weather: RoomRestPlanWeather, peerNowC: Readonly<Record<string, number | null | undefined>>, peerOff: RoomRestPeerOff = {}): RoomRestPlanForcing {
+  weather: RoomRestPlanWeather, peerNowC: Readonly<Record<string, number | null | undefined>>, peerOff: RoomRestPeerOff = {},
+  cooling: ((peer: string) => ConnectedRoomCooling | null) | null = null): RoomRestPlanForcing {
   const model = stored.model, compiled = plannerRoomModel(model), count = weather.starts_ms.length;
-  const colder: RoomRestPlanForcing["colder"] = [], unknown: string[] = [], unread: string[] = [];
+  const colder: RoomRestPlanForcing["colder"] = [], unknown: string[] = [], unread: string[] = [], kept: string[] = [];
   const offOf = (key: string) => { const off = peerOff[key]; return Array.isArray(off) && off.some(flag => flag === true) ? off as readonly boolean[] : null; };
   const ahead = weather.starts_ms.map((start, i) => ({ hour: (start + QUARTER_MS / 2) / HOUR_MS, outdoor_c: weather.outdoor_c[i] }));
   const peers = model.peers.map((key, j) => {
     // A connected room with no share is multiplied by zero; its temperature is not needed.
     if (!(model.peers_per_h[j] > 0)) return new Array<number>(count).fill(0);
-    const now = peerNowC[key], off = offOf(key);
+    const now = peerNowC[key], off = offOf(key), curve = off && cooling ? cooling(key) : null;
     const forecast = forecastConnectedRoom(stored.peer_references[key] ?? null,
-      { hour: weather.now_ms / HOUR_MS, room_c: finite(now) ? now : null, outdoor_c: weather.outdoor_now_c }, ahead, off);
+      { hour: weather.now_ms / HOUR_MS, room_c: finite(now) ? now : null, outdoor_c: weather.outdoor_now_c }, ahead, off, curve);
     if (forecast.temperature_c.some(value => !finite(value))) { unknown.push(key); return new Array<number>(count).fill(NaN); }
     if (off && !finite(now)) unread.push(key);
+    else if (off && !curve) kept.push(key);
     if (forecast.colder_than_history) colder.push({ peer: key, coldest_outdoor_c: forecast.coldest_outdoor_c });
     return forecast.temperature_c as number[];
   });
@@ -305,7 +318,7 @@ export function roomRestPlanForcing(stored: { model: RoomRestModel; peer_referen
   const coupled = compiled.boundary_c(model.peers.map(() => 0)) !== null;
   const boundary = coupled && !unknown.length ? weather.starts_ms.map((_, i) => compiled.boundary_c(peers.map(values => values[i]))!) : null;
   return { model: compiled.model, boundary_c: boundary, given_c_per_h: given, colder, unknown_peers: unknown, mean_sun: meanSun, mean_surroundings: meanSurroundings,
-    heaters_mean_c_per_h: count ? heaters / count : 0, off_unread_peers: unread, peers_c: peers };
+    heaters_mean_c_per_h: count ? heaters / count : 0, off_unread_peers: unread, off_held_peers: kept, peers_c: peers };
 }
 
 /**

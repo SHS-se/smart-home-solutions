@@ -27,6 +27,7 @@ import { supabase } from '@/integrations/supabase/client';
 import { cn } from '@/lib/utils';
 import { useHomeTimeZone } from './HomeTimeZoneContext';
 import ComfortTargetsCard from './ComfortTargetsCard';
+import HouseRestModel from './HouseRestModel';
 import RoomRestModel from './RoomRestModel';
 import { formatHomeStamp } from '@/lib/energy-shift/home-time';
 import {
@@ -402,6 +403,8 @@ const ComfortSchedulesTab: React.FC<{
                     onClick={() => setView('model')}>{t('Modell', 'Model')}</Button>
                 </div>
                 {view === 'model' && homeId && <RoomRestModel homeId={homeId} roomId={selectedZone.id}
+                  roomNames={Object.fromEntries(zones.map(zone => [zone.id, zone.name]))} />}
+                {view === 'model' && homeId && <HouseRestModel homeId={homeId} roomId={selectedZone.id}
                   roomNames={Object.fromEntries(zones.map(zone => [zone.id, zone.name]))} />}
               </>}
               {view === 'schedule' && selectedZone && !canEdit && (

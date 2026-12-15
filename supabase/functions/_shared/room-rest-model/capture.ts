@@ -7,6 +7,7 @@
  * which only the Model tab's view and energy-room-rest-refit use
  * (tests/planner-component-boundaries.test.ts keeps it so).
  */
+import { type HouseRestModel, readStoredHouseRest } from "./house.ts";
 import { readStoredRoomRest, type RoomHumidityNow, type StoredRoomRest } from "./planning.ts";
 import type { SunLocation } from "./sun.ts";
 
@@ -23,6 +24,9 @@ export interface RoomRestCapture {
   /** Each room's newest known humidity, read only when a planned room uses a door. Absent or empty when
    * none does or it could not be read; a room that uses a door is then planned from its model without doors. */
   humidity?: Map<string, RoomHumidityNow>;
+  /** The home's stored fit of how the house as a whole cools (house.ts), read in the same statement. Absent or
+   * null when the home has none yet or it is not sound: connected rooms are then forecast as they were without it. */
+  house?: HouseRestModel | null;
 }
 
 export const EMPTY_ROOM_REST_CAPTURE: RoomRestCapture = { rooms: new Map(), names: {}, location: null, due: false, unavailable: false };
@@ -48,7 +52,7 @@ export async function captureStoredRoomRest(db: { rpc: (name: string, args: Reco
   try {
     const { data, error } = await db.rpc("capture_energy_room_rest_models", { p_home_id: homeId, p_customer_id: customerId, p_room_keys: [...new Set(roomKeys)].sort() });
     if (error) throw new Error(error.message);
-    const value = data as { rooms?: unknown; names?: unknown; location?: { latitude?: unknown; longitude?: unknown } | null; due?: unknown } | null;
+    const value = data as { rooms?: unknown; names?: unknown; location?: { latitude?: unknown; longitude?: unknown } | null; due?: unknown; house?: unknown } | null;
     const rooms = new Map<string, StoredRoomRest>();
     for (const row of Array.isArray(value?.rooms) ? value!.rooms : []) {
       const stored = readStoredRoomRest(row);
@@ -74,7 +78,7 @@ export async function captureStoredRoomRest(db: { rpc: (name: string, args: Reco
         console.error("[ROOM-REST] newest humidity unavailable", failure instanceof Error ? failure.message : String(failure));
       }
     }
-    return { rooms, names, location, due: value?.due === true, unavailable: false, ...(humidity ? { humidity } : {}) };
+    return { rooms, names, location, due: value?.due === true, unavailable: false, ...(humidity ? { humidity } : {}), house: readStoredHouseRest(value?.house) };
   } catch (failure) {
     console.error("[ROOM-REST] stored fits unavailable", failure instanceof Error ? failure.message : String(failure));
     return { ...EMPTY_ROOM_REST_CAPTURE, unavailable: true };

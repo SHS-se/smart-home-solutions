@@ -191,6 +191,13 @@ function referenceAt(reference: Table, hour: number, outdoorC: number): { c: num
   return { c: before.c + (after.c - before.c) * share, colder: before.colder || after.colder };
 }
 
+/**
+ * How an unheated house cools, as a plan follows it for a connected room in Off mode: the share of the
+ * gap to the resting temperature closed per hour, and that resting temperature for each interval of the
+ * plan, null where it is not known (house.ts, `houseCoolingAhead`).
+ */
+export interface ConnectedRoomCooling { return_per_h: number; rest_c: readonly (number | null | undefined)[] }
+
 export interface ConnectedRoomForecast {
   /** The room's temperature for each interval asked for, °C; null only when nothing is known about the room at all. */
   temperature_c: (number | null)[];
@@ -215,17 +222,44 @@ export interface ConnectedRoomForecast {
  * present temperature, or its reference where that is colder. Without a
  * present temperature there is nothing to hold and the reference stands, for
  * the caller to say so. Without `off`, or with none set, nothing changes.
+ *
+ * `cooling` is how the house as a whole cools, as this room may follow it
+ * (owner, 15 December 2026; house.ts). With it, a room in Off mode is not kept
+ * at that figure for the whole stretch either: from the first interval of each
+ * Off stretch it closes the gap to the resting temperature given, at the pace
+ * given, as if nothing heated it, and is never taken warmer than the figure
+ * above for the same interval. That holds for a room that is held as for one
+ * read from its reference. Without `cooling`, without a present temperature, or in an
+ * interval the resting temperature is not known for, the figure above stands
+ * exactly; outside Off intervals `cooling` is not read at all.
  */
 export function forecastConnectedRoom(
   reference: ConnectedRoomReference | null,
   now: { hour: number; room_c: number | null; outdoor_c: number | null },
   ahead: readonly { hour: number; outdoor_c: number | null }[],
   off?: readonly (boolean | null | undefined)[] | null,
+  cooling?: ConnectedRoomCooling | null,
 ): ConnectedRoomForecast {
-  const finite = (value: number | null): value is number => typeof value === "number" && Number.isFinite(value);
+  const finite = (value: number | null | undefined): value is number => typeof value === "number" && Number.isFinite(value);
   const present = finite(now.room_c) ? now.room_c : null;
-  const held: ConnectedRoomForecast = { temperature_c: ahead.map(() => present), method: "hold", colder_than_history: false, coldest_outdoor_c: reference?.coldest_outdoor_c ?? null };
+  // Along the house's cooling curve through each stretch of Off intervals. `settled` is where the room has
+  // come to at the middle of the interval before, null outside a stretch; `usual` is what the interval is
+  // given without the curve, which the room is never taken above.
+  const pace = cooling && finite(cooling.return_per_h) && cooling.return_per_h >= 0 && present !== null && off ? cooling.return_per_h : null;
+  let settled: number | null = null, before = now.hour;
+  const cooled = (i: number, usual: number): number => {
+    if (pace === null || off![i] !== true) { settled = null; return usual; }
+    const rest = cooling!.rest_c[i], from: number = settled ?? usual, hours = Math.max(0, ahead[i].hour - (settled === null && i > 0 ? ahead[i].hour : before));
+    before = ahead[i].hour;
+    // Without a resting temperature for the interval the room stays where the curve has brought it.
+    const next: number = finite(rest) ? rest + (from - rest) * Math.exp(-pace * hours) : from;
+    settled = finite(next) ? Math.min(usual, next) : usual;
+    return settled;
+  };
+  const held: ConnectedRoomForecast = { temperature_c: present === null ? ahead.map(() => null) : ahead.map((_, i) => cooled(i, present)),
+    method: "hold", colder_than_history: false, coldest_outdoor_c: reference?.coldest_outdoor_c ?? null };
   if (!reference || (reference.method === "hold" && present !== null)) return held;
+  settled = null; before = now.hour;
   let outdoor = finite(now.outdoor_c) ? now.outdoor_c : ahead.map(interval => interval.outdoor_c).find(finite) ?? null;
   if (outdoor === null) return held;
   const start = referenceAt(reference, now.hour, outdoor);
@@ -235,12 +269,12 @@ export function forecastConnectedRoom(
   const temperature = ahead.map((interval, i) => {
     if (finite(interval.outdoor_c)) outdoor = interval.outdoor_c;
     const found = referenceAt(reference, interval.hour, outdoor!);
-    if (!found) return present;
+    if (!found) return present === null ? present : cooled(i, present);
     const value = found.c + difference * Math.pow(0.5, Math.max(0, interval.hour - now.hour) / CONNECTED_FADE_HALF_LIFE_H);
-    // In Off mode the room is held at its present temperature; the reference is then not what was read.
-    if (off?.[i] === true && present !== null && present <= value) return present;
+    // In Off mode the room is not taken warmer than its present temperature; the reference is then not what was read.
+    if (off?.[i] === true && present !== null && present <= value) return cooled(i, present);
     if (found.colder) colder = true;
-    return value;
+    return cooled(i, value);
   });
   return { temperature_c: temperature, method: "reference", colder_than_history: colder, coldest_outdoor_c: reference.coldest_outdoor_c };
 }

@@ -27,6 +27,7 @@ import { addConnectedHolding, roomRestConnectedPlan, roomRestDoorPlan, roomRestH
 import { EMPTY_ROOM_REST_CAPTURE, type RoomRestCapture } from "./room-rest-model/capture.ts";
 import type { RoomRestModel } from "./room-rest-model/fit.ts";
 import type { SunLocation } from "./room-rest-model/sun.ts";
+import { houseCoolingAhead, type HouseRestModel, roomCoolingAhead } from "./room-rest-model/house.ts";
 
 /** Mapping has already been parsed at the transport boundary. */
 export interface RoomDeviceMapping {
@@ -45,7 +46,9 @@ type CapturedRoom = PreparedRoom & {
 /** What the capture needs beside the rooms: connected rooms' names for notes, and where the home is for the sun. */
 export interface RoomRestContext { names: Record<string, string>; location: SunLocation | null;
   /** Each room's newest known humidity, when a planned room uses a door and it could be read. */
-  humidity?: Map<string, RoomHumidityNow> }
+  humidity?: Map<string, RoomHumidityNow>;
+  /** The home's stored fit of how the house as a whole cools; absent or null when it has none. */
+  house?: HouseRestModel | null }
 
 interface RoomPlanningHistory {
   room_key: string;
@@ -235,7 +238,7 @@ export function prepareRoomModels(
       ...(model && room.models.length === 1 && isHeatPumpDrawResponse(model.heat_pump_draw) ? { heat_pump_draw: model.heat_pump_draw } : {}),
       maximum_power_w_by_slot: summerLockout.map((locked, i) => locked ? 0 : Math.max(baselineCapW, weather?.[i] ?? 0, startDraws?.[i] ?? 0)) });
   }
-  return { snapshot, rooms: prepared, rest: { names: stored.names, location: stored.location, ...(stored.humidity ? { humidity: stored.humidity } : {}) } };
+  return { snapshot, rooms: prepared, rest: { names: stored.names, location: stored.location, ...(stored.humidity ? { humidity: stored.humidity } : {}), ...(stored.house ? { house: stored.house } : {}) } };
 }
 
 /**
@@ -426,6 +429,22 @@ export async function captureRoomPlanningState(
     outdoor_c: roomOutdoorSeries(snapshot) ?? snapshot.outdoor_temperature_c, observed_outdoor: observedWeather,
     irradiance_w_m2: snapshot.solar_irradiance_w_per_m2, location: rest.location ?? snapshot.location ?? null });
   const roomName = (key: string) => rest.names[key] ?? rooms.find(room => room.key === key)?.name ?? key;
+  // How the house as a whole cools over this plan, from the home's stored fit: what a connected room in Off mode
+  // is taken to follow from its present reading (owner, 15 December 2026). Null without a fit or any outdoor
+  // temperature; connected rooms in Off mode then stay at their present reading, and the plan says which.
+  let cooling: ReturnType<typeof houseCoolingAhead> = null;
+  try { cooling = houseCoolingAhead(rest.house, weather); } catch (error) { console.error("[ENERGY-OPTIMISATION] house cooling unavailable", error); }
+  // Each connected room's own bounds on that curve, worked out once per room however many rooms read it.
+  const roomCurves = new Map<string, ReturnType<typeof houseCoolingAhead>>();
+  const roomCooling = (peer: string) => {
+    if (!roomCurves.has(peer)) {
+      let curve = cooling;
+      try { curve = roomCoolingAhead(cooling, rest.house, peer, weather); } catch (error) { console.error("[ENERGY-OPTIMISATION] room cooling unavailable", peer, error); }
+      roomCurves.set(peer, curve);
+    }
+    return roomCurves.get(peer)!;
+  };
+  const heldInOff = new Set<string>();
   const boundaries = new Map<string, number[]>(), given = new Map<string, number[]>();
   let meanSun = false, meanSurroundings = false;
   // The quarters in which each connected room is in Off mode, from the resolution its own targets came from:
@@ -476,7 +495,7 @@ export async function captureRoomPlanningState(
         `${room.name}: how the heater in ${peers} usually runs is not known yet.`,
         `${room.name} is planned as it was before connected rooms' heaters were used, without the warmth it gets from ${peers}.`));
     }
-    const forcing = roomRestPlanForcing({ model: connected.model, peer_references: room.rest.peer_references, heaters: connected.heaters }, weather, now, peerOff);
+    const forcing = roomRestPlanForcing({ model: connected.model, peer_references: room.rest.peer_references, heaters: connected.heaters }, weather, now, peerOff, cooling ? roomCooling : null);
     if (forcing.unknown_peers.length) {
       const peers = forcing.unknown_peers.map(roomName).join(", ");
       historyWarnings.push(planningWarning("room_connected_unknown", room.key,
@@ -488,8 +507,9 @@ export async function captureRoomPlanningState(
       const peers = forcing.off_unread_peers.map(roomName).join(", ");
       historyWarnings.push(planningWarning("room_connected_off_unread", room.key,
         `${room.name}: there is no temperature reading for ${peers}, in Off mode during this plan.`,
-        `${peers} could not be held at its present temperature, so ${room.name} is planned with ${peers} at the temperature it usually has at each time of day and outdoor temperature. That may be warmer than it is, and ${room.name} may then need more heating than planned.`));
+        `${peers} could not be followed from its present temperature as it cools, so ${room.name} is planned with ${peers} at the temperature it usually has at each time of day and outdoor temperature. That may be warmer than it is, and ${room.name} may then need more heating than planned.`));
     }
+    for (const peer of forcing.off_held_peers) heldInOff.add(peer);
     if (forcing.colder.length) {
       const coldest = Math.min(...forcing.colder.map(peer => peer.coldest_outdoor_c ?? Infinity));
       const peers = forcing.colder.map(peer => roomName(peer.peer)).join(", ");
@@ -548,6 +568,15 @@ export async function captureRoomPlanningState(
         `${entry.room.name}: what the heater in ${peers} needs to keep ${peers} at its own minimum temperature, in Off mode during this plan, could not be worked out.`,
         `${entry.room.name} is planned without warmth from the heater in ${peers} while ${peers} is in Off mode. If that heater runs, ${entry.room.name} may be heated more than it needs.`));
     }
+  }
+  // Without the home's fit of how the house cools, a connected room in Off mode is kept at its present reading
+  // for the whole of each Off stretch, as it was before that fit existed. An unheated room cools, so the rooms
+  // beside it can be planned too warm: one note for the home, naming the rooms that were kept.
+  if (heldInOff.size) {
+    const peers = [...heldInOff].sort().map(roomName).join(", ");
+    historyWarnings.push(planningWarning("room_connected_off_held", "rooms",
+      `${peers}: how the house as a whole cools is not known for this plan, so ${heldInOff.size === 1 ? "this room is" : "these rooms are"} taken to stay at ${heldInOff.size === 1 ? "its" : "their"} present temperature while in Off mode.`,
+      `An unheated room cools, so the rooms connected to ${peers} may need more heating than planned. The house's cooling is learned once a day from the rooms' stored history and needs an outdoor forecast.`));
   }
   if (meanSun) historyWarnings.push(planningWarning("room_sun_estimate", "rooms", "The irradiance forecast or the home's location is incomplete.",
     "Rooms warmed by the sun use their mean warming from the sun over their history for the quarters without a forecast."));

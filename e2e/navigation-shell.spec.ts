@@ -622,6 +622,10 @@ test.describe('staff navigation shell', () => {
       requests.push(body);
       // Older history is still waiting on the first view; one sync request finishes it and the view is read again.
       if (body?.view === 'rest-sync') return route.fulfill({json: {sync: {reduced_days: 90, pending_days: 0, failed: false}}});
+      // The home's own stored fit, for the card "The house as a whole": SYNTHETIC figures.
+      if (body?.view === 'house') return route.fulfill({json: {house: {kind: 'house_rest_v1', fitted_at: '2026-05-29T12:20:00Z', rooms: 6, heated_rooms: 4,
+        from_at: '2026-02-01T00:00:00Z', to_at: '2026-05-29T23:00:00Z', return_per_h: .021, steady_rooms: ['unheated store'],
+        now: {at: '2026-05-29T23:00:00Z', house_c: 17.6, outdoor_c: 4, rest_c: 9.3, unheated_change_c_per_h: -.174, hold_kwh_per_day: 31.6, after_day_c: 14.3, after_three_days_c: 11.1}}}});
       // The earlier learner's charts are gone, and with them the request that carried no view.
       if (body?.view !== 'rest') return route.fulfill({status: 400, json: {error: 'invalid_body'}});
       const views = requests.filter(sent => (sent as {view?: string} | null)?.view === 'rest').length;
@@ -726,6 +730,18 @@ test.describe('staff navigation shell', () => {
     await expect(rest.getByRole('button', {name: 'Ladda ner alla rums timhistorik'})).toBeVisible();
     await expect(rest.getByTestId('room-rest-history')).toHaveText('Bygger på rummets sparade timhistorik sedan 1 mars 2026. Nyare timmar väger tyngre.');
     expect(requests).toContainEqual({home_id: LINKED_HOME_ID, room_key: 'studio', view: 'rest'});
+    // The house as a whole: three boxes in °C per hour, °C and kWh per day, and what a plan does with them.
+    const house = panel.getByRole('region', {name: 'Huset som helhet'});
+    await expect(house).toContainText('Svalnar 0,2 °C per timme');
+    await expect(house.getByTestId('house-rest-now')).toHaveText('Huset 18 °C, ute 4 °C. Stannar vid 9 °C.');
+    await expect(house).toContainText('Efter tre dygn utan uppvärmning');
+    await expect(house.getByTestId('house-rest-after')).toHaveText('14 °C efter ett dygn, med 4 °C ute.');
+    await expect(house).toContainText('Hålla 18 °C vid 4 °C ute');
+    await expect(house).toContainText('32 kWh per dygn');
+    await expect(house.getByTestId('house-rest-basis')).toContainText('medelvärdet av 6 rums termometrar');
+    await expect(house.getByTestId('house-rest-planning')).toContainText('rummet antas svalna så här från sin nuvarande temperatur');
+    await expect(house.getByTestId('house-rest-steady')).toContainText('Unheated store');
+    expect(requests.filter(sent => (sent as {view?: string} | null)?.view === 'house')).toEqual([{home_id: LINKED_HOME_ID, room_key: 'studio', view: 'house'}]);
     expect(requests.every(sent => typeof (sent as {view?: unknown} | null)?.view === 'string')).toBe(true);
     await expect(page.getByText('Rummets värmemodell', {exact: true})).toHaveCount(0);
     await expect(page.getByText('Visa temperaturhistorik', {exact: true})).toHaveCount(0);

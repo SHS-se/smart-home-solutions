@@ -6,12 +6,16 @@
  * One room per request: bring the room's stored hours up to date, and fit it
  * when it has no fit, its fit is 20 hours old (the daily refit) or earlier history changed. If
  * another room of the home is due, the next request is asked for, so rooms
- * follow one another and each has its own CPU allowance. Internal: requires
+ * follow one another and each has its own CPU allowance. When no room is left
+ * to take, the request that finds that makes the home's own fit of how the
+ * house as a whole cools, if it is due (house-fit.ts): one small piece of
+ * work a day, in a request that has fitted no room. Internal: requires
  * ENERGY_PLANNING_SECRET. See docs/energy-optimisation/room-rest-model.md,
  * "Fast and efficient by requirement".
  */
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.2";
 import { wakeRoomRestRefit } from "../_shared/room-rest-model/capture.ts";
+import { refreshStoredHouseRest, releaseHouseRestRefit } from "../_shared/room-rest-model/house-fit.ts";
 import { deferRoomRestRefit, refreshStoredRoomRest, type RoomRestRefitClaim } from "../_shared/room-rest-model/stored.ts";
 
 declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void };
@@ -38,7 +42,17 @@ Deno.serve(async request => {
       const claimed = await service.rpc("claim_energy_room_rest_refit", { p_home_id: homeId });
       if (claimed.error) throw new Error(`claim_energy_room_rest_refit: ${claimed.error.message}`);
       claim = claimed.data as RoomRestRefitClaim | null;
-      if (!claim) return;
+      if (!claim) {
+        // No room to take: the home's own fit, when it is a day old. It never holds up or fails a room.
+        try {
+          const house = await refreshStoredHouseRest(service, homeId);
+          if (house) console.log("[ROOM-REST-REFIT]", JSON.stringify({ ...house, wall_ms: Math.round(performance.now() - started), hops }));
+        } catch (failure) {
+          console.error("[ROOM-REST-REFIT]", JSON.stringify({ house: true, error: failure instanceof Error ? failure.message : String(failure) }));
+          await releaseHouseRestRefit(service, homeId).catch(() => {});
+        }
+        return;
+      }
       const report = await refreshStoredRoomRest(service, homeId, claim);
       again = claim.more || report.outcome === "reading";
       console.log("[ROOM-REST-REFIT]", JSON.stringify({ ...report, wall_ms: Math.round(performance.now() - started), hops }));
@@ -47,7 +61,8 @@ Deno.serve(async request => {
       // One room's failure does not hold up the home's other rooms; it is tried again later.
       if (claim) { again = claim.more; await deferRoomRestRefit(service, homeId, claim.room_key).catch(() => {}); }
     }
-    if (again && hops < MAX_HOPS) await wakeRoomRestRefit(url, secret, homeId, fetch, hops + 1);
+    // After the home's last room one more request is asked for: it finds no room and makes the home's own fit.
+    if ((again || claim) && hops < MAX_HOPS) await wakeRoomRestRefit(url, secret, homeId, fetch, hops + 1);
   })());
   return json({ accepted: true }, 202);
 });

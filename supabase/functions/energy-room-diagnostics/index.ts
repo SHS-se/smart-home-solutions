@@ -1,4 +1,5 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.57.2";
+import { readHouseRestView } from "../_shared/room-rest-model/house-fit.ts";
 import { readRoomRestView } from "../_shared/room-rest-model/read.ts";
 
 const cors = {
@@ -22,6 +23,8 @@ Deno.serve(async request => {
     const service = createClient(url, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!);
     // The room resting-temperature model is the only room model; the earlier
     // learner's run charts and their request were removed on 1 December 2026.
+    // The home's stored fit of how the house as a whole cools: one row, nothing fitted and no history read.
+    if (body.view === "house") return json(await readHouseRestView(caller, service, body.home_id, body.room_key));
     if (body.view !== "rest" && body.view !== "rest-hours" && body.view !== "rest-sync") return json({error: "invalid_body"}, 400);
     const started = performance.now();
     const result = await readRoomRestView(caller, service, body.home_id, body.room_key, body.view);

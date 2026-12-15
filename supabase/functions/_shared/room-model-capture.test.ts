@@ -9,6 +9,7 @@ import { actionablePlanningWarnings } from "./planner/planning-warnings.ts";
 import { connectedRoomReference } from "./room-rest-model/connected.ts";
 import { connectedHeaterReference } from "./room-rest-model/connected-heater-plan.ts";
 import type { RoomRestHeater, RoomRestModel } from "./room-rest-model/fit.ts";
+import { readStoredHouseRest } from "./room-rest-model/house.ts";
 import { holdingPowerKw, plannerRoomModel, restTemperature, steadyLiftCPerKw, stepRoomRest } from "./room-rest-model/forecast.ts";
 import type { StoredRoomRest } from "./room-rest-model/planning.ts";
 import type { RoomRestCapture } from "./room-rest-model/capture.ts";
@@ -493,6 +494,67 @@ Deno.test("a connected room in Off mode is held at its reading and its heater co
   assert(unread.notes[0].message.startsWith(`${mapping.room!.name}: `) && unread.notes[0].message.includes("Unheated passage") && unread.notes[0].consequence.includes("Unheated passage"), unread.notes[0].message);
   assert(passageAlone(unread.boundary, n - 1, 7) > 18, "with no reading the passage keeps its reference");
   assertEquals(actionablePlanningWarnings(unread.notes).length, 1);
+});
+
+Deno.test("with the home's fit a connected room in Off mode cools along the house's curve; without it the room stays put and the plan names it", async () => {
+  // SYNTHETIC: one planned room beside a passage with no heater of ours, caught at 15 °C just after something warmed it.
+  const { snapshot, mappings, bundle } = syntheticCapture();
+  snapshot.slots = snapshot.slots.slice(0, 288);
+  const [mapping] = mappings, key = mapping.room!.key, n = snapshot.slots.length;
+  snapshot.device_models = snapshot.device_models.filter(device => device.key === mapping.key);
+  for (const device of snapshot.device_models) device.forecast_w_by_slot = snapshot.slots.map(() => 200);
+  snapshot.outdoor_temperature_c = snapshot.slots.map(() => -2);
+  const at = Date.parse(snapshot.captured_at), own = restModel({ peers: ["passage"], peers_per_h: [0.05] }), compiled = plannerRoomModel(own);
+  // The house closes 2 % of its gap per hour and settles 5 °C above the outdoors: at 3 °C in this weather.
+  const house = { version: 1 as const, constant_c_per_h: 0.1, outdoor_per_h: 0.02, unobserved_per_h: 0, outdoor_day_per_h: 0, outdoor_day_mean_c_per_h: 0, return_per_h: 0.02,
+    heater_c_per_kwh: 0.1, rooms: 2, heated_rooms: 1, fit: { from_hour: 480_000, to_hour: 482_000, hours: 1_900, residual_c_per_h: 0.05, r2: 0.6 }, latest: null };
+  const run = async (options: { house?: unknown; vacation?: unknown; passage?: number | null } = {}) => {
+    const source = structuredClone(snapshot);
+    const prepared = prepareRoomModels(source, [mapping], bundle, capture([storedFit(key, own, { passage: null })], { names: { passage: "Unheated passage" }, house: options.house as never }));
+    const db = database({
+      get_energy_latest_room_temperatures: () => latest([key], source.captured_at, 11), energy_optimisation_comfort_schedules: () => routine([key]),
+      get_energy_room_planning_history: () => [], capture_energy_room_dew_points: () => [],
+      get_energy_doorway_probes: () => options.passage === null ? [] : [{ room_key: key, other_key: "passage", room_source: "a", other_source: "b", quarters: [[at - QUARTER, 15]] }],
+    });
+    const result = await captureRoomPlanningState(db, "synthetic-customer", "synthetic-home",
+      { ...structuredClone(prepared.snapshot), ...(options.vacation ? { vacation: options.vacation } : {}) }, prepared.rooms, prepared.rest);
+    const zone = result.thermal_zones!.find(room => room.key === key)!;
+    return { zone, boundary: zone.doorway_boundary_c!, notes: (result.planning_warnings ?? []).filter(warning => warning.code.startsWith("room_connected")) };
+  };
+  const vacation = { revision: 1, enabled: true, start: null, end: null };
+  // No vacation and no room in Off mode: the home's fit changes nothing, number for number, and nothing is noted.
+  const home = await run(), homeWith = await run({ house });
+  assertEquals([homeWith.zone, homeWith.notes], [home.zone, []]);
+  // A vacation without the home's fit: the passage stays at 15 °C for three days, as before, and the plan says so by name.
+  const kept = await run({ vacation });
+  for (const value of kept.boundary) assertAlmostEquals(value, compiled.boundary_c([15])!, 1e-9);
+  assertEquals(kept.notes.map(note => [note.code, note.scope]), [["room_connected_off_held", "rooms"]]);
+  assert(kept.notes[0].message.startsWith("Unheated passage: ") && kept.notes[0].consequence.includes("Unheated passage"), kept.notes[0].message);
+  // A stored fit that is not sound is no fit: the same plan and the same note, never a failure.
+  for (const broken of [{ ...house, return_per_h: 0 }, { version: 7 }, "x"]) {
+    const prepared = await run({ vacation, house: readStoredHouseRest(broken) });
+    assertEquals([prepared.boundary, prepared.notes.map(note => note.code)], [kept.boundary, ["room_connected_off_held"]]);
+  }
+  // With it: the passage cools from 15 °C towards 3 °C at 2 % of the gap per hour, so the peak at capture is not
+  // carried through the plan. Every quarter is at or below what it was, and nothing is noted.
+  const cooled = await run({ vacation, house });
+  assertEquals(cooled.notes, []);
+  cooled.boundary.forEach((value, i) => {
+    assertAlmostEquals(value, compiled.boundary_c([3 + 12 * Math.exp(-0.02 * (i / 4 + 0.125))])!, 1e-6);
+    assert(value <= kept.boundary[i] + 1e-12);
+  });
+  assert(compiled.boundary_c([15])! - cooled.boundary[n - 1] > 1, "three days on the room is planned beside a colder passage");
+  assert(cooled.zone.model, "the room is planned from its model");
+  // A passage that holds its temperature whatever the house does is all but kept: its own pace is the slower.
+  const steady = await run({ vacation, house: { ...house, room_curves: { passage: { return_per_h: 0.0002 } } } });
+  assert(kept.boundary[n - 1] - steady.boundary[n - 1] < 0.1 && steady.boundary[n - 1] < kept.boundary[n - 1]);
+  // A vacation that ends a day into the plan: after it, exactly what a home with no vacation is given.
+  const back = await run({ house, vacation: { revision: 2, enabled: true, start: null, end: new Date(Date.parse(snapshot.slots[96].start) + 5 * 60_000).toISOString() } });
+  assertEquals(back.boundary.slice(97), home.boundary.slice(97));
+  assertEquals(back.boundary.slice(0, 97), cooled.boundary.slice(0, 97));
+  // No reading for the passage: nothing to follow from, as before the fit; the room is still planned and the plan says so.
+  const unread = await run({ vacation, house, passage: null });
+  assertEquals(unread.notes.map(note => note.code), ["room_connected_unknown"]);
 });
 
 Deno.test("the room is given the sun on its walls and its surroundings' share of the last day outdoors, with the fitted mean where a forecast is missing", async () => {
