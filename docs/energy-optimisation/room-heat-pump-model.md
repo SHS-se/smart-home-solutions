@@ -49,15 +49,22 @@ None of it is a settled requirement yet, and none of it is a validity constraint
    follows from that candidate's own room temperature, and the search carries one
    more fact: whether the unit heated in the quarter before. There is no second
    search over a relabelled draw table and no run clock.
-4. **A start counts as 0.75 kWh.** The heat pump's device model states how much
+4. **A start counts as 1.5 kWh.** The heat pump's device model states how much
    electricity a start is to be counted as; the search treats a start as if it
    used that much at that quarter's import price, and so stops and restarts only
    where that saves more. It is a scheduling preference stated by the heat pump
    model, not measured wear, not a fee in SEK, not a planner rule and not a
-   scoring rule. It never enters a plan's cost or a saving. (0.75 kWh accepted by
-   the owner as a starting value, 4 December 2026.) No minimum run or pause is
-   imposed: the hour the start-up learner uses to define a start is not a
-   property of the equipment.
+   scoring rule. It never enters a plan's cost or a saving. (Raised by
+   the owner from 0.75 to 1.5 kWh on 16 December 2026, because the units cycled too
+   often in a cold house; 0.75 kWh was the starting value accepted on 4 December
+   2026. Still subject to change. A private replay of the owner's two heat pump
+   rooms at the vacation Off temperature, over four windows of real prices, gave
+   about a quarter fewer starts in the more fragmented room and longer runs, for
+   under a tenth more electricity. At normal Comfort temperatures, with the
+   neighbouring rooms' warmth approximated, both units still stopped in every
+   night's setback. A room whose setback saves less electricity than a start counts
+   as is heated straight through it.) No minimum run or pause is imposed: the hour
+   the start-up learner uses to define a start is not a property of the equipment.
 5. **The Comfort ceiling does not stop a heat pump.** A resistive heater may not
    lift a room above Comfort + 0.5 °C. A heat pump at its own setting settles where
    it settles (in one of the owner's rooms, above that ceiling), and refusing it
@@ -107,7 +114,7 @@ None of it is a settled requirement yet, and none of it is a validity constraint
   heat/off per quarter, on a 0.05 °C grid of room temperature and the unit's
   heating state in the quarter before. Comfort shortfall is weighed far above any
   price, as in every room; then the electricity at the quarter's price (forecast
-  surplus solar at the export price); then 0.75 kWh at the quarter's import price
+  surplus solar at the export price); then 1.5 kWh at the quarter's import price
   for each start. The forward pass works each quarter out again at the room's
   exact temperature. Retained and committed quarters keep their instruction. The
   room's power ceiling admits the most the line ever draws; the household's
