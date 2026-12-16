@@ -1,7 +1,7 @@
 /**
  * A room heated only by a heat pump at its own setting: which quarters it heats.
  *
- * Decided 4 December 2026 and subject to change; see
+ * Decided 4 December 2026, the start figure on 16 December, and subject to change; see
  * docs/energy-optimisation/room-heat-pump-model.md, "Heat pump runs".
  *
  * The control is two states: Heat at the unit's own setting, or Off. Nothing
@@ -20,10 +20,10 @@ import { heatPumpDrawW, type HeatPumpDrawResponse } from "./models/room/heat-pum
 
 /**
  * Electricity a heat pump's start counts as, kWh. A scheduling preference
- * stated by the heat pump model, not measured wear and not a fee: accepted by
- * the owner as a starting value on 4 December 2026, subject to change.
+ * stated by the heat pump model, not measured wear and not a fee: raised by the
+ * owner from 0.75 on 16 December 2026, subject to change.
  */
-export const HEAT_PUMP_START_KWH = 0.75;
+export const HEAT_PUMP_START_KWH = 1.5;
 
 /** One quarter as the search needs it. The room's transition has no delayed heat:
  * next = decay·T + offset_c + gain_c_per_w·W. */

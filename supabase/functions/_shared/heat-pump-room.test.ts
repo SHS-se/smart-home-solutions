@@ -53,7 +53,7 @@ Deno.test("comfort is met first, the room cools in the setbacks, and a start cou
   // Quarter-hourly prices that wobble: with starts free, the unit chases every cheap quarter.
   const quarters = day(i => 2 + (i % 2 ? .4 : 0));
   const free = planHeatPumpRoom(19, false, quarters, strong, 0);
-  const counted = planHeatPumpRoom(19, false, quarters, strong);
+  const counted = planHeatPumpRoom(19, false, quarters, strong, .75);
   for (const plan of [free, counted]) assertEquals(plan.shortfall_c.filter(s => s > 1e-6).length, 0, "every Comfort quarter is met");
   // With a start counted the unit stands idle for hours between the evening and the next morning, and the room cools.
   const night = counted.heating.slice(84, 96 + 24), idle = night.indexOf(false), resumes = night.indexOf(true, idle);
@@ -65,7 +65,22 @@ Deno.test("comfort is met first, the room cools in the setbacks, and a start cou
   assert(counted.starts <= 4, `${counted.starts} starts`);
   // The plan's electricity never includes the start figure.
   const cost = (plan: typeof counted) => plan.power_w.reduce((sum, w, i) => sum + w * quarters[i].hours / 1000 * quarters[i].import_sek_per_kwh, 0);
-  assert(cost(counted) + counted.starts * HEAT_PUMP_START_KWH * 2.4 >= cost(free) - 1e-9);
+  assert(cost(counted) + counted.starts * .75 * 2.4 >= cost(free) - 1e-9);
+});
+
+Deno.test("at the stated figure the unit stops for a setback that saves more than a start, and runs on through one that does not", () => {
+  // Cooling through this room's short nights saves less than a start counts as: one run, dearer by less than a second start.
+  const short = day(() => 2), through = planHeatPumpRoom(19, false, short, strong), paused = planHeatPumpRoom(19, false, short, strong, .75);
+  const cost = (plan: typeof through) => plan.power_w.reduce((sum, w) => sum + w * .25 / 1000 * 2, 0);
+  assertEquals([through.starts, paused.starts], [1, 2]);
+  assert(cost(through) > cost(paused) && cost(through) - cost(paused) < HEAT_PUMP_START_KWH * 2);
+  // With Comfort in the evening only, the long setback saves more than that: the unit stops and the room cools in it.
+  const long = Array.from({ length: 192 }, (_, i) => quarter(i % 96 >= 60 && i % 96 < 84 ? 21 : 17, 2));
+  const evening = planHeatPumpRoom(21, true, long, strong);
+  assertEquals(evening.shortfall_c.filter(s => s > 1e-6).length, 0);
+  const stopped = evening.heating.indexOf(false, 84), resumed = evening.heating.indexOf(true, stopped);
+  assert(stopped >= 84 && resumed - stopped >= 16, `idle from quarter ${stopped} to ${resumed}`);
+  assert(evening.temperature_c[resumed - 1] < evening.temperature_c[83] - .5);
 });
 
 Deno.test("each quarter's draw follows the room's planned temperature, and the published room is the one that draw heats", () => {
