@@ -201,6 +201,34 @@ Not chosen for now:
   and the planner does not read those devices' points yet. Follow-up, to be
   done when it does.
 
+### A power setting that is no longer reported (owner, 16 December 2026)
+
+The recent figure could not work for a home whose pump had stopped reporting
+its capacity, because the owner had removed that setting from the device. The
+learner keyed every combination by each device that had reported a setting
+anywhere in its 90-day window, and left out a quarter in which one of them was
+unknown. So every quarter since the setting was removed was discarded: there was
+no recent figure and no new point, and the plan stood on the last combination
+seen before the removal, at a capacity the pump no longer ran at.
+
+Decided: this belongs to the device's electrical model, not to the planner.
+
+- **A device keys the combination only while it reports a setting.** Once a
+  day of its own quarters (96) has arrived since the last one with a setting,
+  the setting is taken as gone from that quarter on. Later quarters are learned
+  under the settings that remain, as a point of their own with its own recent
+  figure. Nothing from before the removal enters it.
+- **A shorter gap is still unknown, never a removal.** A quarter in which a
+  setting changed, or could not be read, has no setting either, and is left out
+  as before. Quarters that have not arrived are not counted towards the day.
+- **The planner is unchanged.** It already asks for the point keyed by exactly
+  the devices that have a setting now, and that point now exists.
+- It applies to every variable-power device, since they share the learner.
+
+Known limit, accepted: without the setting, a change in how the device runs is
+only seen in its draw. The recent figure is a median, so it follows once most of
+the last 14 days' steady running is at the new draw.
+
 ## Forecast sources and evidence
 
 Every forecast identifies its origin, issue time, coverage, and whether it is published, modelled, calibrated, or assumed. A proposed intermittent-PV model needs correlated subquarter net-surplus trajectories or a validated equivalent, including gross battery throughput, clipping and source-routing response. Daily yield and quarter averages alone cannot establish profitable headroom creation. Preserve high-resolution evaluation evidence and as-issued information; empirical replay has not yet established accuracy or runtime. This modelling requirement does not change privacy/upload permissions or deploy new data collection. Preserve as-issued forecasts separately from later observations. Forecast error is evaluated by lead time and operating season.

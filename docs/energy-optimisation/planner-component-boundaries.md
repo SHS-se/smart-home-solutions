@@ -406,7 +406,9 @@ quarter the setting that held throughout it: a pool device the Power setting it
 names, any other its own power or current control. A device that names a heat
 meter sends its metered heat. Both are read in Home Assistant and never written.
 The pool's members are one learning owner, keyed by every member's setting,
-because they change one another's efficiency. Every other variable-power device
+because they change one another's efficiency. A member whose setting the home no
+longer reports stops keying the points after a day of its quarters without one
+(see [a setting no longer reported](models-and-forecasts.md#a-power-setting-that-is-no-longer-reported-owner-16-december-2026)). Every other variable-power device
 is a `device` owner of its own, with the same daily cadence, lease, fence and
 revision as a room or the pool. Draw is learned from quarters inside a run in
 which every setting held; heat per kWh from whole sessions at one combination,
