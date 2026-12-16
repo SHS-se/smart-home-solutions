@@ -1,6 +1,6 @@
 // Independently generated synthetic equipment; no captured household inputs.
 import { assertAlmostEquals, assertEquals } from "@std/assert";
-import { HEAT_TAIL_QUARTERS, learnOperatingPoints, RECENT_WINDOW_DAYS, type DeviceQuarter } from "./operating-points.ts";
+import { HEAT_TAIL_QUARTERS, learnOperatingPoints, RECENT_WINDOW_DAYS, SETTING_GONE_QUARTERS, type DeviceQuarter } from "./operating-points.ts";
 
 const Q = 900_000;
 const T0 = Date.parse("2026-11-01T00:00:00Z");
@@ -70,6 +70,40 @@ Deno.test("an unknown setting is not the previous one", () => {
   assertEquals(learned.unattributed_sessions, 1);
   assertEquals(point(learned, 12, 100).steady_hours, 5.5 - 0.25);
   assertEquals(point(learned, 12, 100).cop, null);
+});
+
+/** The pump runs at 100 and reports it, then its setting is removed and it runs at 80. */
+function settingRemoved(quarters: number) {
+  const { rows, to } = world([{ at: 10, quarters: 24, output: 12, capacity: 100 }, { at: 80, quarters: 24, output: 12, capacity: 80 }], quarters);
+  const removedAt = T0 + 60 * Q;
+  return { to, rows: rows.map(row => row.device_key === PUMP && row.start_ms >= removedAt ? { ...row, power_setting: null } : row) };
+}
+
+Deno.test("a setting the home no longer reports stops keying the points, and the present draw is still learned", () => {
+  const { rows, to } = settingRemoved(400);
+  const learned = learn(rows, to);
+  assertEquals(learned.points.map(p => p.settings), [{ [HEATER]: 12, [PUMP]: 100 }, { [HEATER]: 12 }]);
+  const [before, after] = learned.points;
+  // Neither side's quarters reach the other.
+  assertEquals([before.electric_w, after.electric_w], [{ [HEATER]: 3000, [PUMP]: 760 }, { [HEATER]: 3000, [PUMP]: 410 }]);
+  assertEquals([after.recent_electric_w, after.recent_steady_hours], [{ [HEATER]: 3000, [PUMP]: 410 }, 5.5]);
+  assertAlmostEquals(after.cop!, 3.9, 1e-9);
+  assertEquals(learned.unattributed_sessions, 0);
+});
+
+Deno.test("a setting missing for less than a day is unknown, not removed, and late quarters do not count", () => {
+  const gone = 60 + SETTING_GONE_QUARTERS;
+  for (const [quarters, points] of [[gone - 1, 1], [gone, 2]]) {
+    const { rows, to } = settingRemoved(quarters);
+    assertEquals(learn(rows, to).points.length, points, `${quarters} quarters`);
+  }
+  // A day has passed, but one of the pump's quarters has not arrived.
+  const { rows, to } = settingRemoved(gone);
+  assertEquals(learn(rows.filter((_, index) => index !== at(rows, 120, PUMP)), to).points.length, 1);
+  // Reported again after two days: the gap stays unknown.
+  const back = settingRemoved(400);
+  back.rows[at(back.rows, 399, PUMP)].power_setting = 80;
+  assertEquals(learn(back.rows, back.to).points.length, 1);
 });
 
 Deno.test("the newest session waits for its quarters and heat, and a later capture includes it", () => {

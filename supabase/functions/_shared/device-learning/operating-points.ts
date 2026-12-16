@@ -21,6 +21,11 @@
  * change in how the equipment runs reaches a plan within days. It comes from
  * the same quarters as the mean; no other history is read for it.
  *
+ * A device keys the combination while it reports a setting. When a setting is
+ * removed from a device, later quarters are learned under the settings that
+ * remain, so the equipment's present draw is still measured. A shorter gap is an
+ * unknown setting, and its quarters are left out.
+ *
  * Every point is recomputed from the stored quarters on each refit; nothing
  * here is persisted as a measurement of its own. Late or missing quarters are
  * never read as idle: a quarter next to one is not steady, and a session next
@@ -39,6 +44,10 @@ export const HEAT_TAIL_QUARTERS = 8;
 /** The recent figure covers the steady quarters of this many days before the window's end. */
 export const RECENT_WINDOW_DAYS = 14;
 
+/** A setting is gone, not briefly unknown, once this many of the device's own
+ * quarters (a day) have arrived since the last one that had it. */
+export const SETTING_GONE_QUARTERS = 96;
+
 export interface DeviceQuarter {
   start_ms: number;
   device_key: string;
@@ -48,7 +57,7 @@ export interface DeviceQuarter {
 }
 
 export interface OperatingPoint {
-  /** The power setting each device with one held, by device key. */
+  /** The power setting each device that reported one held, by device key. */
   settings: Record<string, number>;
   /** Running quarters in which every setting was known, h. */
   running_hours: number;
@@ -116,7 +125,7 @@ export function learnOperatingPoints(
   const primary = new Set(primaryKeys), members = [...new Set([...primaryKeys, ...auxiliaryKeys])];
   const memberSet = new Set(members);
   const byStart = new Map<number, Map<string, DeviceQuarter>>();
-  const settingKeys = new Set<string>(), metered = new Set<string>();
+  const lastSetting = new Map<string, number>(), metered = new Set<string>();
   let last = -Infinity;
   for (const row of quarters) {
     if (!memberSet.has(row.device_key) || row.start_ms < from || row.start_ms + SLOT_MS > toMs ||
@@ -125,12 +134,20 @@ export function learnOperatingPoints(
     quarter.set(row.device_key, row);
     byStart.set(row.start_ms, quarter);
     if (primary.has(row.device_key)) last = Math.max(last, row.start_ms);
-    // The devices that report a setting at all; every one keys the combination.
-    if (Number.isFinite(row.power_setting)) settingKeys.add(row.device_key);
+    if (Number.isFinite(row.power_setting)) {
+      lastSetting.set(row.device_key, Math.max(lastSetting.get(row.device_key) ?? -Infinity, row.start_ms));
+    }
     if (primary.has(row.device_key) && Number.isFinite(row.heat_kwh)) metered.add(row.device_key);
   }
   if (last === -Infinity) return result;
-  const keyed = members.filter(key => settingKeys.has(key));
+  // The last quarter each device with a setting keys the combination in: every
+  // quarter while it still reports one, the last that had it once it is gone.
+  const since = new Map<string, number>();
+  for (const [at, quarter] of byStart) for (const [key, heldLast] of lastSetting) {
+    if (at > heldLast && quarter.has(key)) since.set(key, (since.get(key) ?? 0) + 1);
+  }
+  const keyedUntil = members.filter(key => lastSetting.has(key)).map(key =>
+    [key, (since.get(key) ?? 0) >= SETTING_GONE_QUARTERS ? lastSetting.get(key)! : Infinity] as const);
   const meteredHeat = primaryKeys.every(key => metered.has(key));
 
   /** Primary electricity in a quarter, or null when any primary device's quarter is missing. */
@@ -149,7 +166,8 @@ export function learnOperatingPoints(
   /** The combination held through a quarter, or null when any setting is unknown there. */
   const combination = (at: number): Record<string, number> | null => {
     const settings: Record<string, number> = {};
-    for (const key of keyed) {
+    for (const [key, until] of keyedUntil) {
+      if (at > until) continue;
       const held = byStart.get(at)?.get(key)?.power_setting;
       if (!Number.isFinite(held)) return null;
       settings[key] = held!;
