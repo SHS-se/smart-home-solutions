@@ -37,6 +37,9 @@ supabase/config.toml.bak
 # Rust intermediates; the verified deployable Wasm artifact is tracked.
 planner-core/target/
 
+# Database backups hold customer details and stay outside this public repository.
+/backups/
+
 # Private household captures stay outside this public repository.
 **/plan-replay-*.json
 /private-data/
