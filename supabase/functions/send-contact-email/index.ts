@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient, SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { findContactByEmail } from "../_shared/contact-matching.ts";
 import { consumeRateLimit } from "../_shared/rate-limit.ts";
 import { getRequestAppOrigin } from "../_shared/app-origin.ts";
 
@@ -460,11 +461,11 @@ const handler = async (req: Request): Promise<Response> => {
       let isCustomer = false;
       let customerId: string | null = null;
 
-      const { data: existingContact } = await supabase
-        .from('contacts')
-        .select('id, converted_to_customer_id')
-        .ilike('email', emailNormalized)
-        .maybeSingle();
+      const existingContact = await findContactByEmail(supabase, emailNormalized).catch(error => {
+        // The submission is still logged and reported without the match.
+        console.error("Duplicate contact lookup failed:", error);
+        return null;
+      });
 
       if (existingContact) {
         matchedEntityId = existingContact.id;

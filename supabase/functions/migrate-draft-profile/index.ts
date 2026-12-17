@@ -1,5 +1,6 @@
 import { serve } from "https://deno.land/std@0.190.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
+import { claimUnlinkedCustomer, findContactByEmail } from "../_shared/contact-matching.ts";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -68,22 +69,18 @@ serve(async (req: Request) => {
       customerId = existingCustomer.id;
     } else {
       // Try to find customer by contact email match (auto-link)
-      const { data: contactMatch } = await supabase
-        .from("contacts")
-        .select("id, converted_to_customer_id")
-        .ilike("email", email)
-        .maybeSingle();
+      const contactMatch = await findContactByEmail(supabase, email);
 
       if (contactMatch?.converted_to_customer_id) {
-        // Link existing customer to this user
-        const { error: linkError } = await supabase
-          .from("customers")
-          .update({ user_id: user.id })
-          .eq("id", contactMatch.converted_to_customer_id);
-
-        if (!linkError) {
-          customerId = contactMatch.converted_to_customer_id;
+        // Link the existing customer to this user, unless it has another login
+        if (!await claimUnlinkedCustomer(supabase, contactMatch.converted_to_customer_id, user.id)) {
+          console.error("Customer already has a login:", contactMatch.converted_to_customer_id);
+          return new Response(JSON.stringify({ error: "Customer already linked to another login" }), {
+            status: 409,
+            headers: { "Content-Type": "application/json", ...corsHeaders },
+          });
         }
+        customerId = contactMatch.converted_to_customer_id;
       }
 
       // If still no customer, create one with the contact
