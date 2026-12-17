@@ -36,3 +36,22 @@ Deno.test("a switched-off room learner fences running fits and never queues anot
     assertEquals(await f.value<number>("(SELECT count(*)::integer FROM private.energy_learning_jobs WHERE owner_kind='pool' AND pending)"), 1);
   } finally { await f.db.close(); }
 });
+
+Deno.test("only the switched-off room learner loses its idle recovery poll", async () => {
+  const f = await fixture();
+  try {
+    const retire = await Deno.readTextFile("supabase/migrations/20261217040000_retire_room_learning_recovery_poll.sql");
+    await f.db.exec(`RESET ROLE;
+      CREATE TABLE cron.job(jobid bigint PRIMARY KEY, jobname text);
+      INSERT INTO cron.job VALUES (1,'recover-energy-learning-dispatch'), (2,'advance-energy-learning-jobs');
+      CREATE FUNCTION cron.unschedule(bigint) RETURNS boolean LANGUAGE sql AS $$
+        DELETE FROM cron.job WHERE jobid=$1 RETURNING true
+      $$;`);
+    const jobs = async () => (await f.db.query("SELECT jobname FROM cron.job ORDER BY jobid")).rows;
+    await f.db.exec(retire);
+    assertEquals((await jobs()).length, 2);
+    await f.db.exec(await Deno.readTextFile(MIGRATION));
+    await f.db.exec(retire);
+    assertEquals(await jobs(), [{ jobname: "advance-energy-learning-jobs" }]);
+  } finally { await f.db.close(); }
+});
