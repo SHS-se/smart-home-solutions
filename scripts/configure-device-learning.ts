@@ -1,4 +1,5 @@
 import { roomLearningWorkerCapabilities } from "../supabase/functions/_shared/room-learning-worker-capabilities.ts";
+import { secretApiKey } from "./supabase-keys.ts";
 
 /** A rerun follows its original run; it can never supersede a later run. */
 export function learningDeploymentId(run: string, attempt: string): string {
@@ -65,9 +66,8 @@ if (import.meta.main) {
     args: ["projects", "api-keys", "--project-ref", project, "--reveal", "--output", "json"], stdout: "piped", stderr: "null",
   }).output();
   if (!result.success) throw new Error("Could not read deployment credentials");
-  const keys = JSON.parse(new TextDecoder().decode(result.stdout));
-  const key = keys.find((row: { name: string }) => row.name === "service_role")?.api_key;
-  if (typeof key !== "string" || !key) throw new Error("Service credential unavailable");
+  const key = secretApiKey(JSON.parse(new TextDecoder().decode(result.stdout)));
+  if (!key) throw new Error("Service credential unavailable");
   const url = `https://${project}.supabase.co`;
   await deployLearningRelease(deployment, url, deploymentPost(url, key), async (functions) => {
     const status = await new Deno.Command("supabase", {

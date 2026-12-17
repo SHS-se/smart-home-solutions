@@ -136,21 +136,21 @@ if [ -f "$ENCRYPTED_AUTH" ] || [ -f "$ENCRYPTED_SECRETS" ]; then
   fi
 fi
 
-# --- Get service role key (needed for storage upload) ---
+# --- Get secret key (needed for storage upload) ---
 echo ""
-echo "▶ Fetching service role key..."
-SERVICE_ROLE_KEY=$(supabase projects api-keys --project-ref "$PROJECT_REF" --output json 2>/dev/null \
-  | python3 -c "import sys,json; keys=json.load(sys.stdin); print(next(k['api_key'] for k in keys if k['name']=='service_role'))" 2>/dev/null || true)
+echo "▶ Fetching secret key..."
+SERVICE_ROLE_KEY=$(supabase projects api-keys --project-ref "$PROJECT_REF" --reveal --output json 2>/dev/null \
+  | python3 -c "import sys,json; keys=json.load(sys.stdin); print(next(k['api_key'] for k in keys if (k.get('api_key') or '').startswith('sb_secret_')))" 2>/dev/null || true)
 
 if [ -z "$SERVICE_ROLE_KEY" ]; then
   echo ""
-  echo "  Could not fetch service role key automatically."
-  echo "  Find it in: Supabase Dashboard → $PROJECT_REF → Project Settings → API"
-  printf "  Paste service role key: "
+  echo "  Could not fetch secret key automatically."
+  echo "  Find it in: Supabase Dashboard → $PROJECT_REF → Project Settings → API Keys"
+  printf "  Paste secret key (sb_secret_...): "
   read -rs SERVICE_ROLE_KEY
   echo ""
 fi
-echo "  ✓ Service role key obtained"
+echo "  ✓ Secret key obtained"
 
 # --- Phase 2: Reset database ---
 echo ""

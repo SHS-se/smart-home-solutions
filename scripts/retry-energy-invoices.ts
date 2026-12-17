@@ -3,6 +3,7 @@ import { createClient } from '@supabase/supabase-js';
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs';
 import { extractEmbeddedPdfText } from '../src/lib/pdf-embedded-text.ts';
 import { retryRetainedEnergyInvoices, type InvoiceRetryStore } from '../src/lib/energy-invoice-retry.ts';
+import { secretApiKey } from './supabase-keys.ts';
 
 const ref = process.env.SUPABASE_PROJECT_REF;
 if (!['vxqpgbzseckgceopitpm', 'oosxndduqzhvrorgogaw'].includes(ref ?? '')) {
@@ -10,10 +11,9 @@ if (!['vxqpgbzseckgceopitpm', 'oosxndduqzhvrorgogaw'].includes(ref ?? '')) {
 }
 let key: string | undefined;
 try {
-  const keys: Array<{ name: string; api_key: string }> = JSON.parse(execFileSync('supabase', [
+  key = secretApiKey(JSON.parse(execFileSync('supabase', [
     'projects', 'api-keys', '--project-ref', ref!, '--reveal', '--output', 'json',
-  ], { stdio: ['ignore', 'pipe', 'ignore'] }).toString());
-  key = keys.find(row => row.name === 'service_role')?.api_key;
+  ], { stdio: ['ignore', 'pipe', 'ignore'] }).toString()));
 } catch {
   // Do not expose command buffers containing credentials in a thrown error.
   throw new Error('Could not read deployment invoice retry credentials');

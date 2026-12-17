@@ -79,10 +79,11 @@ jobs:
           supabase link --project-ref "$SUPABASE_PROJECT_REF"
           supabase db query --file bench/schema.sql --yes --remote="$SUPABASE_PROJECT_REF"
 
-      - name: Fetch the service-role key
+      - name: Fetch the secret key
         run: |
-          key=$(supabase projects api-keys --project-ref "$SUPABASE_PROJECT_REF" -o json \
-            | jq -r '.[] | select(.name == "service_role") | .api_key')
+          set -euo pipefail
+          key=$(supabase projects api-keys --project-ref "$SUPABASE_PROJECT_REF" --reveal -o json \
+            | jq -er '[.[] | select((.api_key // "") | test("^sb_secret_[A-Za-z0-9_-]+$"))] | (map(select(.name == "default")) + .)[0].api_key')
           echo "::add-mask::$key"
           echo "BENCH_SERVICE_ROLE_KEY=$key" >> "$GITHUB_ENV"
 

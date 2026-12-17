@@ -11,12 +11,12 @@ case "$DB" in
   test)
     VITE_SUPABASE_PROJECT_ID="vxqpgbzseckgceopitpm"
     VITE_SUPABASE_URL="https://vxqpgbzseckgceopitpm.supabase.co"
-    VITE_SUPABASE_PUBLISHABLE_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InZ4cXBnYnpzZWNrZ2Nlb3BpdHBtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzIxNDE1NTgsImV4cCI6MjA4NzcxNzU1OH0.A56LvY0EnMHP3CulrnQH1MjfSfuejgC7xnrFZvKiOfc"
+    VITE_SUPABASE_PUBLISHABLE_KEY="sb_publishable_RovSQhm1fG4XvpaqO0Dwgw_GMoiwhzU"
     ;;
   live)
     VITE_SUPABASE_PROJECT_ID="oosxndduqzhvrorgogaw"
     VITE_SUPABASE_URL="https://oosxndduqzhvrorgogaw.supabase.co"
-    VITE_SUPABASE_PUBLISHABLE_KEY="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im9vc3huZGR1cXpodnJvcmdvZ2F3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzQ0NTEwMTQsImV4cCI6MjA5MDAyNzAxNH0.h9GcaZwI0JrwOKH2JKUS1jo-DiarYpV9yfe8JQdZl4g"
+    VITE_SUPABASE_PUBLISHABLE_KEY="sb_publishable_CNPBKment0_M1eLrcAf28Q_-1ZibGVe"
     ;;
   *)
     echo "Unknown db: $DB (use 'test' or 'live')"

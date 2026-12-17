@@ -320,12 +320,12 @@ if [ -n "$EXISTING_PID" ]; then
   exit 1
 fi
 
-echo "→ Fetching anon key for $ENV ($PROJECT_REF)..."
-ANON_KEY=$(supabase projects api-keys --project-ref "$PROJECT_REF" --output json 2>/dev/null \
-  | python3 -c "import sys,json; keys=json.load(sys.stdin); print(next(k['api_key'] for k in keys if k['name']=='anon'))")
+echo "→ Fetching publishable key for $ENV ($PROJECT_REF)..."
+PUBLISHABLE_KEY=$(supabase projects api-keys --project-ref "$PROJECT_REF" --output json 2>/dev/null \
+  | python3 -c "import sys,json; keys=json.load(sys.stdin); print(next(k['api_key'] for k in keys if (k.get('api_key') or '').startswith('sb_publishable_')))")
 
-if [ -z "$ANON_KEY" ]; then
-  echo "✗ Could not fetch anon key. Make sure you're logged in: supabase login"
+if [ -z "$PUBLISHABLE_KEY" ]; then
+  echo "✗ Could not fetch publishable key. Make sure you're logged in: supabase login"
   exit 1
 fi
 
@@ -343,7 +343,7 @@ cat > "$PROJECT_DIR/.env.development.local" <<EOF
 VITE_APP_ENV=${APP_ENV_VALUE}
 VITE_SUPABASE_PROJECT_ID=${PROJECT_REF}
 VITE_SUPABASE_URL=${SUPABASE_URL}
-VITE_SUPABASE_PUBLISHABLE_KEY=${ANON_KEY}
+VITE_SUPABASE_PUBLISHABLE_KEY=${PUBLISHABLE_KEY}
 VITE_STRIPE_PUBLISHABLE_KEY=${STRIPE_PK}
 EOF
 

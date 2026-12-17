@@ -16,7 +16,7 @@ name: CI & Deploy
 #   SUPABASE_ACCESS_TOKEN      - account access token (supabase.com/dashboard/account/tokens)
 #   SUPABASE_DB_PASSWORD_PROD  - database password for the prod project (oosxndduqzhvrorgogaw)
 #   SUPABASE_DB_PASSWORD_TEST  - database password for the test project (vxqpgbzseckgceopitpm)
-# VITE_SUPABASE_* anon keys are baked in at build time (public), so no anon secrets here.
+# VITE_SUPABASE_* publishable keys are baked in at build time (public), so none are secrets here.
 # Edge functions are deployed by the `functions` job below (Supabase Management API via
 # SUPABASE_ACCESS_TOKEN — no DB password or Docker needed).
 #
@@ -550,7 +550,8 @@ jobs:
           DEPLOYED_BRANCH: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          BENCH_SERVICE_ROLE_KEY=$(supabase projects api-keys --project-ref "$BENCH_PROJECT_REF" -o json |
-            jq -er '.[] | select(.name == "service_role") | .api_key')
+          BENCH_SERVICE_ROLE_KEY=$(supabase projects api-keys --project-ref "$BENCH_PROJECT_REF" --reveal -o json |
+            jq -er '[.[] | select((.api_key // "") | test("^sb_secret_[A-Za-z0-9_-]+$"))] | (map(select(.name == "default")) + .)[0].api_key')
+          echo "::add-mask::$BENCH_SERVICE_ROLE_KEY"
           export BENCH_SERVICE_ROLE_KEY
           deno run -A --no-check --sloppy-imports bench/edge-release.ts refresh "$DEPLOYED_SHA" "$DEPLOYED_BRANCH"
