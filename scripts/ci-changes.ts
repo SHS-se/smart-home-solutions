@@ -36,7 +36,7 @@ const isTest = (f: string) => /\.test\.tsx?$/.test(f);
 const FRONTEND_FILES = [
   "index.html", "package.json", "package-lock.json", "vite.config.ts", "tailwind.config.ts",
   "postcss.config.js", "tsconfig.json", "tsconfig.app.json", "tsconfig.node.json", "components.json",
-  "wrangler.toml", ".env", ".env.test", "playwright.config.ts", "playwright.local.config.ts",
+  "wrangler.toml", ".env", ".env.test",
   "scripts/verify-pages-deployment.mjs",
 ];
 
@@ -59,7 +59,7 @@ export function classify(root: string, changed: readonly string[] | "all"): Chan
   // Vite also bundles this worker through new URL(), outside ordinary imports.
   const frontendGraph = reach(tree, ["src/main.tsx", "vite.config.ts", "src/lib/home-baseline/worker.ts"]);
   const frontend = touches(frontendGraph)
-    || any(f => FRONTEND_FILES.includes(f) || f.startsWith("public/") || f.startsWith("e2e/")
+    || any(f => FRONTEND_FILES.includes(f) || f.startsWith("public/")
       || (f.startsWith("src/") && !isTest(f) && !isDoc(f)));
 
   const allFunctions = any(f => f === "supabase/config.toml" || f === "supabase/functions/deno.json");
@@ -112,13 +112,36 @@ function git(args: string[]): { ok: boolean; out: string } {
   return { ok: result.success, out: new TextDecoder().decode(result.stdout).trim() };
 }
 
+// Only known presentation, browser-test and SQL paths are independent of the
+// native build and cold-worker checks. New paths and unknown bases run them.
+export function rustUnchanged(root: string, changed: readonly string[] | "all"): boolean {
+  if (changed === "all" || !changed.length || !changed.every(file =>
+    /^(src\/(pages|components)\/|public\/|e2e\/|supabase\/migrations\/.*\.sql$)/.test(file)
+  )) return false;
+  const inputs = reach(diskTree(root), [
+    "scripts/check-planner-handler-cpu.ts", "scripts/check-planner-native-parity.ts",
+    "scripts/check-planner-build-reproducibility.ts", "bench/wasm-planner.ts",
+    "supabase/functions/_shared/rules-planner.ts",
+  ]);
+  return changed.every(file => !inputs.has(file));
+}
+
 /** Pipeline edits rerun validation without redeploying unchanged services. */
-export function classifyPipeline(root: string, changed: readonly string[] | "all", workflowFiles: readonly string[]): Changes {
+export function classifyPipeline(root: string, changed: readonly string[] | "all", workflowFiles: readonly string[]) {
   const changes = classify(root, changed);
+  // Use real deployment inputs before expanding the validation matrix. A CI
+  // or test-only commit must not retry invoices or enqueue a hosted bench.
+  const postDeploy = changes.frontend || changes.migrations || changes.functions.length > 0 ||
+    changes.planner || changes.bench || changed === "all" ||
+    changed.some(file => file === "scripts/retry-energy-invoices.ts" || file === "scripts/supabase-keys.ts");
+  const deployment = { ...changes, deployFrontend: changes.frontend, postDeploy };
   if (changed !== "all" && changed.some(file => workflowFiles.includes(file))) {
-    return { ...changes, code: true, frontend: true, planner: true, bench: true };
+    return { ...deployment, code: true, frontend: true, planner: true, bench: true };
   }
-  return changes;
+  if (changed !== "all" && changed.some(file =>
+    file.startsWith("e2e/") || file === "playwright.config.ts" || file === "playwright.local.config.ts"
+  )) return { ...deployment, code: true, frontend: true };
+  return deployment;
 }
 
 /** Files changed from `base` to HEAD, or "all" when there is no usable base. */
@@ -140,6 +163,7 @@ if (import.meta.main) {
   const changed = changedSince(arg("base"));
   const c = classifyPipeline(Deno.cwd(), changed, [
     "scripts/ci-changes.ts",
+    "scripts/ci-promotion.sh",
     "scripts/e2e-shard.mjs",
     ".github/actions/node-deps/action.yml",
     ...(workflow ? [`.github/workflows/${workflow}`] : []),
@@ -147,6 +171,9 @@ if (import.meta.main) {
   const lines = [
     `code=${c.code}`,
     `frontend=${c.frontend}`,
+    `deploy_frontend=${c.deployFrontend}`,
+    `post_deploy=${c.postDeploy}`,
+    `rust_unchanged=${rustUnchanged(Deno.cwd(), changed)}`,
     `migrations=${c.migrations}`,
     `functions=${c.functions.join(" ")}`,
     `planner=${c.planner}`,

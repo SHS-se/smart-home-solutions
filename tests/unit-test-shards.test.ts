@@ -11,10 +11,13 @@ Deno.test("CI shards run every repository test file exactly once, including new 
   assertEquals(shardFiles([...files].reverse(), 4), shards);
   // The three slowest modules must not serialize behind one another.
   const slowest = [
-    "supabase/functions/_shared/rules-planner.test.ts",
-    "tests/bench-adapter.test.ts",
-    "supabase/functions/_shared/rules-hot-water.test.ts",
+    "supabase/functions/_shared/device-learning/room/connected-network.test.ts",
+    "supabase/functions/_shared/device-learning/room/native-mean-observations.test.ts",
+    "supabase/functions/_shared/device-learning/room/response-learning.test.ts",
   ];
+  const ci = shardFiles(files, 2);
+  assertEquals(ci.flat().sort(), files);
+  assertEquals(ci.filter(shard => shard.includes(slowest[0]) || shard.includes(slowest[1])).length, 2);
   assertEquals(shards.filter(shard => slowest.some(file => shard.includes(file))).length, 3);
 });
 

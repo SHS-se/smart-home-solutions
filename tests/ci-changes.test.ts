@@ -1,5 +1,5 @@
 import { assert, assertEquals } from "@std/assert";
-import { classify, classifyPipeline, functionNames } from "../scripts/ci-changes.ts";
+import { classify, classifyPipeline, functionNames, rustUnchanged } from "../scripts/ci-changes.ts";
 
 const root = new URL("..", import.meta.url).pathname;
 
@@ -7,10 +7,32 @@ Deno.test("pipeline edits rerun all checks but deploy only changed service sourc
   const pipeline = ".github/workflows/ci-deploy.yml";
   const c = classifyPipeline(root, [pipeline, "supabase/functions/integration-tariff/index.ts"], [pipeline]);
   assert(c.code && c.frontend && c.planner && c.bench);
+  assert(!c.deployFrontend);
+  assert(c.postDeploy);
+  assert(!classifyPipeline(root, [pipeline, "tests/ci-changes.test.ts"], [pipeline]).postDeploy);
+  assert(classifyPipeline(root, ["bench/planner-engine.json"], [pipeline]).postDeploy);
+  assert(classifyPipeline(root, ["scripts/retry-energy-invoices.ts"], [pipeline]).postDeploy);
+  const browserOnly = classifyPipeline(root, ["e2e/navigation-shell.spec.ts"], [pipeline]);
+  assert(browserOnly.frontend && !browserOnly.deployFrontend && !browserOnly.postDeploy);
+  assert(classifyPipeline(root, [pipeline, "src/main.tsx"], [pipeline]).deployFrontend);
+  assert(classifyPipeline(root, "all", [pipeline]).deployFrontend);
   assertEquals(c.functions, ["integration-tariff"]);
   assert(!c.migrations);
   assertEquals(classifyPipeline(root, [pipeline], [pipeline]).functions, []);
   assertEquals(classifyPipeline(root, "all", [pipeline]).functions, functionNames(root));
+});
+
+Deno.test("only known changes outside Rust, Wasm and cold-worker inputs can skip planner validation", () => {
+  const ui = ["src/pages/portal/PlannerBench.tsx", "src/components/Tile.tsx", "public/icon.svg",
+    "e2e/navigation-shell.spec.ts", "supabase/migrations/20261217000000_example.sql"];
+  assert(rustUnchanged(root, ui));
+  assert(!rustUnchanged(root, "all"));
+  assert(!rustUnchanged(root, []));
+  for (const file of ["scripts/ci-changes.ts", ".github/workflows/ci-deploy.yml", "package-lock.json",
+    "src/lib/planner-bench/household.ts", "supabase/functions/_shared/energy-planning-worker.ts",
+    "planner-core/recipe.json", "tests/planner-handler-cpu.fixture.ts", "new-directory/file.ts"]) {
+    assert(!rustUnchanged(root, [...ui, file]), file);
+  }
 });
 
 Deno.test("a solve implementation change deploys worker and probe without loading search into ingest", () => {

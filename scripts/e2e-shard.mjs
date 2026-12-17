@@ -8,29 +8,29 @@
 import { execFileSync } from 'node:child_process';
 import { pathToFileURL } from 'node:url';
 
-// Seconds per test from CI run 43072337192. These are scheduling weights,
+// Seconds per test from CI run 49978509040. These are scheduling weights,
 // never a filter on which tests run; unlisted tests count as DEFAULT_COST.
 const COSTS = {
-  'ROI reloads durable monthly totals without fetching history or generating charts': 102,
-  'equipment comparison keeps the in-progress month when newer readings arrive after the reference was saved': 90,
-  'reloaded equipment trials never save reference months and retain sizes through calculation failure and reload': 84,
-  'ROI May–August sensor gaps generate, and month graphs use the same ledgers as ROI': 72,
-  'the estimate holds one pool temperature in both columns, and changing it recalculates': 57,
-  'equipment trials rerun solar, inverter and battery physics without replacing the saved home report': 38,
-  'ROI only mounts shared charts on request, auto-navigates 72-hour frames and caches them': 34,
-  'a full ROI month completes with bounded native projection memory': 32,
-  'the model check prices metered use like an itemised invoice, both without the demand charge': 32,
-  'equipment sizing reads published nameplates and supports zero solar and battery': 29,
-  'ROI retains saved months when new prices are unavailable and keeps graph navigation usable': 23,
-  'customer ROI uses optimizer replay and original bills, with subscription only in ROI': 22,
-  'the track record counts only full months SHS controlled, against the estimate for those months': 22,
-  'delayed meter energy is disclosed as an estimated interval average in the actual chart': 19,
-  'ROI recovers an empty month from hourly history and uses the same costs in its graph': 15,
-  'planning toggles preserve methods across Monitoring and reload without rewriting existing choices': 12,
+  'ROI reloads durable monthly totals without fetching history or generating charts': 72,
+  'ROI May–August sensor gaps generate, and month graphs use the same ledgers as ROI': 60,
+  'equipment comparison keeps the in-progress month when newer readings arrive after the reference was saved': 42,
+  'reloaded equipment trials never save reference months and retain sizes through calculation failure and reload': 38,
+  'the estimate holds one pool temperature in both columns, and changing it recalculates': 28,
+  'equipment trials rerun solar, inverter and battery physics without replacing the saved home report': 25,
+  'ROI only mounts shared charts on request, auto-navigates 72-hour frames and caches them': 21,
+  'a full ROI month completes with bounded native projection memory': 20,
+  'equipment sizing reads published nameplates and supports zero solar and battery': 18,
+  'customer ROI uses optimizer replay and original bills, with subscription only in ROI': 17,
+  'the model check prices metered use like an itemised invoice, both without the demand charge': 17,
+  'ROI retains saved months when new prices are unavailable and keeps graph navigation usable': 15,
+  'the track record counts only full months SHS controlled, against the estimate for those months': 15,
+  'delayed meter energy is disclosed as an estimated interval average in the actual chart': 11,
   'shows a rescore queued, then running on the plan it is at, then done': 10,
-  'compares the test planner with the current one': 9,
+  'planning toggles preserve methods across Monitoring and reload without rewriting existing choices': 8,
+  'ROI recovers an empty month from hourly history and uses the same costs in its graph': 7,
+  'the busy button names each stage of the replan in one word': 6,
 };
-const DEFAULT_COST = 3;
+const DEFAULT_COST = 2;
 
 /** Every test in the local suite as `[project] › file › describe… › title`. */
 export function listTests() {

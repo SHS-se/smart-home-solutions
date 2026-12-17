@@ -7,22 +7,40 @@ const TEST_OPTIONS = [
   "--allow-read", "--allow-write", "--allow-run", "--allow-env",
 ];
 
-// Seconds per file from the 2026-10-14 CI log. Keep the expensive planner
+// Seconds per file from the CI run 49978509040. Keep the expensive planner
 // modules apart; distribute every other (including newly added) test as well.
 // A shard takes as long as its slowest file, so split a file before it
 // approaches the others' combined share. These are scheduling weights, never
 // a filter on which tests run.
 const COSTS: Record<string, number> = {
-  "supabase/functions/_shared/rules-planner.test.ts": 149,
-  "tests/bench-adapter.test.ts": 75,
-  "supabase/functions/_shared/rules-hot-water.test.ts": 73,
-  "supabase/functions/_shared/energy-optimisation-ev.test.ts": 58,
-  "tests/bench-rule-engine.test.ts": 46,
-  "tests/energy-planning-jobs.test.ts": 27,
-  "src/lib/home-baseline/model.test.ts": 25,
+  "supabase/functions/_shared/device-learning/room/connected-network.test.ts": 161,
+  "supabase/functions/_shared/device-learning/room/native-mean-observations.test.ts": 133,
+  "supabase/functions/_shared/device-learning/room/response-learning.test.ts": 88,
+  "supabase/functions/_shared/device-learning/room/connected-response.test.ts": 87,
+  "tests/bench-rule-engine.test.ts": 74,
+  "supabase/functions/_shared/device-learning/room/external-heat-fit.test.ts": 67,
+  "tests/energy-planning-jobs.test.ts": 62,
+  "supabase/functions/_shared/device-learning/room/seasonal-response.test.ts": 51,
+  "tests/bench-continuation.test.ts": 28,
+  "supabase/functions/_shared/connected-room-planning-capture.test.ts": 26,
+  "tests/room-fit-progress-sql.test.ts": 23,
+  "src/lib/home-baseline/model.test.ts": 20,
   "src/lib/home-baseline/pool-carry.test.ts": 18,
-  "tests/bench-evaluation-storage.test.ts": 11,
-  "src/lib/planner-bench/opportunities.test.ts": 10,
+  "tests/forecast-accuracy-evidence.test.ts": 17,
+  "tests/room-chronological-evidence-sql.test.ts": 16,
+  "tests/device-learning-lifecycle.test.ts": 15,
+  "supabase/functions/_shared/device-learning-probe.test.ts": 13,
+  "supabase/functions/_shared/rules-search-continuation.test.ts": 10,
+  "tests/device-colour-migration.test.ts": 10,
+  "supabase/functions/_shared/device-learning/room/connected-process.test.ts": 10,
+  "supabase/functions/_shared/device-model-learning/room-response-run.test.ts": 9,
+  "src/lib/home-baseline/scheduler-replay.test.ts": 9,
+  "tests/measured-room-response-sql.test.ts": 9,
+  "supabase/functions/_shared/rules-planning-client.test.ts": 8,
+  "tests/bench-commit-identity.test.ts": 8,
+  "tests/room-fit-replica-ownership.test.ts": 8,
+  "tests/bench-evaluation-storage.test.ts": 8,
+  "tests/learning-dispatch-sql.test.ts": 8,
 };
 
 export function testFiles(root: string): string[] {

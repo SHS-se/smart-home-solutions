@@ -52,6 +52,11 @@ jobs:
       contract_base: ${{ steps.base.outputs.contract_base }}
       code: ${{ steps.detect.outputs.code }}
       frontend: ${{ steps.detect.outputs.frontend }}
+      deploy_frontend: ${{ steps.detect.outputs.deploy_frontend }}
+      post_deploy: ${{ steps.detect.outputs.post_deploy }}
+      rust_unchanged: ${{ steps.detect.outputs.rust_unchanged }}
+      unit_run: ${{ steps.promotion.outputs.unit_run }}
+      rust_run: ${{ steps.promotion.outputs.rust_run }}
       migrations: ${{ steps.detect.outputs.migrations }}
       functions: ${{ steps.detect.outputs.functions }}
     steps:
@@ -92,6 +97,13 @@ jobs:
       - name: Classify changed files
         id: detect
         run: deno run -A --no-check scripts/ci-changes.ts --base "${{ steps.base.outputs.sha }}" --workflow ci-deploy.yml
+
+      - name: Verify branch-independent checks for this exact commit on dev
+        id: promotion
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.detect.outputs.code == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/ci-promotion.sh
 
   quality:
     name: Lint, typecheck & planner qualification
@@ -152,7 +164,7 @@ jobs:
   unit:
     name: Unit tests (${{ matrix.shard }}/2)
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && !needs.changes.outputs.unit_run
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -175,7 +187,7 @@ jobs:
   planner-rust:
     name: Rust planner & Wasm parity
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && !needs.changes.outputs.rust_run && !(github.event_name == 'push' && needs.changes.outputs.rust_unchanged == 'true')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -284,13 +296,28 @@ jobs:
         env:
           QUALITY_RESULT: ${{ needs.quality.result }}
           UNIT_RESULT: ${{ needs.unit.result }}
+          UNIT_RUN: ${{ needs.changes.outputs.unit_run }}
           PLANNER_RUST_RESULT: ${{ needs.planner-rust.result }}
+          RUST_RUN: ${{ needs.changes.outputs.rust_run }}
+          RUST_UNCHANGED: ${{ needs.changes.outputs.rust_unchanged }}
           FRONTEND_RESULT: ${{ needs.frontend.result }}
           FRONTEND_CHANGED: ${{ needs.changes.outputs.frontend }}
         run: |
           test "$QUALITY_RESULT" = success
-          test "$UNIT_RESULT" = success
-          test "$PLANNER_RUST_RESULT" = success
+          require_result() {
+            if [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == refs/heads/main && "$2" =~ ^[1-9][0-9]*$ ]]; then
+              test "$1" = skipped
+              echo "Verified on dev in run $2"
+            else
+              test "$1" = success
+            fi
+          }
+          require_result "$UNIT_RESULT" "$UNIT_RUN"
+          if [[ "$GITHUB_EVENT_NAME" == push && "$RUST_UNCHANGED" == true ]]; then
+            test "$PLANNER_RUST_RESULT" = skipped
+          else
+            require_result "$PLANNER_RUST_RESULT" "$RUST_RUN"
+          fi
           if [ "$FRONTEND_CHANGED" = true ]; then
             test "$FRONTEND_RESULT" = success
           else
@@ -437,7 +464,7 @@ jobs:
   deploy:
     name: Deploy to Cloudflare Pages
     needs: [changes, functions]
-    if: ${{ !cancelled() && !failure() && needs.changes.outputs.deploy == 'true' && needs.changes.outputs.frontend == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.deploy == 'true' && needs.changes.outputs.deploy_frontend == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -524,7 +551,7 @@ jobs:
   retry-energy-invoices:
     name: Retry retained energy invoices
     needs: [changes, migrate, functions, deploy]
-    if: ${{ !cancelled() && !failure() && needs.changes.outputs.deploy == 'true' }}
+    if: ${{ !cancelled() && !failure() && needs.changes.outputs.deploy == 'true' && needs.changes.outputs.post_deploy == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: ${{ github.ref_name == 'main' && 'production' || 'preview' }}
