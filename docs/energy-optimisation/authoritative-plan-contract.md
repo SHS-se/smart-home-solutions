@@ -120,11 +120,47 @@ otherwise the existing executable schedule resumes under current authority.
 
 ### Preserve the next hour for unaffected loads
 
-The normal hold MUST preserve the HA-accepted commands on
-`[capture, capture + 60 minutes)`. At a quarter boundary this is four quarters;
+Apart from the switches described below, the normal hold MUST preserve the
+HA-accepted commands on `[capture, capture + 60 minutes)`. At a quarter boundary this is four quarters;
 with a partial current quarter, preserve its remainder and every future command
 slot intersecting that hour. The hold is a command commitment, not a cooldown
 between planning requests. Keep its absolute capture anchor through job retries.
+
+#### A held switch may be put off or dropped
+
+Owner decision, 20 December 2026. The hold keeps a large load from flapping
+because a new plan arrived. Holding every quarter's command exactly could do the
+opposite: a plan that wanted the pool to keep heating still had to make the stop
+the previous plan had booked inside the hour, then start again when the hour
+ended.
+
+In the held hour the pool heater and the car charger therefore keep their
+switches, not each quarter's command:
+
+- A held switch MAY be put off or dropped. A running load may run on through a
+  held stop, and a load that is off may stay off through a held start.
+- A held switch MUST NOT be brought forward, and no switch may be added. The hour
+  never has more switches than the previous plan had booked.
+
+Each quarter from the first held switch on keeps either its held state or the
+state of the quarter before it, which is what makes the second rule true. A
+charger that stays on past a held stop may change its current.
+
+These stay exact, as above:
+
+- a switch due within five minutes of the capture, because the home may already
+  have made it when the plan arrives;
+- every command in an execution-failure replan, below;
+- the pool heater where its circulation pump has an owner of its own, because the
+  pump keeps its held command;
+- the battery, room heaters and hot water;
+- explicit user bookings.
+
+The native search prices the relaxed quarters like any other. The selection, and
+every charging alternative that can replace it, is then held to the rule and
+projected again. If the rest of the plan does not fit the kept switch, the solved
+plan is published with the warning `held_switch_moved`; planning does not stop.
+See `relaxHeldSwitches` and `keepHeldSwitches` in `rules-commitments.ts`.
 
 For an execution-failure replan, the planner MUST release only the affected
 owner's commitments needed to remove or reschedule the unexecutable work. This

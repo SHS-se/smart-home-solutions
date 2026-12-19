@@ -333,6 +333,12 @@ outstanding service, original deadlines, equipment limits and permissions. See
 for trigger, retry, accounting and acceptance requirements. This is normative
 design; implementation and deployment require separate verification.
 
+User requirement, 20 December 2026. The next-hour hold exists to keep large loads
+from flapping when a new plan arrives, so it must not cause a stop and restart
+itself. The pool heater and the car charger may put off or drop a held switch;
+they may not bring one forward or add one. See
+[a held switch may be put off or dropped](authoritative-plan-contract.md#a-held-switch-may-be-put-off-or-dropped).
+
 User requirement, 12 November 2026. A short loss of sensor or actuator readback
 holds the accepted settings. Resume from usable readings when the work still
 fits. A sustained gap may force a replan only when it meets the evidence and

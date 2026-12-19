@@ -11,6 +11,10 @@ import { vacationChanged } from "./vacation.ts";
 
 export type RetainedCommandSlot = Partial<PublishedCommandSlot> & { start: string };
 const HOUR = 3_600_000, QUARTER = 900_000;
+// A plan takes time to solve, publish and reach the home. A held switch closer
+// than this may already have happened when the plan arrives, so it stays exact:
+// undoing it then would be the very switching the hold prevents.
+const SWITCH_LEAD = 300_000;
 const emptyMask = (): NativeOwnerMask => ({pool: false, ev: false, battery: false});
 // The app admits blocked battery work from 100 Wh. Use the same energy
 // scale per retained charging run for a forecast-only correction.
@@ -145,6 +149,29 @@ export function evCurrentCeiling(snapshot: OptimisationSnapshot, start: string):
   return limits.length ? Math.min(...limits) : null;
 }
 
+/** A held quarter without the instructions of its released owners. */
+function withoutOwners(snapshot: OptimisationSnapshot, slot: RetainedCommandSlot, owners: ReadonlySet<string>): RetainedCommandSlot {
+  const next: RetainedCommandSlot = structuredClone(slot);
+  if (owners.has("$ev")) {
+    delete next.ev_target_current_a; delete next.ev_min_current_a; delete next.ev_max_current_a;
+  }
+  if (owners.has("$pool")) {
+    delete next.pool_command_w; delete next.pool_permitted; delete next.pool_w;
+  }
+  if (owners.has("$battery")) { delete next.battery_command; delete next.battery_instruction; }
+  for (const model of snapshot.device_models) if (owners.has(commandOwner(snapshot, model))) {
+    if (next.device_commands) delete next.device_commands[model.key];
+    if (next.device_loads_w) delete next.device_loads_w[model.key];
+  }
+  // The boiler permission is shared. Per-member commands remain authoritative;
+  // only release its aggregate when every member belongs to the affected scope.
+  const boilers = snapshot.device_models.filter(model => model.category === "hot_water");
+  if (boilers.length && boilers.every(model => owners.has(commandOwner(snapshot, model)))) {
+    delete next.boiler_permitted; delete next.boiler_expected_w; delete next.boiler_battery_allowed;
+  }
+  return next;
+}
+
 /** One capture-anchored view owns both native and prepared-service commitments. */
 export function compileCommitments(snapshot: OptimisationSnapshot, reference: PublishedCommandReference | null,
   request: ExecutionReplan | null | undefined, independent?: {battery: PublishedCommandReference | null}) {
@@ -232,28 +259,7 @@ export function compileCommitments(snapshot: OptimisationSnapshot, reference: Pu
       {basis: reference.pool_planning_basis, intervals: JSON.stringify(corrections)}));
   }
   const released = slotOwners.map(owners => ({pool: owners.has("$pool"), ev: owners.has("$ev"), battery: owners.has("$battery")}));
-  const retained: RetainedCommandSlot[] = original.map((slot, i) => {
-    const owners = slotOwners[i];
-    const next: RetainedCommandSlot = structuredClone(slot);
-    if (owners.has("$ev")) {
-      delete next.ev_target_current_a; delete next.ev_min_current_a; delete next.ev_max_current_a;
-    }
-    if (owners.has("$pool")) {
-      delete next.pool_command_w; delete next.pool_permitted; delete next.pool_w;
-    }
-    if (owners.has("$battery")) { delete next.battery_command; delete next.battery_instruction; }
-    for (const model of snapshot.device_models) if (owners.has(commandOwner(snapshot, model))) {
-      if (next.device_commands) delete next.device_commands[model.key];
-      if (next.device_loads_w) delete next.device_loads_w[model.key];
-    }
-    // The boiler permission is shared. Per-member commands remain authoritative;
-    // only release its aggregate when every member belongs to the affected scope.
-    const boilers = snapshot.device_models.filter(model => model.category === "hot_water");
-    if (boilers.length && boilers.every(model => owners.has(commandOwner(snapshot, model)))) {
-      delete next.boiler_permitted; delete next.boiler_expected_w; delete next.boiler_battery_allowed;
-    }
-    return next;
-  });
+  const retained = original.map((slot, i) => withoutOwners(snapshot, slot, slotOwners[i]));
   const unavailable = snapshot.slots.map(slot => {
     const mask = emptyMask();
     mask.ev = unavailableOwner(snapshot, "$ev", slot.start);
@@ -262,6 +268,66 @@ export function compileCommitments(snapshot: OptimisationSnapshot, reference: Pu
     return mask;
   });
   return {original, retained, released, unavailable, owners_by_slot: slotOwners.map((owners, i) => [...owners].filter(owner => !missing[i].includes(owner))), warnings};
+}
+
+type SwitchOwner = "$pool" | "$ev";
+/** Whether a held instruction runs its load; null where it states neither. */
+function heldOn(slot: RetainedCommandSlot | undefined, owner: SwitchOwner): boolean | null {
+  const value = owner === "$pool" ? slot?.pool_permitted === null ? null : slot?.pool_command_w : slot?.ev_target_current_a;
+  return typeof value === "number" && Number.isFinite(value) ? value > 0 : null;
+}
+
+/**
+ * The hold keeps a large load from switching because a new plan arrived. A
+ * switch the previous plan had booked inside the hour is no reason to make it:
+ * holding a stop the new plan would run straight through causes the stop and
+ * restart the hold exists to prevent (owner decision, 20 December 2026).
+ *
+ * So a held switch may be put off or dropped, never brought forward, and none
+ * may be added. From the first held switch on, the load may therefore stay in
+ * the state it was in, which is released here; `keepHeldSwitches` holds the
+ * solved plan to the rest of the rule.
+ */
+export function relaxHeldSwitches(snapshot: OptimisationSnapshot, held: ReturnType<typeof compileCommitments>,
+  owners: readonly SwitchOwner[]): ReturnType<typeof compileCommitments> & { switch_owners_by_slot: SwitchOwner[][] } {
+  const relaxed: SwitchOwner[][] = held.original.map(() => []);
+  const capture = Date.parse(snapshot.captured_at);
+  for (const owner of owners) {
+    // An owner already released in part has its own rule for this hour.
+    if (held.original.some((slot, i) => heldOn(slot, owner) === null || held.owners_by_slot[i].includes(owner))) continue;
+    const first = held.original.findIndex((slot, i) => i > 0 && Date.parse(slot.start) >= capture + SWITCH_LEAD &&
+      heldOn(slot, owner) !== heldOn(held.original[i - 1], owner));
+    if (first > 0) for (let i = first; i < relaxed.length; i++) relaxed[i].push(owner);
+  }
+  return { ...held, switch_owners_by_slot: relaxed,
+    owners_by_slot: held.owners_by_slot.map((slot, i) => [...slot, ...relaxed[i]]),
+    released: held.released.map((mask, i) => ({ ...mask,
+      pool: mask.pool || relaxed[i].includes("$pool"), ev: mask.ev || relaxed[i].includes("$ev") })),
+    retained: held.retained.map((slot, i) => relaxed[i].length ? withoutOwners(snapshot, slot, new Set(relaxed[i])) : slot) };
+}
+
+/**
+ * Each relaxed quarter keeps its held state or the state just before it.
+ * A switch can then only land in a held state the load was not already in, so
+ * the hour never has more switches than were held, nor an earlier one. Any
+ * other choice of the search returns to the held state. Returns the same array
+ * when nothing had to change.
+ */
+export function keepHeldSwitches(input: Pick<PreparedRulesInput, "held_reference" | "switch_owners_by_slot" | "fixed_slots">,
+  commands: NativeCommand[]): NativeCommand[] {
+  let result = commands;
+  for (const owner of ["$pool", "$ev"] as const) {
+    const on = (command: NativeCommand) => owner === "$pool" ? command.pool_on : command.ev_amps > 0;
+    for (const [i, owners] of input.switch_owners_by_slot.entries()) {
+      if (!owners.includes(owner) || input.fixed_slots[i]) continue;
+      const held = heldOn(input.held_reference[i], owner)!;
+      if (on(result[i]) === held || on(result[i]) === on(result[i - 1])) continue;
+      if (result === commands) result = [...commands];
+      result[i] = owner === "$pool" ? { ...result[i], pool_on: held }
+        : { ...result[i], ev_amps: held ? input.held_reference[i].ev_target_current_a! : 0 };
+    }
+  }
+  return result;
 }
 
 /** Independent publication check catches TS postprocessing that changes held requests. */

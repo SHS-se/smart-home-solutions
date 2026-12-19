@@ -41,7 +41,7 @@ import type { DeviceCommand } from "./planner/device-commands.ts";
 import { planningStage, type PlanningTrace } from "./planning-trace.ts";
 import { continuationAdopted, continuationProblem, searchContinuationDue, withoutSearchContinuation } from "./planner-wasm/search-continuation.ts";
 export { searchContinuationDue, withoutSearchContinuation } from "./planner-wasm/search-continuation.ts";
-import { assertHeldCommands, applyNativeHolds, commandOwner, compileCommitments, ownerLabel, unavailableOwner, evCurrentCeiling, recoverRetainedBattery, resizeRetainedCharge, type RetainedCommandSlot } from "./rules-commitments.ts";
+import { assertHeldCommands, applyNativeHolds, commandOwner, compileCommitments, keepHeldSwitches, ownerLabel, relaxHeldSwitches, unavailableOwner, evCurrentCeiling, recoverRetainedBattery, resizeRetainedCharge, type RetainedCommandSlot } from "./rules-commitments.ts";
 import { parseExecutionChanges, validateExecutionAvailability } from "./execution-replan.ts";
 import type { ExecutionReplan } from "./execution-replan.ts";
 import { hasMissingServiceReading, retainUnavailableServices, type ServiceContinuity } from "./rules-service-continuity.ts";
@@ -77,6 +77,8 @@ export interface PreparedRulesInput {
   locked_slots: RetainedCommandSlot[];
   held_reference: RetainedCommandSlot[];
   released_owners_by_slot: string[][];
+  /** Owners whose held switch may be put off or dropped in a held quarter (relaxHeldSwitches). */
+  switch_owners_by_slot: ("$pool" | "$ev")[][];
   execution_replan: ExecutionReplan | null;
   fixed_slots: Record<number, PublishedCommandSlot>;
   reference_plan_id: string | null;
@@ -229,13 +231,12 @@ export function prepareRulesPlanningBasis(input: RulesPlanningSource, reference:
   if (snapshot.policy.battery_target_is_hard) snapshot.planning_warnings = mergePlanningWarnings(snapshot.planning_warnings, [planningWarning(
     "battery_target_not_guaranteed", "battery", "The requested hard battery target cannot be guaranteed by the rules objective.",
     "Battery and household planning continue within the configured equipment limits.")]);
-  const commitments = compileCommitments(snapshot, reference, input.execution_replan, independent);
-  snapshot.planning_warnings = mergePlanningWarnings(snapshot.planning_warnings, commitments.warnings);
-  const retained = snapshot.slots.map((_slot, i) => commitments.retained[i] ?? {});
+  const exact = compileCommitments(snapshot, reference, input.execution_replan, independent);
+  snapshot.planning_warnings = mergePlanningWarnings(snapshot.planning_warnings, exact.warnings);
   const fixedByStart = new Map(input.fixed_plan?.slots.map(s => [Date.parse(s.start), s.targets]) ?? []);
   const priorByStart = new Map(reference?.slots.map(s => [Date.parse(s.start), s]) ?? []);
   const poolService = preparePoolService(snapshot, snapshot.slots.map((s, i) =>
-    fixedByStart.get(Date.parse(s.start)) ?? commitments.retained[i] ?? priorByStart.get(Date.parse(s.start)) ?? {}),
+    fixedByStart.get(Date.parse(s.start)) ?? exact.retained[i] ?? priorByStart.get(Date.parse(s.start)) ?? {}),
     reference?.pool_stop_temperature_c);
   snapshot.planning_warnings = mergePlanningWarnings(snapshot.planning_warnings, poolService.warnings);
   const pool = poolService.physics;
@@ -246,6 +247,12 @@ export function prepareRulesPlanningBasis(input: RulesPlanningSource, reference:
   if (pool && (!hardware || hardware.control !== "external_enable" || !finite(hardware.stop_c) || !finite(hardware.start_c))) return fail("Pool requires independently configured native start/stop settings and external-enable semantics");
   if (pool && !finite(snapshot.comfort?.pool?.target_c)) return fail("Pool requires an explicit comfort target");
   const poolMembers = snapshot.device_models.filter(m => m.planning_service === "pool");
+  // An execution failure releases only the failed owner; every other command
+  // stays exact (authoritative-plan-contract.md). A pump with its own owner
+  // follows its own held command, so its heater does too.
+  const commitments = relaxHeldSwitches(snapshot, exact, input.execution_replan ? [] : [
+    ...(pool && poolMembers.every(m => commandOwner(snapshot, m) === "$pool") ? ["$pool" as const] : []),
+    ...(car && charger ? ["$ev" as const] : [])]);
   const heaterKeys = new Set(poolHeaters(poolMembers).map(m => m.key));
   const member = (m: OptimisationSnapshot["device_models"][number]): DeviceMember => ({ key: m.key, watts: m.active_power_w ?? 0 });
   const members = {
@@ -456,7 +463,7 @@ export function prepareRulesPlanningBasis(input: RulesPlanningSource, reference:
     }
     problem.end_credit = problemEndCredit(problem, outlook.ev_replacement_sek_per_kwh);
     return { snapshot, rooms, pool_service: poolService, now: new Date(input.now).toISOString(), model_version: RULES_MODEL_VERSION, problem,
-      price_outlook: outlook, locked_slots: locked, held_reference: commitments.original, released_owners_by_slot: commitments.owners_by_slot, execution_replan: input.execution_replan ?? null, fixed_slots: fixedSlots, reference_plan_id: reference?.plan_id ?? null,
+      price_outlook: outlook, locked_slots: locked, held_reference: commitments.original, released_owners_by_slot: commitments.owners_by_slot, switch_owners_by_slot: commitments.switch_owners_by_slot, execution_replan: input.execution_replan ?? null, fixed_slots: fixedSlots, reference_plan_id: reference?.plan_id ?? null,
       continuity, members, passive_w: passive, auxiliary_dispatch: auxiliaryDispatch, boiler_services: boilerService, boiler_unavailable: faultedBoilers.length > 0 && !members.boiler.length, boiler_w: boilerW, boiler_rated_w: snapshot.slots.map(() => 0), boiler_permitted: permitted,
       boiler_battery_allowed: batteryAllowed,
       boiler_permission_starts: [...new Set([...(reference?.hot_water_permissions ?? []), ...(reference?.slots.filter(s => s.boiler_permitted).map(s => s.start) ?? [])])],
@@ -648,6 +655,22 @@ const searchRun = (selection: SolvedRulesInput["selection"], problem: ReadyProbl
 const searched = (input: PreparedRulesInput, selection: SolvedRulesInput["selection"]): SolvedRulesInput =>
   ({ input, selection, search: { first: searchRun(selection, input.problem), continuation: null } });
 
+/** The search prices a released quarter like any other, so what it chose is held
+ * to the switching rule here: the selection and each charging alternative that
+ * can still replace it. The household's other commands stay as solved. Where
+ * they do not fit the kept switch, an optional alternative is dropped; the
+ * selection and the ordinary schedule stand as solved, and the plan says so. */
+function settleSwitches(input: PreparedRulesInput, selection: SolvedRulesInput["selection"], trace?: PlanningTrace): SolvedRulesInput["selection"] {
+  const settle = <T extends Pick<SolvedRulesInput["selection"], "commands" | "quarters" | "account">>(solved: T): T | null => {
+    const commands = keepHeldSwitches(input, solved.commands);
+    if (commands === solved.commands) return solved;
+    const kept = planningStage(trace, "held_switch_projection", () => nativePlanner(trace).complete(input.problem, commands)).outcome;
+    return kept.kind === "failed" ? null : { ...solved, commands: kept.commands, quarters: kept.quarters, account: kept.account };
+  };
+  return { ...settle(selection) ?? selection, charging_alternatives: selection.charging_alternatives.flatMap(alternative =>
+    settle(alternative) ?? (alternative.role === "ordinary" ? alternative : [])) };
+}
+
 /** Search the same frozen problem once more and keep the better-scoring plan.
  * Deterministic. It never throws and never returns a worse selection: every
  * failure keeps the first one, so a continuation cannot fail a plan. */
@@ -657,9 +680,10 @@ export function continueRulesSearch(solved: SolvedRulesInput, trace?: PlanningTr
     const problem = continuationProblem(solved.input.problem);
     const outcome = planningStage(trace, "solve_continuation", () => nativePlanner(trace).solve(problem, trace)).outcome;
     if (outcome.kind === "failed") return withoutSearchContinuation(solved, "failed", outcome.issue);
-    const adopted = continuationAdopted(solved.selection.account.score_sek, solved.selection.minimum_gain_sek, outcome.selection.account.score_sek);
-    return { input: solved.input, selection: adopted ? outcome.selection : solved.selection,
-      search: { first: solved.search!.first, continuation: { ...searchRun(outcome.selection, problem), outcome: adopted ? "adopted" : "kept_first" } } };
+    const continued = settleSwitches(solved.input, outcome.selection, trace);
+    const adopted = continuationAdopted(solved.selection.account.score_sek, solved.selection.minimum_gain_sek, continued.account.score_sek);
+    return { input: solved.input, selection: adopted ? continued : solved.selection,
+      search: { first: solved.search!.first, continuation: { ...searchRun(continued, problem), outcome: adopted ? "adopted" : "kept_first" } } };
   } catch (error) {
     return withoutSearchContinuation(solved, "failed", error instanceof Error ? error.message : String(error));
   }
@@ -689,7 +713,7 @@ export function solveRulesPlan(input: PreparedRulesInput, trace?: PlanningTrace)
         const resized = projection.kind === 'projected' ? resizeRetainedCharge(input, projection.quarters) : null;
         if (resized) {
           const attempted = planningStage(trace, 'battery_commitment_resize', () => core.solve(resized.problem, trace)).outcome;
-          if (attempted.kind === 'selected') return searched(resized, attempted.selection);
+          if (attempted.kind === 'selected') return searched(resized, settleSwitches(resized, attempted.selection, trace));
         }
       }
     }
@@ -709,7 +733,7 @@ export function solveRulesPlan(input: PreparedRulesInput, trace?: PlanningTrace)
     }
     return infeasible(solved.issue);
   }
-  return searched(input, solved.selection);
+  return searched(input, settleSwitches(input, solved.selection, trace));
 }
 
 /** Finish and publish one native selection. The baseline uses the same physics. */
@@ -754,6 +778,11 @@ export function assembleRulesPlan(solved: SolvedRulesInput, trace?: PlanningTrac
         "Its forecast and costs use the load-balanced charging actually projected. Cost comparisons are withheld if delivered EV energy differs.",
         { quarters: reduced, selected_ev_kwh: evEnergy(selected.quarters), baseline_ev_kwh: evEnergy(baselineProjection.quarters) })]);
     }
+  }
+  if (keepHeldSwitches(input, selected.commands) !== selected.commands) {
+    input.snapshot.planning_warnings = mergePlanningWarnings(input.snapshot.planning_warnings, [planningWarning(
+      "held_switch_moved", "household", "The pool heater or car charger may switch sooner than the previous plan had booked.",
+      "Keeping the earlier switch did not fit the rest of this plan. The plan stays within the home's equipment limits.")]);
   }
   assertHeldCommands(input.snapshot, input.held_reference, input.released_owners_by_slot, priority.generated.slots);
   const cost = { ...priority.generated, key: "cost" as const, label: "Rule-based plan (same selected schedule)" };
