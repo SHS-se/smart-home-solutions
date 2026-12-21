@@ -1,0 +1,21 @@
+# Edge functions that must not exist in any environment.
+#
+# CI (`retire-functions` in .github/workflows/ci-deploy.yml) deletes each name
+# below from the branch's Supabase project on every deploy, so a function
+# removed from the repository also disappears from test and production instead
+# of staying online with no source to review. tests/retired-functions.test.ts
+# stops a retired name coming back as a directory under supabase/functions.
+#
+# One function name per line. See docs/operations/backups-and-retired-functions.md.
+
+# Retired 21 December 2026. Temporary migration export of the whole database,
+# auth users and secrets. Supabase daily backups replace it.
+dump-database
+
+# Retired 21 December 2026. Stripe functions removed from the repository on
+# 4 April 2026 (commit b03ffd70) but left deployed.
+create-checkout
+customer-portal
+get-stripe-invoice-pdf
+sync-invoices
+sync-invoice-lines
