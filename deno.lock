@@ -444,7 +444,7 @@
         "npm:lucide-react@0.462",
         "npm:mermaid@^12.2.0",
         "npm:next-themes@~0.4.6",
-        "npm:pdfjs-dist@^6.4.299",
+        "npm:pdfjs-dist@^6.5.438",
         "npm:qrcode@1.5.4",
         "npm:react-day-picker@^8.10.1",
         "npm:react-dom@^18.3.1",
