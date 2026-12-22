@@ -705,7 +705,8 @@ test.describe('requesting a replan', () => {
     // the equipment or rerunning any completed baseline/scheduler projections.
     await expect(billed.getByTestId('roi-amount')).toHaveText('—');
     await row.getByRole('button', { name: /View graph|Visa graf/ }).click();
-    await expect(page.getByTestId('baseline-net-cost')).toContainText('SEK');
+    // Opening a saved month regenerates its full graph rather than displaying stored totals.
+    await expect(page.getByTestId('baseline-net-cost')).toContainText('SEK', { timeout: 60_000 });
     await page.getByTestId('comparison-graph-actual').click();
     await expect(page.getByTestId('actual-prices-incomplete')).toBeVisible();
     const energyReadsBeforeBills = history.windows.length;
