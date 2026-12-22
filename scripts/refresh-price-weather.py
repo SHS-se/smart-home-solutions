@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from functools import lru_cache
 import json
 import math
+import os
 import subprocess
 import tempfile
 import time
@@ -263,8 +264,11 @@ def refresh(project, source):
     """)
     print(f"{source} {iso(cycle)}: {len(merged)} history hours, {len(packed['forecast'])} forecast hours")
     if project == PROJECTS[0]:
+        # setup-python exports LD_LIBRARY_PATH, and Deno refuses to pass it to a subprocess under a
+        # scoped --allow-run. The recorder needs no Python libraries, so leave it out.
+        env = {key: value for key, value in os.environ.items() if key != "LD_LIBRARY_PATH"}
         subprocess.run(["deno", "run", "--allow-run=supabase", "scripts/record-se3-generation.ts", source],
-                       check=True)
+                       check=True, env=env)
 
 
 if __name__ == "__main__":

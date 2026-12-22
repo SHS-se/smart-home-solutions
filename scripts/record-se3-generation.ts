@@ -15,12 +15,14 @@ const json = (value: unknown) => literal(JSON.stringify(value)) + "::jsonb";
 
 async function query<T>(sql: string): Promise<T[]> {
   const result = await new Deno.Command("supabase", {
-    args: ["db", "query", "--linked", "--project-ref", TEST, "--output-format", "json", sql],
+    // Same flags as refresh-price-weather.py: --agent no gives a plain array of rows whatever the
+    // CLI detects, and --yes is required for any statement against a hosted project.
+    args: ["db", "query", "--linked", "--project-ref", TEST, "--output", "json", "--agent", "no", "--yes", sql],
     stdout: "piped",
     stderr: "inherit",
   }).output();
   if (!result.success) throw new Error("TEST database query failed");
-  return JSON.parse(new TextDecoder().decode(result.stdout)).rows;
+  return JSON.parse(new TextDecoder().decode(result.stdout));
 }
 
 interface Weather {
