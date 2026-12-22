@@ -468,7 +468,7 @@
         "npm:unpdf@1.9.1",
         "npm:vaul@~0.9.9",
         "npm:vite@^6.4.5",
-        "npm:wrangler@^4.158.0",
+        "npm:wrangler@^4.173.1",
         "npm:zod@^4.6.7"
       ],
       "overrides": {
