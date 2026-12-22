@@ -441,7 +441,7 @@
         "npm:jscpd@^5.4.3",
         "npm:jszip@^3.10.2",
         "npm:lucide-react@0.462",
-        "npm:mermaid@^12.2.0",
+        "npm:mermaid@^12.4.1",
         "npm:next-themes@~0.4.6",
         "npm:pdfjs-dist@^6.5.438",
         "npm:qrcode@1.5.4",
