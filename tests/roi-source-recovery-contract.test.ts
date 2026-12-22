@@ -1,4 +1,4 @@
-import { PGlite } from 'npm:@electric-sql/pglite@0.3.14';
+import { PGlite } from '@electric-sql/pglite';
 import { assertEquals, assertRejects } from '@std/assert';
 import { baselineFixture, captureStub } from '../src/lib/home-baseline/fixture.ts';
 import { prepareHomeBaseline, projectBaseline } from '../src/lib/home-baseline/model.ts';

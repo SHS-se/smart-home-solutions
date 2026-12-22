@@ -1,4 +1,4 @@
-import { PGlite } from 'npm:@electric-sql/pglite@0.3.14';
+import { PGlite } from '@electric-sql/pglite';
 import { assertEquals, assertRejects } from 'jsr:@std/assert@1';
 import { HistoryCache, type ChangedValue, type HistoryDelta } from '../src/lib/energy-shift/portal-sync.ts';
 import type { ThermalObservationSummary } from '../src/lib/energy-shift/thermal-readiness.ts';

@@ -1,5 +1,5 @@
 // Independently generated synthetic installation; no private household inputs.
-import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
+import { PGlite } from "@electric-sql/pglite";
 import { assertEquals } from "@std/assert";
 
 const home = "11111111-1111-4111-8111-111111111111", customer = "22222222-2222-4222-8222-222222222222";

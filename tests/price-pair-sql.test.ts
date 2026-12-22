@@ -1,5 +1,5 @@
 import { priceExperimentDb } from "./helpers/price-experiment-db.ts";
-import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
+import { PGlite } from "@electric-sql/pglite";
 import { assertEquals, assertRejects } from "@std/assert";
 
 const HOME = "11111111-1111-4111-8111-111111111111";

@@ -1,4 +1,4 @@
-import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
+import { PGlite } from "@electric-sql/pglite";
 
 export async function priceExperimentDb(home: string) {
   const db = new PGlite();

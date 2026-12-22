@@ -1,4 +1,4 @@
-import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
+import { PGlite } from "@electric-sql/pglite";
 import { assertEquals, assertRejects } from "@std/assert";
 Deno.test("planner evidence migration preserves addresses, scopes derived locations, and retains exact service commands",async()=>{
  const db=new PGlite();const a="11111111-1111-4111-8111-111111111111",b="22222222-2222-4222-8222-222222222222";

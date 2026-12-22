@@ -1,4 +1,4 @@
-import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
+import { PGlite } from "@electric-sql/pglite";
 import { assertEquals, assertRejects } from "https://deno.land/std@0.190.0/testing/asserts.ts";
 
 Deno.test("room probe uploads preserve saved doorways and isolate each home", async () => {

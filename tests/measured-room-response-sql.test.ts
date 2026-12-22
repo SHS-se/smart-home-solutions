@@ -1,6 +1,6 @@
 // Independent synthetic models and runs: no household observations are used.
 import { assert, assertEquals, assertRejects } from "@std/assert";
-import type { PGlite } from "npm:@electric-sql/pglite@0.3.14";
+import type { PGlite } from "@electric-sql/pglite";
 import { chronologicalRoomDatabase } from "./helpers/chronological-room-sql.ts";
 import { claim, handBack, home, other, release, revision } from "./helpers/room-fit-sql.ts";
 import type { MeasuredRoomAssessment, MeasuredRoomCalibration } from "../supabase/functions/_shared/planner/models/room/measured-evidence.ts";

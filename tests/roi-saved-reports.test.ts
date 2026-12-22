@@ -1,4 +1,4 @@
-import { PGlite } from 'npm:@electric-sql/pglite@0.3.14';
+import { PGlite } from '@electric-sql/pglite';
 import { assertEquals, assertRejects } from '@std/assert';
 
 Deno.test('saved ROI RPCs enforce customer access, model generations, month compare-and-swap and twelve-month storage', async () => {

@@ -1,4 +1,4 @@
-import { PGlite } from 'npm:@electric-sql/pglite@0.3.14';
+import { PGlite } from '@electric-sql/pglite';
 import { assertEquals, assertRejects } from 'jsr:@std/assert@1';
 import { consumeRateLimit } from '../supabase/functions/_shared/rate-limit.ts';
 import { claimVerificationToken } from '../supabase/functions/_shared/verification-token.ts';

@@ -1,4 +1,4 @@
-import { PGlite } from 'npm:@electric-sql/pglite@0.3.14';
+import { PGlite } from '@electric-sql/pglite';
 import { assert, assertEquals, assertRejects } from 'jsr:@std/assert@1';
 type ReplanPreviousPlan = import('../supabase/functions/_shared/planner/planning-contracts.ts').OptimisationPlan;
 import { snapshot as exampleSnapshot } from '../src/lib/energy-shift/optimisation-snapshot.fixture.ts';

@@ -1,5 +1,5 @@
 // Independent synthetic source bytes, fit owners and planning receipts.
-import type { PGlite } from "npm:@electric-sql/pglite@0.3.14";
+import type { PGlite } from "@electric-sql/pglite";
 import { learningDispatchFixture } from "./learning-dispatch-sql.ts";
 import { home } from "./room-fit-sql.ts";
 import { encodeRoomResponseFitCapture } from "../../supabase/functions/_shared/device-model-learning/room-band-fit-capture.ts";

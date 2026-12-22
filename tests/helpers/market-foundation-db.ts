@@ -1,4 +1,4 @@
-import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
+import { PGlite } from "@electric-sql/pglite";
 const UUID = (n: number) =>
   `${String(n).padStart(8, "0")}-1111-4111-8111-111111111111`;
 export async function marketFoundationDb() {

@@ -1,6 +1,6 @@
 // Entirely synthetic equations and equipment: no household replay data.
 import { assert, assertAlmostEquals, assertEquals } from '@std/assert';
-import { PGlite } from 'npm:@electric-sql/pglite@0.3.14';
+import { PGlite } from '@electric-sql/pglite';
 import { poolComfortExposure } from '../supabase/functions/_shared/planner-wasm/pool-comfort.ts';
 import { createWasmPlanner } from '../supabase/functions/_shared/planner-wasm/core.ts';
 import { problemEndCredit } from '../supabase/functions/_shared/planner-wasm/end-credit.ts';

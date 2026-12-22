@@ -148,7 +148,7 @@ Deno.test("admission pins selected receiver beliefs once and returns bounded cla
 });
 
 Deno.test("proposal peer order and catalog identity preserve native JSON bytes across receiver and page boundaries", async () => {
-  const { PGlite } = await import("npm:@electric-sql/pglite@0.3.14");
+  const { PGlite } = await import("@electric-sql/pglite");
   const db = new PGlite();
   try {
     const sql = await Deno.readTextFile("supabase/migrations/20261127121000_owned_planning_room_projections.sql");

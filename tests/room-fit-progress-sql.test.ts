@@ -1,6 +1,6 @@
 import { learnRoomResponse } from "../supabase/functions/_shared/device-learning/room/response-learning.ts";
 // Independently generated synthetic jobs/captures; no household observations.
-import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
+import { PGlite } from "@electric-sql/pglite";
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { HEAT_LAG_GRID_H } from "../supabase/functions/_shared/device-learning/room/fit.ts";
 import { parseRoomBandFitCells, ROOM_BAND_FIT_CELL_COUNT } from "../supabase/functions/_shared/device-learning/room/mean-observations.ts";

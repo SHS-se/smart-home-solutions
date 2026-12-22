@@ -1,5 +1,5 @@
 // Independently generated synthetic jobs, pool entries and responses; no household observations.
-import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
+import { PGlite } from "@electric-sql/pglite";
 import { assert, assertEquals, assertRejects } from "@std/assert";
 
 import { claim, type Claim, database, handBack, home, other, release, revision } from "./helpers/room-fit-sql.ts";

@@ -1,5 +1,5 @@
 // Independently generated synthetic source rows and room responses.
-import type { PGlite } from "npm:@electric-sql/pglite@0.3.14";
+import type { PGlite } from "@electric-sql/pglite";
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { claim, type Claim, handBack, home, other, release, revision } from "./helpers/room-fit-sql.ts";
 

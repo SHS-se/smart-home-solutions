@@ -1,4 +1,4 @@
-import { PGlite } from 'npm:@electric-sql/pglite@0.3.14';
+import { PGlite } from '@electric-sql/pglite';
 import { assertEquals, assertRejects } from '@std/assert';
 Deno.test('home fuse corrections are scoped, authorized and idempotent', async () => {
   const db = new PGlite();

@@ -1,5 +1,5 @@
 // Independently generated synthetic activity; no household captures.
-import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
+import { PGlite } from "@electric-sql/pglite";
 import { assertEquals } from "jsr:@std/assert@1";
 
 const home = "11111111-1111-4111-8111-111111111111";

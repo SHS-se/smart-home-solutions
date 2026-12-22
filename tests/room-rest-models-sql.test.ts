@@ -1,5 +1,5 @@
 // SYNTHETIC homes and rooms; no household data.
-import {PGlite} from 'npm:@electric-sql/pglite@0.3.14';
+import {PGlite} from '@electric-sql/pglite';
 import {assert, assertEquals, assertRejects} from '@std/assert';
 import {ROOM_REST_REFIT_HOURS, ROOM_REST_RETRY_MINUTES} from '../supabase/functions/_shared/room-rest-model/stored.ts';
 

@@ -1,4 +1,4 @@
-import { PGlite } from 'npm:@electric-sql/pglite@0.3.14';
+import { PGlite } from '@electric-sql/pglite';
 import { assertEquals, assertRejects } from '@std/assert';
 import { resolveRulePolicy } from '../supabase/functions/_shared/planner-wasm/rule-policy.ts';
 const sql = await Deno.readTextFile('supabase/migrations/20261008142000_publish_rule_planner_policy.sql');

@@ -1,4 +1,4 @@
-import { PGlite } from 'npm:@electric-sql/pglite@0.3.14';
+import { PGlite } from '@electric-sql/pglite';
 import { assert, assertEquals, assertRejects } from '@std/assert';
 import { DbStore, LocalStore, type EvaluatedResult } from '../bench/store.ts';
 import { evaluate } from '../src/lib/planner-bench/evaluate.ts';

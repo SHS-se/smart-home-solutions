@@ -1,4 +1,4 @@
-import {PGlite} from 'npm:@electric-sql/pglite@0.3.14';
+import {PGlite} from '@electric-sql/pglite';
 import {assertEquals, assertRejects} from '@std/assert';
 
 Deno.test('accuracy schedule is local/DST aware, fenced, immutable and scoped to the authorized home', async () => {

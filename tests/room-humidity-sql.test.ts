@@ -1,4 +1,4 @@
-import { PGlite } from "npm:@electric-sql/pglite@0.3.14";
+import { PGlite } from "@electric-sql/pglite";
 import { assertEquals, assertRejects } from "jsr:@std/assert@1";
 import { parseRoomHumidity } from "../supabase/functions/_shared/room-humidity.ts";
 import { humidityFromDays } from "../supabase/functions/_shared/room-rest-model/humidity.ts";

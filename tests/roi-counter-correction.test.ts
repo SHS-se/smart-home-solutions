@@ -1,4 +1,4 @@
-import { PGlite } from 'npm:@electric-sql/pglite@0.3.14';
+import { PGlite } from '@electric-sql/pglite';
 import { assertEquals, assertRejects } from '@std/assert';
 
 Deno.test('counter correction SQL is scoped, idempotent, preserves source facts and rejects stale or overlapping intervals', async () => {
