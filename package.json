@@ -86,7 +86,7 @@
     "remark-gfm": "^4.0.1",
     "sonner": "^2.0.8",
     "swedish-holidays": "^1.1.2",
-    "tailwind-merge": "^3.7.0",
+    "tailwind-merge": "^3.7.3",
     "tailwindcss-animate": "^1.0.7",
     "tesseract.js": "^7.0.0",
     "unpdf": "1.9.1",
@@ -96,7 +96,7 @@
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.3",
     "@eslint/js": "^9.32.0",
-    "@tailwindcss/vite": "^4.3.3",
+    "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^22.16.5",
     "@types/react": "^18.3.23",
     "@types/react-dom": "^18.3.7",
