@@ -1,4 +1,4 @@
-import { XMLParser, XMLValidator } from "npm:fast-xml-parser@5.11.2";
+import { XMLParser, XMLValidator } from "npm:fast-xml-parser@5.12.1";
 
 export type EntsoeDataset =
   | "price" | "load_actual" | "load_day_ahead" | "load_week_ahead"

@@ -1,6 +1,6 @@
 /** Announced SE3 nuclear capacity. This is not a dispatch forecast. */
 import { marketXmlBodies } from "./market-xml.ts";
-import { XMLParser, XMLValidator } from "npm:fast-xml-parser@5.11.2";
+import { XMLParser, XMLValidator } from "npm:fast-xml-parser@5.12.1";
 
 const HOUR = 3_600_000;
 const SE3 = "10Y1001A1001A46L";

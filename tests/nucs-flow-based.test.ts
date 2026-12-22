@@ -4,7 +4,7 @@ import {
 } from "../supabase/functions/_shared/market-xml.ts";
 /** Independently authored synthetic NUCS publications. No measured or household data. */
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
-import JSZip from "npm:jszip@3.10.1";
+import JSZip from "npm:jszip@3.10.2";
 import {
   captureNucsFlowEvidence,
   type NucsFlowDataset,

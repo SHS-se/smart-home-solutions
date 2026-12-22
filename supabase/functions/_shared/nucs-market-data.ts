@@ -63,7 +63,7 @@ export function nucsParameters(query: unknown): URLSearchParams {
   return params;
 }
 
-import { XMLParser, XMLValidator } from "npm:fast-xml-parser@5.11.2";
+import { XMLParser, XMLValidator } from "npm:fast-xml-parser@5.12.1";
 import { marketXmlBodies } from "./market-xml.ts";
 import {
   type EntsoeInterval,

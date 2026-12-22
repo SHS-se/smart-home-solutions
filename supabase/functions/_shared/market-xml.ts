@@ -1,5 +1,5 @@
 /** Bounded native XML/ZIP transport shared by market-data adapters. */
-import JSZip from "npm:jszip@3.10.1";
+import JSZip from "npm:jszip@3.10.2";
 const XML_LIMIT = 2 * 1024 * 1024;
 const TOTAL_LIMIT = 16 * 1024 * 1024;
 export interface MarketZipLimits { memberBytes: number; totalBytes: number; maxMembers: number; extensions: string[] }

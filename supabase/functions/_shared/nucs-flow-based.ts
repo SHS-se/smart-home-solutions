@@ -107,7 +107,7 @@ export function nucsFlowParameters(value: unknown): URLSearchParams {
   return params;
 }
 
-import { XMLParser, XMLValidator } from "npm:fast-xml-parser@5.11.2";
+import { XMLParser, XMLValidator } from "npm:fast-xml-parser@5.12.1";
 
 type Element = Record<string, unknown>;
 const list = (v: unknown): unknown[] =>
@@ -350,7 +350,7 @@ export function parseNucsFlowXml(
   };
 }
 
-import JSZip from "npm:jszip@3.10.1";
+import JSZip from "npm:jszip@3.10.2";
 import {
   marketXmlBodies,
   marketZipDirectory,

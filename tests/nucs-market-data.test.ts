@@ -68,7 +68,7 @@ import {
   captureNucsEvidence,
   parseNucsResponse,
 } from "../supabase/functions/_shared/nucs-market-data.ts";
-import JSZip from "npm:jszip@3.10.1";
+import JSZip from "npm:jszip@3.10.2";
 const capacity =
   `<Publication_MarketDocument><mRID>synthetic-capacity</mRID><revisionNumber>1</revisionNumber><type>A61</type><createdDateTime>2026-11-01T00:00Z</createdDateTime><TimeSeries><mRID>1</mRID><businessType>A27</businessType><in_Domain.mRID>10Y1001A1001A46L</in_Domain.mRID><out_Domain.mRID>10Y1001A1001A47J</out_Domain.mRID><quantity_Measure_Unit.name>MAW</quantity_Measure_Unit.name><curveType>A01</curveType><Period><timeInterval><start>2026-11-01T23:00Z</start><end>2026-11-02T23:00Z</end></timeInterval><resolution>P1D</resolution><Point><position>1</position><quantity>1234</quantity></Point></Period></TimeSeries></Publication_MarketDocument>`;
 const outage =

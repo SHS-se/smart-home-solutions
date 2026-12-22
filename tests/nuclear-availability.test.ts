@@ -1,5 +1,5 @@
 import { assertEquals, assertRejects, assertStringIncludes } from "@std/assert";
-import JSZip from "npm:jszip@3.10.1";
+import JSZip from "npm:jszip@3.10.2";
 import { computeNuclearAvailability, parseNuclearOutages, parseNuclearRoster, type NuclearOutageDocument, type NuclearOutageNotice, type NuclearRoster } from "../supabase/functions/_shared/nuclear-availability.ts";
 
 const START = Date.parse("2026-10-22T00:00Z");
