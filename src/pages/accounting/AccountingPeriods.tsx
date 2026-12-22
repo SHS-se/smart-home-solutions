@@ -1,6 +1,7 @@
 import React from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import type { TablesUpdate } from '@/integrations/supabase/types';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -74,7 +75,7 @@ const AccountingPeriods: React.FC = () => {
           'This period cannot be reopened after the VAT filing confirmation has been uploaded for the quarter.',
         ));
       }
-      const updates: Record<string, unknown> = { status };
+      const updates: TablesUpdate<'acc_periods'> = { status };
       if (status === 'locked') updates.locked_at = new Date().toISOString();
       const { error } = await supabase.from('acc_periods').update(updates).eq('id', id);
       if (error) throw error;

@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useParams, Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
-import type { Json, Tables } from '@/integrations/supabase/types';
+import type { Json, Tables, TablesUpdate } from '@/integrations/supabase/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLanguage } from '@/contexts/LanguageContext';
 import DocumentPreview from '@/components/accounting/DocumentPreview';
@@ -212,7 +212,7 @@ const PurchaseDetail: React.FC = () => {
   });
 
   const updateLine = useMutation({
-    mutationFn: async ({ lineId, updates }: { lineId: string; updates: Record<string, unknown> }) => {
+    mutationFn: async ({ lineId, updates }: { lineId: string; updates: TablesUpdate<'acc_purchase_lines'> }) => {
       const { error } = await supabase.from('acc_purchase_lines').update(updates).eq('id', lineId);
       if (error) throw error;
     },

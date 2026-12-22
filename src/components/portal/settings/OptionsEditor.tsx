@@ -6,6 +6,7 @@ import { Label } from '@/components/ui/label';
 import { useToast } from '@/hooks/use-toast';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { supabase } from '@/integrations/supabase/client';
+import type { TablesUpdate } from '@/integrations/supabase/types';
 import {
   DndContext,
   closestCenter,
@@ -43,7 +44,7 @@ const slugify = (text: string) =>
 
 interface SortableOptionProps {
   opt: QuestionOption;
-  onUpdate: (optionId: string, field: keyof QuestionOption, value: string) => void;
+  onUpdate: (optionId: string, field: 'label_sv' | 'label_en' | 'value', value: string) => void;
   onDelete: (optionId: string) => void;
 }
 
@@ -156,8 +157,10 @@ const OptionsEditor: React.FC<OptionsEditorProps> = ({ questionId, options, onCh
     onChange(options.filter(o => o.id !== optionId));
   };
 
-  const handleUpdate = async (optionId: string, field: keyof QuestionOption, value: string) => {
-    const { error } = await supabase.from('home_question_options').update({ [field]: value }).eq('id', optionId);
+  const handleUpdate = async (optionId: string, field: 'label_sv' | 'label_en' | 'value', value: string) => {
+    const updates: TablesUpdate<'home_question_options'> = {};
+    updates[field] = value;
+    const { error } = await supabase.from('home_question_options').update(updates).eq('id', optionId);
     if (error) {
       toast({ title: t('Fel', 'Error'), description: error.message, variant: 'destructive' });
       return;

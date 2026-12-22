@@ -2,6 +2,7 @@ import React, { useState, useEffect, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import type { TablesUpdate } from '@/integrations/supabase/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { Button } from '@/components/ui/button';
@@ -54,6 +55,8 @@ interface QuoteLine {
   source_bom_id: string | null;
 }
 
+type EditableQuoteFields = Pick<QuoteLine, 'description' | 'quantity' | 'unit_price'>;
+
 const QuotePreparation: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const { t, language } = useLanguage();
@@ -71,7 +74,7 @@ const QuotePreparation: React.FC = () => {
   const [isReissuing, setIsReissuing] = useState(false);
 
   // Pending changes: { [lineId]: { field: value, ... } }
-  const [pendingChanges, setPendingChanges] = useState<Record<string, Record<string, string | number>>>({});
+  const [pendingChanges, setPendingChanges] = useState<Record<string, Partial<EditableQuoteFields>>>({});
 
   // Quote versioning hook
   const {
@@ -255,7 +258,7 @@ const QuotePreparation: React.FC = () => {
   const travelLines = lines.filter(l => l.section === 'travel');
 
   // --- Pending changes helpers ---
-  const handleFieldChange = (lineId: string, field: string, value: string | number) => {
+  const handleFieldChange = <K extends keyof EditableQuoteFields,>(lineId: string, field: K, value: EditableQuoteFields[K]) => {
     setPendingChanges(prev => ({
       ...prev,
       [lineId]: { ...prev[lineId], [field]: value },
@@ -318,14 +321,10 @@ const QuotePreparation: React.FC = () => {
     try {
       await Promise.all(
         entries.map(async ([lineId, fields]) => {
-          const updateData: Record<string, unknown> = {};
-          for (const [field, val] of Object.entries(fields)) {
-            updateData[field] = val;
-            if (field === 'unit_price') {
-              const numVal = typeof val === 'number' ? val : parseFloat(val as string) || 0;
-              updateData.unit_price_ex_vat = numVal;
-              updateData.unit_price_inc_vat = numVal * 1.25;
-            }
+          const updateData: TablesUpdate<'quote_lines'> = { ...fields };
+          if (fields.unit_price !== undefined) {
+            updateData.unit_price_ex_vat = fields.unit_price;
+            updateData.unit_price_inc_vat = fields.unit_price * 1.25;
           }
           const { error } = await supabase
             .from('quote_lines')

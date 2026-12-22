@@ -1937,7 +1937,7 @@ async function completedCaptureDatabase() {
 }
 
 Deno.test('owned SQL worker publishes immutable completed arguments and downloaded replay reproduces the plan', async () => {
-  const { createClient } = await import('npm:@supabase/supabase-js@2.90.1');
+  const { createClient } = await import('npm:@supabase/supabase-js@2.120.0');
   const { PlanningJobs } = await import('../supabase/functions/_shared/energy-planning-jobs.ts');
   const { handleEnergyPlanningStep } = await import('../supabase/functions/_shared/energy-planning-worker.ts');
   const { connectedRoomSnapshot } = await import('../supabase/functions/_shared/room-network.fixture.ts');

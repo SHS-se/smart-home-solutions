@@ -2,6 +2,7 @@ import React, { useState, useMemo } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
+import type { TablesUpdate } from '@/integrations/supabase/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { Button } from '@/components/ui/button';
@@ -394,7 +395,7 @@ const BOMBuilder: React.FC = () => {
 
   // Update item mutation
   const updateItemMutation = useMutation({
-    mutationFn: async ({ itemId, updates }: { itemId: string; updates: Partial<BOMItem> }) => {
+    mutationFn: async ({ itemId, updates }: { itemId: string; updates: TablesUpdate<'bom_items'> }) => {
       const { error } = await supabase
         .from('bom_items')
         .update(updates)

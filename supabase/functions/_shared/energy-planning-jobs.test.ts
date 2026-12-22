@@ -1,6 +1,6 @@
 import { executeRulesPlanning } from "./rules-planning-execution.ts";
 import { assertEquals, assertRejects, assert } from "jsr:@std/assert@1";
-import { createClient } from "npm:@supabase/supabase-js@2.90.1";
+import { createClient } from "npm:@supabase/supabase-js@2.120.0";
 import { PlanningJobs, PlanningJobError, planningCompletionBasis, type PlanningReceipt } from "./energy-planning-jobs.ts";
 import { RULES_PLANNING_PROTOCOL } from "./rules-planning-client.ts";
 import { RULES_MODEL_VERSION } from "./rules-planner-identity.ts";

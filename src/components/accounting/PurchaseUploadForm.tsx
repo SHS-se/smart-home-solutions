@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/integrations/supabase/client';
-import type { Tables } from '@/integrations/supabase/types';
+import type { Tables, TablesUpdate } from '@/integrations/supabase/types';
 import { useAuth } from '@/contexts/AuthContext';
 import { useLanguage } from '@/contexts/LanguageContext';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -500,7 +500,7 @@ const PurchaseUploadForm: React.FC<Props> = ({
       if (purchaseError) throw purchaseError;
 
       if (purchaseLine) {
-        const lineUpdates: Record<string, unknown> = { ...linePayload };
+        const lineUpdates: TablesUpdate<'acc_purchase_lines'> = { ...linePayload };
         if (purchaseLine.vat_treatment === 'needs_review' && inferredVatTreatment !== 'needs_review') {
           lineUpdates.vat_treatment = inferredVatTreatment;
         }

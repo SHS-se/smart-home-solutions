@@ -36,6 +36,7 @@ interface TemplateItem {
     sku: string;
     name: string;
     cost_ex_vat: number | null;
+    cost_ex_vat_computed: number | null;
     default_margin: number | null;
     category_id: string | null;
     category_name?: string;
@@ -210,14 +211,13 @@ const TemplateDetail: React.FC = () => {
 
       // Copy template items to BOM
       for (const item of items) {
-        const sellPrice = calculateSellPrice(item);
-        await supabase.from('bom_items').insert({
+        const { error: itemError } = await supabase.from('bom_items').insert({
           bom_id: bom.id,
           sku_id: item.sku_id,
           quantity: item.quantity,
-          cost: item.sku.cost_ex_vat,
-          sell_price: sellPrice,
+          cost_ex_vat_at_time: item.sku.cost_ex_vat_computed,
         });
+        if (itemError) throw itemError;
       }
 
       navigate(`/portal/boms/${bom.id}`);

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
-import type { Json } from '@/integrations/supabase/types';
+import type { Json, TablesUpdate } from '@/integrations/supabase/types';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
@@ -137,9 +137,10 @@ const ConditionsEditor: React.FC<ConditionsEditorProps> = ({
     }
 
     // Cast compare_value to Json for supabase compatibility
-    const dbUpdates: Record<string, unknown> = { ...updates };
-    if ('compare_value' in dbUpdates) {
-      dbUpdates.compare_value = dbUpdates.compare_value as Json;
+    const { compare_value, ...ruleUpdates } = updates;
+    const dbUpdates: TablesUpdate<'home_question_display_rules'> = { ...ruleUpdates };
+    if ('compare_value' in updates) {
+      dbUpdates.compare_value = compare_value as Json;
     }
 
     const { error } = await supabase.from('home_question_display_rules').update(dbUpdates).eq('id', ruleId);
