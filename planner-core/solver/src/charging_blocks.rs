@@ -947,7 +947,7 @@ fn battery_trials(
             let dc = (battery.charge_dc_w(power, s.solar_w, house)
                 - excess * 1000.0 / physics::projected_hours(s))
             .max(0.0);
-            let edge = battery.charge_ac_w(dc, s.solar_w, house).ceil();
+            let edge = battery.charge_ac_w(dc, s.solar_w, house).floor();
             let mut next = commands.to_vec();
             for c in &mut next[start..end] {
                 c.battery = crate::Operation::GridCharge;

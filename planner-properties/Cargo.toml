@@ -1,0 +1,26 @@
+# Property tests for the planner core. A workspace of its own: planner-core's
+# manifests and sources are part of the Wasm artifact's source digest, so a test
+# dependency added there would change the identity of the deployed planner.
+[package]
+name = "shs-planner-properties"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+proptest = { version = "1.12", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+shs-planner-core = { path = "../planner-core/solver" }
+shs-planner-models = { path = "../planner-core/models" }
+
+[profile.test]
+opt-level = 2
+
+[profile.dev]
+opt-level = 2
+
+[workspace]

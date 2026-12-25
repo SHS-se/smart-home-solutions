@@ -1464,10 +1464,8 @@ mod move_resize_tests {
             refined.quarters.last().unwrap().ev_kwh,
             block.quarters.last().unwrap().ev_kwh
         );
-        assert_eq!(
-            refined.quarters.last().unwrap().battery_kwh,
-            block.quarters.last().unwrap().battery_kwh
-        );
+        let stored = |c: &Candidate| c.quarters.last().unwrap().battery_kwh.unwrap();
+        assert!((stored(&refined) - stored(&block)).abs() < 1e-9);
         assert!(refined.better(&block));
     }
 

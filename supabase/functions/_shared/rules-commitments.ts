@@ -37,10 +37,12 @@ export function resizeRetainedCharge(input: PreparedRulesInput, quarters: readon
       continue;
     }
     // One-watt command resolution is also used by native held allocation
-    // validation. The next native solve verifies the revised hold exactly.
+    // validation, which accepts a request less than a watt above its allocation.
+    // A revised request rounds down, as every new one does; the next native
+    // solve verifies the revised hold exactly.
     const actual = quarters[i].charge_w;
-    const resized = Math.ceil(actual);
-    if (resized >= old.charge_limit_w) continue;
+    if (Math.ceil(actual) >= old.charge_limit_w) continue;
+    const resized = Math.floor(actual);
     if (resized <= 0) return null;
     const slot = problem.slots[i];
     const lostWh = (old.charge_limit_w - actual) * (slot.hours + Math.min(0, slot.start_seconds) / 3600);

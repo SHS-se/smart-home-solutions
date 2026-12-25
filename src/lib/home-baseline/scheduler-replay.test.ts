@@ -23,7 +23,9 @@ function batteryOnly(capacityKwh: number) {
 }
 
 Deno.test('production native battery arbitrage uses additional capacity with independently calculated losses and wear',()=>{
- const costs:number[]=[];
+ // A charge is requested in whole watts, rounded down, so each run of charging
+ // may stop up to a quarter-hour watt short of full.
+ const kwh=1e-3,sek=2*kwh,costs:number[]=[];
  for(const capacity of [10,15]){
   const input=batteryOnly(capacity),first:ReadyProblem[]=[];
   // Inspect the actual first production solve, independent of replay cadence.
@@ -31,11 +33,11 @@ Deno.test('production native battery arbitrage uses additional capacity with ind
   const result=engine.solve(first[0]).outcome;assert(result.kind==='selected');
   const charge=result.selection.quarters.reduce((n,q)=>n+q.charge_w/4000,0);
   const discharge=result.selection.quarters.reduce((n,q)=>n+q.discharge_w/4000,0);
-  assertAlmostEquals(charge,capacity/.9,1e-7);assertAlmostEquals(discharge,capacity*.9,1e-7);
+  assertAlmostEquals(charge,capacity/.9,kwh);assertAlmostEquals(discharge,capacity*.9,kwh);
   assertAlmostEquals(result.selection.quarters.at(-1)!.battery_kwh!,0,1e-7);
   const expected=capacity/.9*.2+(48-capacity*.9)*2;
-  assertAlmostEquals(result.selection.account.cash_sek,expected,1e-7);
-  assertAlmostEquals(result.selection.account.wear_sek,capacity*.9*.05,1e-7);
+  assertAlmostEquals(result.selection.account.cash_sek,expected,sek);
+  assertAlmostEquals(result.selection.account.wear_sek,capacity*.9*.05,sek);
   costs.push(expected);
  }
  assertAlmostEquals(costs[0]-costs[1],7.888888888888889,1e-7);

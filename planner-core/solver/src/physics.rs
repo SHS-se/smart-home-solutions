@@ -43,8 +43,9 @@ pub(crate) fn initial(p: &Problem) -> State {
         pool_run_quarters: None,
     }
 }
-/// A published one-watt AC request represents the exact clipped allocation
-/// whose ceiling produced it. This is command resolution, not a physics tolerance.
+/// A held one-watt AC request may be the ceiling of its clipped allocation:
+/// earlier planners rounded up, and a small forecast change clips a request
+/// again. This is command resolution, not a physics tolerance.
 pub(crate) fn quantized_allocation(request: f64, actual: f64) -> bool {
     request.fract() == 0.0 && actual > 0.0 && actual.ceil() == request
 }
@@ -618,8 +619,14 @@ fn projection_prefix_with(
         let mut q = transition(p, i, c, &mut state, false, |h, s, state, on, conditions| {
             pool_step(i, h, s, state, on, conditions)
         })?;
-        if let Some(command) = normalized(i, c, &q) {
-            state = before.expect("normalisation changes only free forced allocations");
+        // Rounding down can cross a converter's fixed loss, which then allocates
+        // less than was asked for. State that allocation instead, so that the
+        // published request is always one the home can meet exactly.
+        let mut request = c.clone();
+        while let Some(command) = normalized(i, &request, &q) {
+            state = before
+                .clone()
+                .expect("normalisation changes only free forced allocations");
             q = transition(
                 p,
                 i,
@@ -628,6 +635,7 @@ fn projection_prefix_with(
                 false,
                 |h, s, state, on, conditions| pool_step(i, h, s, state, on, conditions),
             )?;
+            request = command;
         }
         quarters.push(q);
     }
@@ -659,9 +667,16 @@ pub(crate) fn project_metered_prefix(
     .ok()
 }
 
-/// Integer AC requests are part of the scored plan. Positive terminal movement
-/// retains its role even below the converter's AC zero crossing. Physical caps
-/// still govern the resulting allocation; held and booked requests stay exact.
+/// A published request is the whole watt below its allocation. Rounding up could
+/// ask for more than the connection has room for beside a load that reserves its
+/// full draw, and lose the whole schedule for a fraction of a watt.
+/// The margin keeps an already whole request through floating-point error; it is
+/// below the grid limit's own tolerance.
+fn whole_watts(w: f64) -> f64 {
+    (w + 1e-8).floor()
+}
+/// Integer AC requests are part of the scored plan. Movement below one watt has
+/// no request. Held and booked requests stay exact.
 fn integer_allocation(p: &Problem, i: usize, c: &Command, q: &Quarter) -> Option<Command> {
     if commitments::hold(p, i).has(commitments::Owner::Battery) {
         return None;
@@ -669,11 +684,7 @@ fn integer_allocation(p: &Problem, i: usize, c: &Command, q: &Quarter) -> Option
     let mut normalized = c.clone();
     match c.battery {
         Operation::GridCharge => {
-            normalized.charge_limit_w = if q.charge_dc_w > 0.0 {
-                q.charge_w.ceil().max(1.0)
-            } else {
-                0.0
-            };
+            normalized.charge_limit_w = whole_watts(q.charge_w);
             normalized.discharge_limit_w = 0.0;
             if normalized.charge_limit_w == 0.0 {
                 normalized.battery = Operation::Idle;
@@ -681,11 +692,7 @@ fn integer_allocation(p: &Problem, i: usize, c: &Command, q: &Quarter) -> Option
         }
         Operation::Export => {
             normalized.charge_limit_w = 0.0;
-            normalized.discharge_limit_w = if q.discharge_dc_w > 0.0 {
-                q.discharge_w.ceil().max(1.0)
-            } else {
-                0.0
-            };
+            normalized.discharge_limit_w = whole_watts(q.discharge_w);
             if normalized.discharge_limit_w == 0.0 {
                 normalized.battery = Operation::Idle;
             }
@@ -1036,10 +1043,11 @@ mod refinement_tests {
         let q = projector
             .project_normalized_metered_prefix(&mut commands, &mut w, &[])
             .unwrap();
-        assert_eq!(commands[0].charge_limit_w, 301.0);
-        assert_eq!(q[0].net_w, p.limits.import_w);
-        assert_eq!(commands[1].discharge_limit_w, 1516.0);
-        assert!((q[1].discharge_dc_w - 1703.4).abs() < 1e-8);
+        // The allocations are 300.25 W and 1515.264 W: requests round down.
+        assert_eq!(commands[0].charge_limit_w, 300.0);
+        assert_eq!(q[0].net_w, 1350.0);
+        assert_eq!(commands[1].discharge_limit_w, 1515.0);
+        assert!((q[1].discharge_w - 1515.0).abs() < 1e-8);
         assert_eq!(q, projection(&p, &commands).unwrap());
         p.limits.import_w = 3000.0;
         p.accepted = Some(vec![grid.clone()]);

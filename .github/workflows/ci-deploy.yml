@@ -211,6 +211,11 @@ jobs:
         run: deno task test:planner-handler-cpu
       - name: Test Rust device models
         run: cargo test --manifest-path planner-core/Cargo.toml --locked
+      - name: Test planner rules on random homes
+        run: |
+          cargo fmt --manifest-path planner-properties/Cargo.toml --check
+          cargo clippy --manifest-path planner-properties/Cargo.toml --all-targets --locked -- -D warnings
+          cargo test --manifest-path planner-properties/Cargo.toml --locked
       - name: Build and verify tracked Wasm
         run: |
           deno task build:planner-wasm

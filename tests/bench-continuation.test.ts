@@ -10,7 +10,7 @@ import { HOUSEHOLD, caseHousehold } from "../src/lib/planner-bench/household.ts"
 import { causalCase } from "./planner-wasm.fixture.ts";
 
 const root = new URL("..", import.meta.url).pathname;
-/** Shape 1's first search runs out of work and its continuation is better; shape 2's is not; shape 5 finishes. */
+/** Shape 1's first search runs out of work and its continuation is better; shape 3's is not; shape 5 finishes. */
 function shaped(k: number) {
   const c = causalCase();
   const price = (i: number) => +(1 + .7 * Math.cos((i + 13 * k) % 96 / 96 * 2 * Math.PI) + .25 * Math.sin(i * (.7 + k / 3))).toFixed(3);
@@ -33,7 +33,7 @@ Deno.test("the bench plans a cut-off search in production's two requests and pub
   assertEquals(planner.plan(better, HOUSEHOLD).record, continued.record);
   assertEquals(continued.record.planner_rules, first.record.planner_rules);
 
-  const same = shaped(2), kept = planner.first(same, HOUSEHOLD);
+  const same = shaped(3), kept = planner.first(same, HOUSEHOLD);
   assert(kept.continuation);
   assertEquals(planner.continued(same, HOUSEHOLD, kept.continuation).record, null, "nothing better keeps the first record");
   assertEquals(planner.plan(same, HOUSEHOLD).record, kept.record);
@@ -55,7 +55,7 @@ Deno.test("the Edge runner sends the offered continuation back to the same pinne
   const sha = "b".repeat(40), id = "00000000-0000-0000-0000-000000000001";
   const artifact = { sha, worker: `bench-${sha}`, planner_version: "pinned", generation: planner.generation,
     bundle_hash: "bundle", committed_at: "2026-12-08T00:00:00Z", subject: "synthetic" } satisfies BenchArtifact;
-  for (const [k, adopted] of [[1, true], [2, false], [5, null]] as const) {
+  for (const [k, adopted] of [[1, true], [3, false], [5, null]] as const) {
     const c = shaped(k), { recorded, ...dataset } = c;
     const input_hash = await benchInputHash(c, planner.generation, BASE_LANE, {});
     const identity = { sha, planner_version: "pinned", generation: planner.generation, input_hash };
