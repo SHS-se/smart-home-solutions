@@ -26,6 +26,10 @@ jobs:
         with:
           ref: ${{ matrix.branch }}
 
+      # The audit bundles the planner bench functions with esbuild from node_modules.
+      - name: Set up Node and dependencies
+        uses: ./.github/actions/node-deps
+
       - name: Set up Deno
         uses: denoland/setup-deno@v2
         with:
